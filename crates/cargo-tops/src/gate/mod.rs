@@ -168,9 +168,53 @@ mod tests {
         .expect("layer")
     }
 
+    fn stub_cfg() -> config::TopsConfig {
+        config::TopsConfig {
+            protocol: config::Protocol {
+                id: "rust-tops".into(),
+                version: "1.5.0".into(),
+            },
+            enforce: None,
+            advisory: None,
+            baseline: None,
+            crate_: config::Crate {
+                name: "demo".into(),
+                class: "library-core".into(),
+            },
+            goals: serde_json::json!({}),
+            layers: Vec::new(),
+            gates: config::Gates {
+                coverage: config::CoverageGate {
+                    line_min_pct: None,
+                    region_min_pct: None,
+                    per_file_line_min_pct: None,
+                    exclude_globs: None,
+                },
+                crap: config::CrapGate {
+                    threshold_agent: None,
+                    threshold_production: None,
+                    fail_on: None,
+                    baseline: None,
+                },
+                mutation: config::MutationGate {
+                    unexplained_survivors_max: 0,
+                },
+                base_ref: None,
+                property: None,
+                acceptance: None,
+            },
+            density: serde_json::json!({}),
+            performance: None,
+            agent: None,
+            exemptions: None,
+        }
+    }
+
     fn chains(id: &str) -> Vec<Vec<Step>> {
         match plan_for(
             &layer(id),
+            Path::new("/r"),
+            &stub_cfg(),
             Path::new("/r"),
             &Base::unused(),
             &Filters::default(),
@@ -306,13 +350,20 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn the_shipped_test_commands_share_one_coverage_run() {
         let layers: Vec<config::Layer> = ["unit", "integration", "coverage", "property"]
             .into_iter()
             .map(layer)
             .collect();
         let enabled: Vec<&config::Layer> = layers.iter().collect();
-        let tests = TestCommands::new(&enabled, Path::new("/r"), &Filters::default());
+        let tests = TestCommands::new(
+            &enabled,
+            Path::new("/r"),
+            &stub_cfg(),
+            Path::new("/r"),
+            &Filters::default(),
+        );
         assert!(tests.coverage_in_range);
         assert!(
             credit::coverage_grants_credit(&tests.coverage),
@@ -332,7 +383,13 @@ mod tests {
             .copied()
             .filter(|l| l.id != "coverage")
             .collect();
-        let tests = TestCommands::new(&unit_only, Path::new("/r"), &Filters::default());
+        let tests = TestCommands::new(
+            &unit_only,
+            Path::new("/r"),
+            &stub_cfg(),
+            Path::new("/r"),
+            &Filters::default(),
+        );
         assert!(!tests.coverage_in_range);
         assert!(tests.coverage.is_empty());
         assert_eq!(tests.shared_from("integration"), Some("unit"));
@@ -434,9 +491,14 @@ mod tests {
             source: steps::BaseSource::Flag,
             name: "origin/trunk".to_string(),
         };
-        let Some(Plan::Mutation(plan)) =
-            plan_for(&layer("mutation"), report, &base, &Filters::default())
-        else {
+        let Some(Plan::Mutation(plan)) = plan_for(
+            &layer("mutation"),
+            Path::new("/w"),
+            &stub_cfg(),
+            report,
+            &base,
+            &Filters::default(),
+        ) else {
             panic!("mutation has no plan");
         };
         assert_eq!(plan.diff_path, report.join("rust-tops.diff"));
@@ -494,8 +556,10 @@ mod tests {
                 plan_for(
                     &layer(id),
                     Path::new("/r"),
+                    &stub_cfg(),
+                    Path::new("/r"),
                     &Base::unused(),
-                    &Filters::default()
+                    &Filters::default(),
                 )
                 .is_none(),
                 "{id}"

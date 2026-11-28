@@ -239,7 +239,7 @@ fn a_pass_exits_0_and_the_report_says_so() {
     assert_eq!(at(lint, "/verdict"), "pass");
     assert_eq!(
         at(lint, "/argv").as_array().map(Vec::len),
-        Some(5),
+        Some(6),
         "{lint}"
     );
     // The pinned tools are asked first: the toolchain, then cargo-deny.
@@ -248,6 +248,10 @@ fn a_pass_exits_0_and_the_report_says_so() {
     assert_eq!(
         at(lint, "/argv/2"),
         &json!(["cargo", "fmt", "--all", "--", "--check"])
+    );
+    assert_eq!(
+        at(lint, "/argv/3"),
+        &json!(["cargo", "clippy", "--version"])
     );
     assert_eq!(
         at(lint, "/tool_version"),
@@ -321,7 +325,7 @@ fn a_dry_run_exits_1_and_writes_a_report_with_nothing_run() {
     assert_eq!(at(lint, "/verdict"), "not-run");
     assert_eq!(
         at(lint, "/argv").as_array().map(Vec::len),
-        Some(5),
+        Some(6),
         "{lint}"
     );
     assert_eq!(at(lint, "/seconds").as_f64(), Some(0.0));

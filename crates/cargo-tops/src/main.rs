@@ -32,6 +32,7 @@ mod floors;
 mod gate;
 mod init_meta;
 mod laws;
+mod lint_ratchet;
 mod lock;
 mod mutation;
 mod profile_data;
@@ -41,6 +42,7 @@ mod scope;
 mod skills;
 mod steps;
 mod strict_lints;
+mod suppressions;
 mod tiers;
 
 #[cfg(test)]
@@ -161,6 +163,12 @@ Where more than one applies, 2 wins over 3, and 3 over 1.")]
     Baseline(BaselineArgs),
     /// Compatibility alias for legacy v1 CRAP baselines (use `cargo tops baseline`)
     CrapBaseline {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Internal: write lint/suppression artifacts after a ratchet clippy run.
+    #[command(hide = true)]
+    GateArtifacts {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
@@ -300,7 +308,17 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
             floors::record_baseline(&path, &cfg)?;
             Ok(ExitCode::SUCCESS)
         }
+        ProjectCommand::GateArtifacts { path } => gate_artifacts(&path),
     }
+}
+
+fn gate_artifacts(path: &Path) -> Result<ExitCode> {
+    laws::begin_gate();
+    let cfg = load_config(path)?;
+    let report = std::path::absolute(laws::artifact_dir(path))
+        .with_context(|| format!("resolve the report dir of {}", path.display()))?;
+    lint_ratchet::build_artifacts(path, &cfg, &report).map_err(|err| anyhow!(err))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// A `rust-tops.lock` that is there must read as pins, as it does in the gate
@@ -321,6 +339,12 @@ fn check_lock(path: &Path) -> Result<()> {
 fn check_command(path: &Path) -> Result<ExitCode> {
     let cfg = load_config(path)?;
     check(&cfg)?;
+    if let Some(problem) = facts::strict_lint_floor_problems(path, &cfg)
+        .into_iter()
+        .next()
+    {
+        return Err(anyhow!(problem));
+    }
     check_lock(path)?;
     for problem in gate::judge::expired_problems(&cfg) {
         println!("warning: {problem}");

@@ -1214,8 +1214,10 @@ mod tests {
         assert!(
             parse_and_validate(r#"{"version":1,"crate":"demo","functions":{}}"#, &cfg).is_err()
         );
-        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\"k\": \"{\\\"}\"},\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\"k\": 1},\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
         assert!(parse_and_validate(esc, &cfg).is_ok());
+        let bad_lint = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\"k\": \"oops\"},\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        assert!(parse_and_validate(bad_lint, &cfg).is_err());
         let bad_entry =
             "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    123\n  }\n}\n";
         assert!(parse_and_validate(bad_entry, &cfg).is_err());
@@ -1282,7 +1284,7 @@ mod tests {
         }
         assert!(super::has_colon_digits(":5") && super::has_colon_digits("f:5"));
         assert!(!super::has_colon_digits("Type::5"));
-        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"note\": \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\",\n    \"functions\": {\"src/fake.rs::f\": 9.0}\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\": 1,\n    \"src/fake.rs::clippy::f\": 9\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
         assert!(parse_and_validate(nested_fake, &cfg_for("demo")).is_ok());
         assert!(super::gate_passed(
             &json!({"ok": true, "exit_code": 0, "dry_run": false})

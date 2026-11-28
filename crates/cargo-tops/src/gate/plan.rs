@@ -35,12 +35,18 @@ pub(crate) struct TestCommands {
 }
 
 impl TestCommands {
-    pub(crate) fn new(enabled: &[&config::Layer], report: &Path, filters: &Filters) -> Self {
+    pub(crate) fn new(
+        enabled: &[&config::Layer],
+        dir: &Path,
+        cfg: &TopsConfig,
+        report: &Path,
+        filters: &Filters,
+    ) -> Self {
         let argv = |id: &str| {
             enabled
                 .iter()
                 .find(|layer| layer.id == id)
-                .and_then(|layer| tool_plan(layer, report, filters))
+                .and_then(|layer| tool_plan(layer, report, filters, dir, cfg))
                 .and_then(|plan| match plan {
                     Plan::Chains(chains) => chains
                         .into_iter()
@@ -132,23 +138,6 @@ pub(crate) fn tool(argv: &[&str]) -> Vec<Step> {
 /// is a list of chains of one tool step. `security-advisory` runs
 /// `advisories`; `static-lint` runs the other kinds, so each kind runs once.
 const TOOL_LAYERS: &[(&str, &[&[&str]])] = &[
-    (
-        "static-lint",
-        &[
-            &["cargo", "fmt", "--all", "--", "--check"],
-            &[
-                "cargo",
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--all-features",
-                "--",
-                "-D",
-                "warnings",
-            ],
-            &["cargo", "deny", "check", "bans", "licenses", "sources"],
-        ],
-    ),
     ("unit", &[&NEXTEST]),
     ("integration", &[&NEXTEST]),
     (
@@ -245,6 +234,8 @@ fn crap_steps(report: &Path) -> Vec<Step> {
 /// diff starts.
 pub(crate) fn plan_for(
     layer: &config::Layer,
+    dir: &Path,
+    cfg: &TopsConfig,
     report: &Path,
     base: &Base,
     filters: &Filters,
@@ -252,16 +243,23 @@ pub(crate) fn plan_for(
     if layer.id == "mutation" {
         Some(Plan::Mutation(MutationPlan::new(report, base.clone())))
     } else {
-        tool_plan(layer, report, filters)
+        tool_plan(layer, report, filters, dir, cfg)
     }
 }
 
 /// The plan of every layer but `mutation`, which also needs a base.
-fn tool_plan(layer: &config::Layer, report: &Path, filters: &Filters) -> Option<Plan> {
+fn tool_plan(
+    layer: &config::Layer,
+    report: &Path,
+    filters: &Filters,
+    dir: &Path,
+    cfg: &TopsConfig,
+) -> Option<Plan> {
     let id = layer.id.as_str();
     match id {
         "coverage" => Some(Plan::Chains(vec![steps::coverage_steps(report)])),
         "crap" => Some(Plan::Chains(vec![crap_steps(report)])),
+        "static-lint" => Some(Plan::Chains(static_lint_chains(dir, cfg, report))),
         "property" | "acceptance" => filters
             .for_layer(id)
             .map(|filter| Plan::Chains(vec![selected_tests(filter)])),
@@ -269,6 +267,44 @@ fn tool_plan(layer: &config::Layer, report: &Path, filters: &Filters) -> Option<
             .iter()
             .find(|(layer_id, _)| *layer_id == id)
             .map(|(_, chains)| Plan::Chains(chains.iter().map(|argv| tool(argv)).collect())),
+    }
+}
+
+fn static_lint_chains(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<Vec<Step>> {
+    let fmt = tool(&["cargo", "fmt", "--all", "--", "--check"]);
+    let clippy = clippy_chain(dir, cfg, report);
+    let deny = tool(&["cargo", "deny", "check", "bans", "licenses", "sources"]);
+    vec![fmt, clippy, deny]
+}
+
+fn clippy_chain(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<Step> {
+    if crate::lint_ratchet::use_cap_lints_warn(cfg, dir) {
+        let stream = report.join(crate::lint_ratchet::CLIPPY_STREAM);
+        let parent = stream
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| report.display().to_string());
+        let shell = format!(
+            "mkdir -p '{parent}' && set -o pipefail; cargo clippy --workspace --all-targets \
+             --all-features --message-format=json -- --cap-lints warn 2>&1 | tee '{}'; \
+             exit ${{PIPESTATUS[0]}}",
+            stream.display()
+        );
+        vec![
+            Step::tool(["cargo", "clippy", "--version"]),
+            Step::command(["sh", "-c", shell.as_str()]),
+        ]
+    } else {
+        tool(&[
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+            "--",
+            "-D",
+            "warnings",
+        ])
     }
 }
 
@@ -404,8 +440,11 @@ fn base_for(enabled: &[&config::Layer], dir: &Path, flag: Option<&str>, key: Opt
 }
 
 /// What each enabled layer other than `laws` does.
+#[expect(clippy::too_many_arguments, reason = "over the kit line threshold")]
 fn units_of<'a>(
     enabled: &[&'a config::Layer],
+    dir: &Path,
+    cfg: &'a TopsConfig,
     tests: &TestCommands,
     report: &Path,
     base: &Base,
@@ -418,7 +457,7 @@ fn units_of<'a>(
         .map(|layer| {
             let what = match (
                 tests.shared_from(&layer.id),
-                plan_for(layer, report, base, filters),
+                plan_for(layer, dir, cfg, report, base, filters),
             ) {
                 (Some(from), _) => What::Shared(from),
                 (None, Some(Plan::Chains(chains))) => What::Chains(chains),
@@ -473,9 +512,9 @@ pub(crate) fn build<'a>(
     }
     let report = report_dir(dir)?;
     let filters = Filters::of(&cfg.gates);
-    let tests = TestCommands::new(&enabled, &report, &filters);
+    let tests = TestCommands::new(&enabled, dir, cfg, &report, &filters);
     let base = base_for(&enabled, dir, base_flag, cfg.gates.base_ref.as_deref());
-    let units = units_of(&enabled, &tests, &report, &base, &filters);
+    let units = units_of(&enabled, dir, cfg, &tests, &report, &base, &filters);
     let (pins, pin_warnings) = pins_of_units(dir, &units)?;
     Ok(GatePlan {
         max_tier,
@@ -502,6 +541,7 @@ mod tests {
     };
     use crate::config::Layer;
     use crate::steps::{Base, BaseSource};
+    use std::path::Path;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -551,6 +591,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn the_selecting_layers_run_only_tests_with_a_name_prefix() {
         let filters = Filters {
             property: "prop_".to_string(),
@@ -563,9 +604,52 @@ mod tests {
             ("property", "test(/(^|::)prop_/)"),
             ("acceptance", "test(/(^|::)journey_9/)"),
         ] {
-            let Some(Plan::Chains(chains)) =
-                plan_for(&layer(id), &PathBuf::new(), &Base::unused(), &filters)
-            else {
+            let Some(Plan::Chains(chains)) = plan_for(
+                &layer(id),
+                Path::new("."),
+                &crate::config::TopsConfig {
+                    protocol: crate::config::Protocol {
+                        id: "rust-tops".into(),
+                        version: "1.5.0".into(),
+                    },
+                    enforce: None,
+                    advisory: None,
+                    baseline: None,
+                    crate_: crate::config::Crate {
+                        name: "x".into(),
+                        class: "library-core".into(),
+                    },
+                    goals: serde_json::json!({}),
+                    layers: Vec::new(),
+                    gates: crate::config::Gates {
+                        coverage: crate::config::CoverageGate {
+                            line_min_pct: None,
+                            region_min_pct: None,
+                            per_file_line_min_pct: None,
+                            exclude_globs: None,
+                        },
+                        crap: crate::config::CrapGate {
+                            threshold_agent: None,
+                            threshold_production: None,
+                            fail_on: None,
+                            baseline: None,
+                        },
+                        mutation: crate::config::MutationGate {
+                            unexplained_survivors_max: 0,
+                        },
+                        base_ref: None,
+                        property: None,
+                        acceptance: None,
+                    },
+                    density: serde_json::json!({}),
+                    performance: None,
+                    agent: None,
+                    exemptions: None,
+                },
+                &PathBuf::new(),
+                &Base::unused(),
+                &filters,
+            ) else {
                 panic!("{id} has no plan");
             };
             let argv: Vec<String> = chains

@@ -19,6 +19,7 @@ use crate::crap_ratchet::{self, Score};
 use crate::exemptions::{self, Exemption};
 use crate::facts::{Outcome, Run};
 use crate::laws;
+use crate::lint_ratchet;
 use crate::scope::{crate_root, Scope};
 use crate::steps;
 
@@ -83,14 +84,19 @@ pub(crate) struct Judged {
     pub(crate) coverage_problems: usize,
     pub(crate) crap: Option<CrapNumbers>,
     pub(crate) crap_problems: usize,
+    pub(crate) static_lint: Option<lint_ratchet::StaticLintNumbers>,
+    pub(crate) static_lint_problems: usize,
+    pub(crate) ledger_warnings: Vec<String>,
 }
 
 /// Every coverage floor and CRAP rule this gate's reports miss. `report`
 /// is the gate's artifact directory.
+#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -> Judged {
     let coverage = layer_passed(runs, "coverage");
     let crap = layer_passed(runs, "crap");
-    if !coverage && !crap {
+    let static_lint = layer_passed(runs, "static-lint");
+    if !coverage && !crap && !static_lint {
         return Judged::default();
     }
     let globs = cfg.gates.coverage.exclude_globs.clone().unwrap_or_default();
@@ -112,6 +118,35 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
         judged.crap = numbers;
     }
     judged
+        .problems
+        .extend(crate::facts::strict_lint_floor_problems(dir, cfg));
+    if static_lint {
+        if lint_ratchet::use_cap_lints_warn(cfg, dir) {
+            if let Err(err) = lint_ratchet::build_artifacts(dir, cfg, report) {
+                judged.problems.push(format!("static-lint: {err}"));
+                judged.static_lint_problems += 1;
+            }
+        }
+        let layers = lint_ratchet::JudgedLayers::of(
+            cfg,
+            lint_ratchet::LayerRan {
+                coverage,
+                crap,
+                static_lint,
+            },
+        );
+        if let LedgerLoad::Present(v2) = &ledger {
+            if v2.lints.is_some() || v2.suppressions.is_some() {
+                let (found, numbers, warnings) =
+                    lint_ratchet::judge_static_ledger(cfg, dir, report, &scope, v2, layers);
+                judged.static_lint_problems += found.len();
+                judged.problems.extend(found);
+                judged.static_lint = Some(numbers);
+                judged.ledger_warnings.extend(warnings);
+            }
+        }
+    }
+    judged
 }
 
 fn attach_ledger_faults(
@@ -121,11 +156,12 @@ fn attach_ledger_faults(
     ledger: &LedgerLoad,
     runs: &[Run],
 ) {
-    let layers = coverage_floor::JudgedLayers::of(
+    let layers = lint_ratchet::JudgedLayers::of(
         cfg,
-        coverage_floor::LayerRan {
+        lint_ratchet::LayerRan {
             coverage: layer_passed(runs, "coverage"),
             crap: layer_passed(runs, "crap"),
+            static_lint: layer_passed(runs, "static-lint"),
         },
     );
     match ledger {
@@ -141,22 +177,34 @@ fn record_missing(
     judged: &mut Judged,
     dir: &Path,
     cfg: &TopsConfig,
-    layers: coverage_floor::JudgedLayers,
+    layers: lint_ratchet::JudgedLayers,
 ) {
     let msg = format!(
         "missing baseline {}; run `cargo tops baseline --init` (PROTOCOL.md §2.3, §16.2)",
         baseline::path(dir, cfg).display()
     );
+    let layers = lint_ratchet::JudgedLayers {
+        static_lint: false,
+        ..layers
+    };
     record_on_judged(judged, layers, &msg);
 }
 
-fn record_on_judged(judged: &mut Judged, layers: coverage_floor::JudgedLayers, msg: &str) {
+fn record_on_judged(judged: &mut Judged, layers: lint_ratchet::JudgedLayers, msg: &str) {
     if layers.coverage {
         record_coverage_fault(judged, msg);
     }
     if layers.crap {
         record_crap_fault(judged, msg);
     }
+    if layers.static_lint {
+        record_static_lint_fault(judged, msg);
+    }
+}
+
+fn record_static_lint_fault(judged: &mut Judged, msg: &str) {
+    judged.problems.push(format!("static-lint: {msg}"));
+    judged.static_lint_problems += 1;
 }
 
 fn record_coverage_fault(judged: &mut Judged, msg: &str) {
@@ -451,15 +499,16 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
 
-    fn ran_cov() -> coverage_floor::LayerRan {
-        coverage_floor::LayerRan {
+    fn ran_cov() -> lint_ratchet::LayerRan {
+        lint_ratchet::LayerRan {
             coverage: true,
             crap: false,
+            static_lint: false,
         }
     }
 
-    fn judged(line: Option<f64>, ran: coverage_floor::LayerRan) -> coverage_floor::JudgedLayers {
-        coverage_floor::JudgedLayers::of(&cfg(line, None), ran)
+    fn judged(line: Option<f64>, ran: lint_ratchet::LayerRan) -> lint_ratchet::JudgedLayers {
+        lint_ratchet::JudgedLayers::of(&cfg(line, None), ran)
     }
 
     fn cfg(line: Option<f64>, cap: Option<f64>) -> TopsConfig {
@@ -505,6 +554,83 @@ mod tests {
     }
 
     #[test]
+    fn a_static_lint_fault_increments_the_static_lint_counter() {
+        let mut judged = Judged::default();
+        record_static_lint_fault(&mut judged, "broken");
+        assert_eq!(judged.static_lint_problems, 1, "static_lint_problems");
+        assert_eq!(
+            judged.problems,
+            vec!["static-lint: broken".to_string()],
+            "problem text"
+        );
+    }
+
+    #[test]
+    fn judge_skips_measurement_when_no_layer_passed() {
+        use crate::facts::{Outcome, Run};
+
+        let dir = Path::new("/no-such-judge-idle");
+        let report = Path::new("/no-such-judge-report");
+        let judged = judge(dir, &cfg(None, None), &[], report);
+        assert!(judged.problems.is_empty(), "{:?}", judged.problems);
+        assert!(judged.coverage.is_none());
+        assert!(judged.crap.is_none());
+        assert!(judged.static_lint.is_none());
+
+        let idle = Run {
+            layer: "coverage".into(),
+            cmd: String::new(),
+            step: String::new(),
+            outcome: Outcome::Failed,
+            note: None,
+        };
+        let judged = judge(dir, &cfg(None, None), &[idle], report);
+        assert!(judged.problems.is_empty(), "{:?}", judged.problems);
+    }
+
+    #[test]
+    fn bad_clippy_artifacts_increment_static_lint_problems() {
+        use crate::facts::{Outcome, Run};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("floors-clippy-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join("rust-tops.yaml"),
+            include_str!("../templates/rust-tops.example.yaml"),
+        )
+        .expect("yaml");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::create_dir_all(report.join("clippy.jsonl")).expect("stream is a directory");
+        let runs = [Run {
+            layer: "static-lint".into(),
+            cmd: "clippy".into(),
+            step: "clippy".into(),
+            outcome: Outcome::Passed,
+            note: None,
+        }];
+        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(judged.static_lint_problems, 1, "{:?}", judged.problems);
+        assert!(
+            judged
+                .problems
+                .first()
+                .is_some_and(|p| p.starts_with("static-lint:")),
+            "{:?}",
+            judged.problems
+        );
+    }
+
+    #[test]
     fn a_crap_layer_fault_increments_the_crap_counter() {
         let mut judged = Judged::default();
         record_crap_fault(&mut judged, "broken");
@@ -527,9 +653,10 @@ mod tests {
         assert_eq!(none_j.coverage_problems, 0, "no floor");
         assert!(none_j.problems.is_empty(), "{:?}", none_j.problems);
 
-        let idle = coverage_floor::LayerRan {
+        let idle = lint_ratchet::LayerRan {
             coverage: false,
             crap: false,
+            static_lint: false,
         };
         let no_run = judged(Some(80.0), idle);
         assert!(!no_run.coverage, "coverage did not run");
@@ -557,9 +684,10 @@ mod tests {
         let mut none = Judged::default();
         record_on_judged(
             &mut none,
-            coverage_floor::JudgedLayers {
+            lint_ratchet::JudgedLayers {
                 coverage: false,
                 crap: false,
+                static_lint: false,
             },
             "broken",
         );
@@ -570,9 +698,10 @@ mod tests {
         let mut crap_only = Judged::default();
         record_on_judged(
             &mut crap_only,
-            coverage_floor::JudgedLayers {
+            lint_ratchet::JudgedLayers {
                 coverage: false,
                 crap: true,
+                static_lint: false,
             },
             "broken",
         );
@@ -583,5 +712,185 @@ mod tests {
             vec!["crap: broken".to_string()],
             "crap only"
         );
+    }
+
+    #[test]
+    fn a_static_lint_ledger_fault_counts_only_for_static_lint() {
+        let mut lint_only = Judged::default();
+        record_on_judged(
+            &mut lint_only,
+            lint_ratchet::JudgedLayers {
+                coverage: false,
+                crap: false,
+                static_lint: true,
+            },
+            "broken",
+        );
+        assert_eq!(lint_only.static_lint_problems, 1, "static_lint fail");
+        assert_eq!(
+            lint_only.problems,
+            vec!["static-lint: broken".to_string()],
+            "static_lint only"
+        );
+    }
+
+    #[test]
+    fn judge_static_lint_ratchet_uses_either_ledger_section() {
+        use crate::baseline::BaselineV2;
+        use crate::facts::{Outcome, Run};
+        use std::collections::BTreeMap;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("floors-lint-ratchet-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join("rust-tops.yaml"),
+            include_str!("../templates/rust-tops.example.yaml"),
+        )
+        .expect("yaml");
+        let v2 = BaselineV2 {
+            version: 2,
+            crate_name: "demo".into(),
+            functions: BTreeMap::new(),
+            coverage: None,
+            lints: Some(BTreeMap::from([(
+                "src/lib.rs::clippy::todo".to_string(),
+                serde_json::json!(0),
+            )])),
+            suppressions: None,
+            exemptions: None,
+            regressions: None,
+        };
+        let baseline_path = baseline::path(&dir, &cfg(None, None));
+        fs::write(&baseline_path, serde_json::to_string(&v2).expect("json")).expect("baseline");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(
+            report.join(lint_ratchet::CLIPPY_STREAM),
+            format!(
+                r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+"#,
+                dir.display()
+            ),
+        )
+        .expect("stream");
+        let runs = [Run {
+            layer: "static-lint".into(),
+            cmd: "clippy".into(),
+            step: "clippy".into(),
+            outcome: Outcome::Passed,
+            note: None,
+        }];
+        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        assert_eq!(judged.static_lint_problems, 1, "{:?}", judged.problems);
+        assert!(
+            judged.problems.iter().any(|p| p.contains("clippy::todo")),
+            "{:?}",
+            judged.problems
+        );
+
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(
+            dir.join("src/lib.rs"),
+            "#![allow(clippy::todo)]\npub fn ok() {}\n",
+        )
+        .expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join("rust-tops.yaml"),
+            include_str!("../templates/rust-tops.example.yaml"),
+        )
+        .expect("yaml");
+        let v2_supp = BaselineV2 {
+            version: 2,
+            crate_name: "demo".into(),
+            functions: BTreeMap::new(),
+            coverage: None,
+            lints: None,
+            suppressions: Some(BTreeMap::from([(
+                "src/lib.rs::allow(clippy::todo)".to_string(),
+                serde_json::json!(0),
+            )])),
+            exemptions: None,
+            regressions: None,
+        };
+        fs::write(
+            baseline::path(&dir, &cfg(None, None)),
+            serde_json::to_string(&v2_supp).expect("json"),
+        )
+        .expect("baseline");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(report.join(lint_ratchet::CLIPPY_STREAM), "\n").expect("stream");
+        let judged2 = judge(&dir, &cfg(None, None), &runs, &report);
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(judged2.static_lint_problems, 1, "{:?}", judged2.problems);
+
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join("rust-tops.yaml"),
+            include_str!("../templates/rust-tops.example.yaml"),
+        )
+        .expect("yaml");
+        let v2_two = BaselineV2 {
+            version: 2,
+            crate_name: "demo".into(),
+            functions: BTreeMap::new(),
+            coverage: None,
+            lints: Some(BTreeMap::from([
+                ("src/lib.rs::clippy::todo".to_string(), serde_json::json!(1)),
+                (
+                    "src/lib.rs::clippy::unwrap_used".to_string(),
+                    serde_json::json!(1),
+                ),
+            ])),
+            suppressions: None,
+            exemptions: None,
+            regressions: None,
+        };
+        fs::write(
+            baseline::path(&dir, &cfg(None, None)),
+            serde_json::to_string(&v2_two).expect("json"),
+        )
+        .expect("baseline");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(
+            report.join(lint_ratchet::CLIPPY_STREAM),
+            format!(
+                r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::unwrap_used"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::unwrap_used"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+"#,
+                dir.display(),
+                dir.display(),
+                dir.display(),
+                dir.display()
+            ),
+        )
+        .expect("stream");
+        let judged3 = judge(&dir, &cfg(None, None), &runs, &report);
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(judged3.static_lint_problems, 2, "{:?}", judged3.problems);
     }
 }

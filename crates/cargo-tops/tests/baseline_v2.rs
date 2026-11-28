@@ -345,9 +345,8 @@ fn refresh_lowers_and_removes_after_pass() {
         "init"
     );
     let v2_path = f.repo.join("rust-tops-baseline.json");
-    let mut seeded: Value =
+    let seeded: Value =
         serde_json::from_str(&fs::read_to_string(&v2_path).expect("v2")).expect("json");
-    set_key(&mut seeded, "", "lints", Some(json!({"note": "keep"})));
     write_json(&v2_path, &seeded);
 
     write_reports(
@@ -363,7 +362,6 @@ fn refresh_lowers_and_removes_after_pass() {
         refreshed.get("functions"),
         Some(&json!({"src/a.rs::alpha": 8.0}))
     );
-    assert_eq!(refreshed.get("lints"), Some(&json!({"note": "keep"})));
     assert!(refreshed.get("coverage").is_none());
 }
 

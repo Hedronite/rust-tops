@@ -448,18 +448,23 @@ fn has(segment: &[String], flag: &str) -> bool {
 
 /// Tokens of a flags string or TOML array text: quotes, commas and brackets
 /// are separators.
-fn flag_tokens(raw: &str) -> Vec<String> {
+pub(crate) fn flag_tokens(raw: &str) -> Vec<String> {
     raw.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '[' | ']'))
         .filter(|token| !token.is_empty())
         .map(str::to_string)
         .collect()
 }
 
+/// `CARGO_ENCODED_RUSTFLAGS` segments (unit separator); empty runs are dropped.
+pub(crate) fn cargo_encoded_flag_parts(encoded: &str) -> impl Iterator<Item = &str> {
+    encoded.split('\x1f').filter(|part| !part.is_empty())
+}
+
 const ENABLE: &[&str] = &["-W", "--warn", "-D", "--deny", "-F", "--forbid"];
 const DENY: &[&str] = &["-D", "--deny", "-F", "--forbid"];
 
 /// `-D lint`, `-Dlint`, `--deny lint`, `--deny=lint`, for each level given.
-fn sets_level(tokens: &[String], levels: &[&str], lint: &str) -> bool {
+pub(crate) fn sets_level(tokens: &[String], levels: &[&str], lint: &str) -> bool {
     tokens.iter().enumerate().any(|(i, token)| {
         levels.iter().any(|level| {
             let joined = if level.starts_with("--") {
@@ -485,7 +490,12 @@ fn read_toml(dir: &Path, rel: &str, read: &mut Vec<String>) -> Option<toml::Tabl
 
 /// `[lints.<tool>]` or `[workspace.lints.<tool>]` sets one of `names` to one
 /// of `levels`, as a string or as `{ level = ... }`.
-fn manifest_lint(manifest: &toml::Table, tool: &str, names: &[&str], levels: &[&str]) -> bool {
+pub(crate) fn manifest_lint(
+    manifest: &toml::Table,
+    tool: &str,
+    names: &[&str],
+    levels: &[&str],
+) -> bool {
     let tables = [
         manifest.get("lints"),
         manifest.get("workspace").and_then(|ws| ws.get("lints")),
@@ -534,7 +544,7 @@ fn rustflags_tokens(table: &toml::Table) -> Vec<String> {
 
 const CARGO_CONFIGS: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
-fn cargo_config_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<String> {
+pub(crate) fn cargo_config_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<String> {
     CARGO_CONFIGS
         .iter()
         .filter_map(|rel| read_toml(dir, rel, read))
@@ -1045,6 +1055,60 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
+const ALLOW_LEVEL: &[&str] = &["allow"];
+const ALLOW_FLAG: &[&str] = &["-A", "--allow"];
+
+/// Strict-table lint floor (L3): refuses lowered or missing enabled lints when
+/// `enforce` is set.
+pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
+    if cfg.enforce.is_none() {
+        return Vec::new();
+    }
+    let library_only = profiles::library_only(&cfg.crate_.class);
+    let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let today = crate::exemptions::today();
+    let exempt = crate::lint_ratchet::live_exemptions(cfg, &today);
+    let mut read = Vec::new();
+    let manifest = read_toml(dir, "Cargo.toml", &mut read);
+    let mut flags = cargo_config_tokens(dir, &mut read);
+    if let Ok(raw) = std::env::var("RUSTFLAGS") {
+        flags.extend(flag_tokens(&raw));
+    }
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        flags.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
+    }
+    required
+        .iter()
+        .filter(|lint| {
+            !exempt
+                .iter()
+                .any(|e| e.symbol.as_deref() == Some(lint.as_str()) && e.path == "**")
+        })
+        .filter_map(|lint| {
+            let full = format!("clippy::{lint}");
+            let allowed = manifest
+                .as_ref()
+                .is_some_and(|m| manifest_lint(m, "clippy", &[lint.as_str()], ALLOW_LEVEL))
+                || sets_level(&flags, ALLOW_FLAG, &full)
+                || cap_lints_allow(&flags);
+            allowed.then(|| {
+                format!(
+                    "gates.lint: {full} is missing, allowed or capped below the tops-strict table \
+                     for class {} (PROTOCOL.md §2.3)",
+                    cfg.crate_.class
+                )
+            })
+        })
+        .collect()
+}
+
+fn cap_lints_allow(tokens: &[String]) -> bool {
+    tokens.iter().enumerate().any(|(i, t)| {
+        t == "--cap-lints=allow"
+            || (*t == "--cap-lints" && tokens.get(i + 1).is_some_and(|next| next == "allow"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1475,5 +1539,124 @@ mod tests {
             assert!(class_keywords(class).is_some(), "{class}");
         }
         assert!(class_keywords("made-up").is_none());
+    }
+
+    #[test]
+    fn cap_lints_allow_needs_allow_level() {
+        assert!(cap_lints_allow(&seg("--cap-lints allow")));
+        assert!(cap_lints_allow(&seg("--cap-lints=allow")));
+        assert!(!cap_lints_allow(&seg("--cap-lints warn")));
+        assert!(!cap_lints_allow(&seg("--cap-lints allowish")));
+        assert!(!cap_lints_allow(&seg("--cap-lints")));
+    }
+
+    #[test]
+    fn cargo_encoded_flag_parts_drop_empty_runs() {
+        let parts: Vec<_> =
+            cargo_encoded_flag_parts("\x1f-A\x1f\x1fclippy::unwrap_used\x1f").collect();
+        assert_eq!(parts, ["-A", "clippy::unwrap_used"]);
+    }
+
+    #[test]
+    fn static_lint_exemption_needs_both_symbol_and_global_path() {
+        use crate::config::Enforce;
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("tops-lint-exempt-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n[lints.clippy]\nunwrap_used = \"allow\"\n",
+        )
+        .expect("toml");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        cfg.exemptions = Some(json!([
+            {
+                "layer": "static-lint",
+                "path": "src/*.rs",
+                "symbol": "unwrap_used",
+                "expires": "2099-06-01"
+            },
+            {
+                "layer": "static-lint",
+                "path": "**",
+                "symbol": "todo",
+                "expires": "2099-06-01"
+            }
+        ]));
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            problems.iter().any(|p| p.contains("unwrap_used")),
+            "narrow path and wrong symbol must not excuse manifest allow: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn global_static_lint_exemption_skips_that_lint_only() {
+        use crate::config::Enforce;
+        use serde_json::json;
+
+        let dir =
+            std::env::temp_dir().join(format!("tops-lint-exempt-global-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"allow\"\n",
+        )
+        .expect("toml");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        cfg.exemptions = Some(json!([{
+            "layer": "static-lint",
+            "path": "**",
+            "symbol": "unwrap_used",
+            "expires": "2099-06-01"
+        }]));
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            !problems.iter().any(|p| p.contains("unwrap_used")),
+            "global symbol match must excuse: {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("todo")),
+            "other allows still fail: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn cap_lints_allow_without_manifest_allow_still_trips() {
+        use crate::config::Enforce;
+
+        let dir = std::env::temp_dir().join(format!("tops-cap-only-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::create_dir_all(dir.join(".cargo")).expect("cargo");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n",
+        )
+        .expect("config");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(!problems.is_empty(), "cap-lints allow must lower the floor");
+        assert!(
+            problems.iter().any(|p| p.contains("clippy::")),
+            "{problems:?}"
+        );
     }
 }
