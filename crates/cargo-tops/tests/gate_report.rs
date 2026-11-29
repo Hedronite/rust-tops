@@ -494,8 +494,13 @@ fn the_report_names_the_head_commit_of_a_repo_and_nothing_otherwise() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert_eq!(at(&report(&fixture), "/git_sha"), &json!(head));
 
-    // A git that prints something and fails names no commit.
-    stub(&fixture.bin, "git", "#!/bin/sh\necho abc123\nexit 1\n");
+    // A git that fails `rev-parse` names no commit. The census still asks
+    // `ls-files`, so everything else goes to the real git.
+    stub(
+        &fixture.bin,
+        "git",
+        "#!/bin/sh\nfor a in \"$@\"; do\n  [ \"$a\" = rev-parse ] && { echo abc123; exit 1; }\ndone\nexec /usr/bin/git \"$@\"\n",
+    );
     let (out, text) = gate(&fixture, &[], None);
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(report(&fixture).get("git_sha").is_none());
