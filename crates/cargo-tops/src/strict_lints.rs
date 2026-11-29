@@ -82,6 +82,10 @@ fn clippy_section(table: &str) -> Vec<&str> {
 
 /// One table row as `(lint, enabled)`, or `None` for a blank, comment or
 /// binary-only row.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
 fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
     let line = raw.trim();
     if skip_row(line, library_only) {
@@ -92,6 +96,10 @@ fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
     Some((name.trim().to_string(), matches!(level, "warn" | "deny")))
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
 fn skip_row(line: &str, library_only: bool) -> bool {
     if line.is_empty() {
         return true;
