@@ -5,6 +5,8 @@
 //!
 //! Cargo and its plugins are stubs. Every report is validated against
 //! `schema/gate-report.schema.json`.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,6 +163,7 @@ fn path(fixture: &Fixture) -> std::ffi::OsString {
 }
 
 fn gate(fixture: &Fixture, args: &[&str], fail: Option<&str>) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
@@ -551,6 +554,7 @@ fn a_dry_run_counts_the_mutation_commands_it_lists() {
 
 /// `gate`, with `CARGO_TARGET_DIR` set to a directory under the fixture.
 fn gate_with_target_dir(fixture: &Fixture, fail: Option<&str>) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .arg("--path")
@@ -898,6 +902,7 @@ fn stub_bend_allow_all(home: &Path) {
 }
 
 fn gate_with_home(fixture: &Fixture, home: &Path, args: &[&str]) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .arg("gate")
         .arg("--path")

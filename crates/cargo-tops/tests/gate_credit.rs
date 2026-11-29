@@ -7,6 +7,8 @@
 //! `target/nextest/ci/junit.xml` in the repo, the way nextest does, and
 //! writes no report when the test left none. Only the layers the protocol
 //! requires of a library-core instance, plus the one under test, are on.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -222,6 +224,7 @@ fn problems(fixture: &Fixture) -> Vec<String> {
 
 /// The gate, and the verdict and detail `report.json` gives `layer`.
 fn gate(fixture: &Fixture, layer: &str) -> (Option<i32>, String, String, String) {
+    lints::write_strict_table(&fixture.repo);
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(fixture.bin.clone()).chain(std::env::split_paths(&inherited));
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
@@ -397,6 +400,7 @@ fn acceptance_follows_the_same_rule_with_its_own_filter() {
 
 /// `check` or `gate` on the fixture: the exit code and what it printed.
 fn run_tops(fixture: &Fixture, command: &str) -> (Option<i32>, String) {
+    lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args([command, "--path"])
         .arg(&fixture.repo)

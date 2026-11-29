@@ -1055,21 +1055,110 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
-const ALLOW_LEVEL: &[&str] = &["allow"];
 const ALLOW_FLAG: &[&str] = &["-A", "--allow"];
+
+/// Lint groups whose `allow` lowers every lint the table names. Clippy's
+/// `cargo` group is absent because the table names no cargo lint. A manifest
+/// key is the bare group name; a flag names the tool (`clippy::all`).
+const LOWERING_GROUPS: [&str; 9] = [
+    "all",
+    "correctness",
+    "suspicious",
+    "style",
+    "complexity",
+    "perf",
+    "pedantic",
+    "restriction",
+    "nursery",
+];
+const LOWERING_FLAG_GROUPS: [&str; 11] = [
+    "warnings",
+    "clippy::all",
+    "clippy::correctness",
+    "clippy::suspicious",
+    "clippy::style",
+    "clippy::complexity",
+    "clippy::perf",
+    "clippy::pedantic",
+    "clippy::restriction",
+    "clippy::nursery",
+    "clippy::cargo",
+];
+
+/// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
+/// a string or as `{ level = ... }`.
+pub(crate) fn manifest_level(
+    manifest: Option<&toml::Table>,
+    tool: &str,
+    name: &str,
+) -> Option<String> {
+    let manifest = manifest?;
+    let tables = [
+        manifest.get("lints"),
+        manifest.get("workspace").and_then(|ws| ws.get("lints")),
+    ];
+    tables
+        .iter()
+        .flatten()
+        .filter_map(|lints| lints.get(tool))
+        .find_map(|lints| {
+            let value = lints.get(name)?;
+            value
+                .as_str()
+                .or_else(|| value.get("level").and_then(toml::Value::as_str))
+                .map(str::to_string)
+        })
+}
+
+/// The workspace root manifest, when `dir`'s own manifest defers its table
+/// with `[lints] workspace = true`.
+fn member_workspace(
+    dir: &Path,
+    manifest: Option<&toml::Table>,
+    read: &mut Vec<String>,
+) -> Option<toml::Table> {
+    let deferred = manifest
+        .and_then(|m| m.get("lints"))
+        .and_then(|lints| lints.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    if !deferred {
+        return None;
+    }
+    dir.ancestors()
+        .skip(1)
+        .filter_map(|ancestor| read_toml(ancestor, "Cargo.toml", read))
+        .find(|table| table.get("workspace").is_some())
+}
+
+fn group_lowered(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
+    let allowed = |group: &str| {
+        ["clippy", "rust"].iter().any(|tool| {
+            manifest_level(manifest, tool, group).as_deref() == Some("allow")
+                || manifest_level(workspace, tool, group).as_deref() == Some("allow")
+        })
+    };
+    LOWERING_GROUPS.iter().any(|group| allowed(group)) || allowed("warnings")
+}
 
 /// Strict-table lint floor (L3): refuses lowered or missing enabled lints when
 /// `enforce` is set.
+#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+/// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
+/// to warn or deny that is missing, set to `allow`, or lowered by a group, a
+/// flag or `--cap-lints allow`, when `enforce` is set.
 pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
     if cfg.enforce.is_none() {
         return Vec::new();
     }
     let library_only = profiles::library_only(&cfg.crate_.class);
     let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
     let today = crate::exemptions::today();
     let exempt = crate::lint_ratchet::live_exemptions(cfg, &today);
     let mut read = Vec::new();
     let manifest = read_toml(dir, "Cargo.toml", &mut read);
+    let workspace = member_workspace(dir, manifest.as_ref(), &mut read);
     let mut flags = cargo_config_tokens(dir, &mut read);
     if let Ok(raw) = std::env::var("RUSTFLAGS") {
         flags.extend(flag_tokens(&raw));
@@ -1077,6 +1166,19 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
     if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
         flags.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
     }
+    let capped = cap_lints_allow(&flags);
+    let by_group = group_lowered(manifest.as_ref(), workspace.as_ref())
+        || LOWERING_FLAG_GROUPS
+            .iter()
+            .any(|group| sets_level(&flags, ALLOW_FLAG, group));
+    let all_enabled = ["clippy", "rust"].iter().any(|tool| {
+        matches!(
+            manifest_level(manifest.as_ref(), tool, "all")
+                .or_else(|| manifest_level(workspace.as_ref(), tool, "all"))
+                .as_deref(),
+            Some("warn" | "deny")
+        )
+    });
     required
         .iter()
         .filter(|lint| {
@@ -1086,12 +1188,12 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
         })
         .filter_map(|lint| {
             let full = format!("clippy::{lint}");
-            let allowed = manifest
-                .as_ref()
-                .is_some_and(|m| manifest_lint(m, "clippy", &[lint.as_str()], ALLOW_LEVEL))
-                || sets_level(&flags, ALLOW_FLAG, &full)
-                || cap_lints_allow(&flags);
-            allowed.then(|| {
+            let level = manifest_level(manifest.as_ref(), "clippy", lint)
+                .or_else(|| manifest_level(workspace.as_ref(), "clippy", lint));
+            let enabled = matches!(level.as_deref(), Some("warn" | "deny"))
+                || (!named.contains(lint) && all_enabled);
+            let lowered = !enabled || capped || by_group || sets_level(&flags, ALLOW_FLAG, &full);
+            lowered.then(|| {
                 format!(
                     "gates.lint: {full} is missing, allowed or capped below the tops-strict table \
                      for class {} (PROTOCOL.md §2.3)",

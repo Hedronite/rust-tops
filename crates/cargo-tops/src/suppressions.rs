@@ -30,31 +30,42 @@ fn tracked_rs_files(dir: &Path) -> Result<Vec<String>, String> {
         .output()
         .map_err(|err| format!("git ls-files: {err}"))?;
     if !out.status.success() {
-        return Err("git ls-files failed".to_string());
+        return match work_tree(dir) {
+            true => Err("git ls-files failed".to_string()),
+            false => Ok(Vec::new()),
+        };
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .filter(|line| !line.starts_with("target/") && !line.contains("/vendor/"))
+        .filter(|line| {
+            !line.starts_with("target/")
+                && !line.starts_with("vendor/")
+                && !line.contains("/vendor/")
+        })
         .map(str::to_string)
         .collect())
+}
+
+/// Whether `dir` is inside a git work tree; a plain directory has no
+/// tracked files, so its census is empty rather than an error.
+fn work_tree(dir: &Path) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true"
+        })
 }
 
 fn more_source_bytes(i: usize, len: usize) -> bool {
     i < len
 }
 
-fn block_comment_closes(i: usize, bytes: &[u8]) -> bool {
-    bytes.get(i) == Some(&b'*') && bytes.get(i + 1) == Some(&b'/')
-}
-
-fn block_comment_continues(i: usize, len: usize, bytes: &[u8]) -> bool {
-    i + 1 < len && !block_comment_closes(i, bytes)
-}
-
-/// Remove comments and string/char/raw-string literals from Rust source.
 /// Remove comments and string/char/raw-string literals from Rust source.
 pub(crate) fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
@@ -82,11 +93,27 @@ fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// Rust block comments nest: `/* a /* b */ c */` is one comment. Returns the
+/// index just past the closing `*/`, or the end of input when unclosed.
 fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
-    while block_comment_continues(i, bytes.len(), bytes) {
+    let mut depth = 1usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+            continue;
+        }
         i += 1;
     }
-    (i + 2).min(bytes.len())
+    bytes.len()
 }
 
 fn scan_comment(bytes: &[u8], i: usize) -> Option<usize> {
@@ -101,15 +128,78 @@ fn scan_comment(bytes: &[u8], i: usize) -> Option<usize> {
     None
 }
 
+/// A string, byte string, raw string, char literal or byte char that starts
+/// at `i`, and the index just past it. A lifetime or label is not a literal.
 fn scan_literal(bytes: &[u8], i: usize) -> Option<usize> {
-    let b = *bytes.get(i)?;
-    if b == b'"' || b == b'\'' {
-        return Some(skip_quoted(bytes, i + 1, b));
+    match *bytes.get(i)? {
+        b'"' => Some(skip_quoted(bytes, i + 1, b'"')),
+        b'\'' => char_literal_end(bytes, i),
+        b'b' => scan_byte_literal(bytes, i),
+        b'r' => raw_string_end(bytes, i),
+        _ => None,
     }
-    if b == b'r' && bytes.get(i + 1) == Some(&b'#') {
-        return Some(skip_raw_string(bytes, i));
+}
+
+fn scan_byte_literal(bytes: &[u8], b: usize) -> Option<usize> {
+    match *bytes.get(b + 1)? {
+        b'"' => Some(skip_quoted(bytes, b + 2, b'"')),
+        b'\'' => char_literal_end(bytes, b + 1),
+        b'r' => raw_string_end(bytes, b + 1),
+        _ => None,
+    }
+}
+
+/// A char literal is `'c'`, `'\n'`, `'\u{..}'` or a byte char. A lifetime
+/// (`'a`, `'static`) or a label (`'outer:`) has no closing quote and stays
+/// ordinary text.
+fn char_literal_end(bytes: &[u8], quote: usize) -> Option<usize> {
+    if bytes.get(quote + 1) == Some(&b'\\') {
+        return escape_literal_end(bytes, quote + 2);
+    }
+    (bytes.get(quote + 2) == Some(&b'\'')).then_some(quote + 3)
+}
+
+fn escape_literal_end(bytes: &[u8], body: usize) -> Option<usize> {
+    let after = if bytes.get(body) == Some(&b'u') && bytes.get(body + 1) == Some(&b'{') {
+        unicode_escape_end(bytes, body + 2)?
+    } else {
+        body + 1
+    };
+    (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
+}
+
+fn unicode_escape_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let limit = i.saturating_add(8);
+    while i < limit {
+        match *bytes.get(i)? {
+            b'}' => return Some(i + 1),
+            _ => i += 1,
+        }
     }
     None
+}
+
+/// A raw string ends at `"` plus as many hashes as opened it; zero hashes is
+/// `r"..."`. Returns `None` when `r` is not a raw-string opener.
+fn raw_string_end(bytes: &[u8], r: usize) -> Option<usize> {
+    let mut i = r + 1;
+    let mut hashes = 0usize;
+    while bytes.get(i) == Some(&b'#') {
+        hashes += 1;
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return None;
+    }
+    let end = format!("\"{}", "#".repeat(hashes));
+    i += 1;
+    while let Some(slice) = bytes.get(i..) {
+        if slice.starts_with(end.as_bytes()) {
+            return Some(i + end.len());
+        }
+        i += 1;
+    }
+    Some(bytes.len())
 }
 
 fn skip_quoted(bytes: &[u8], mut i: usize, end: u8) -> usize {
@@ -124,28 +214,6 @@ fn skip_quoted(bytes: &[u8], mut i: usize, end: u8) -> usize {
         i += 1;
     }
     i
-}
-
-fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
-    let mut i = start + 1;
-    let mut hashes = 0usize;
-    while bytes.get(i) == Some(&b'#') {
-        hashes += 1;
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'"') {
-        return start + 1;
-    }
-    i += 1;
-    let end = format!("\"{}", "#".repeat(hashes));
-    let end_bytes = end.as_bytes();
-    while let Some(slice) = bytes.get(i..) {
-        if slice.starts_with(end_bytes) {
-            return i + end_bytes.len();
-        }
-        i += 1;
-    }
-    bytes.len()
 }
 
 fn count_attributes(rel: &str, stripped: &str, map: &mut BTreeMap<String, u64>) {
@@ -245,27 +313,39 @@ fn record_mutants_skip(rel: &str, trimmed: &str, map: &mut BTreeMap<String, u64>
     true
 }
 
+/// `cfg_attr(pred, attribute, ...)`: the predicate may hold commas inside
+/// `all(...)`, `any(...)` or `not(...)`, so the split is by balanced
+/// parentheses, not the first comma. Every attribute after the predicate is
+/// recorded, including a list of two.
 fn record_cfg_attr_suppressions(rel: &str, trimmed: &str, map: &mut BTreeMap<String, u64>) -> bool {
     let Some(rest) = trimmed.strip_prefix("cfg_attr(") else {
         return false;
     };
     let inner = rest.trim_end_matches(')');
-    let Some((_pred, attrs)) = inner.split_once(',') else {
-        return true;
-    };
-    let attrs = attrs.trim();
-    if let Some(nested) = attrs.strip_prefix("allow(") {
-        for lint in lint_names_in(nested.trim_end_matches(')')) {
-            let key = format!("{rel}::allow({lint})");
-            *map.entry(key).or_insert(0) += 1;
-        }
-    } else if let Some(nested) = attrs.strip_prefix("expect(") {
-        for lint in lint_names_in(nested.trim_end_matches(')')) {
-            let key = format!("{rel}::expect({lint})");
-            *map.entry(key).or_insert(0) += 1;
-        }
+    for attr in split_top_level(inner).into_iter().skip(1) {
+        record_outer_attribute(rel, attr.trim(), map);
     }
     true
+}
+
+/// Split `text` on commas that are not inside `()`, `[]` or `{}`.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 fn record_skip_or_cfg(rel: &str, trimmed: &str, map: &mut BTreeMap<String, u64>) -> bool {
@@ -296,13 +376,14 @@ fn is_sentinel(part: &str) -> bool {
     part.is_empty() || part == "allow" || part == "expect" || part.starts_with("cfg_attr")
 }
 
+/// A lint path, or `None` for an attribute argument (`reason = "..."`) or a
+/// sentinel word.
 fn lint_name(part: &str) -> Option<String> {
     let part = part.trim();
-    if is_sentinel(part) || part.contains('(') {
+    if is_sentinel(part) || part.contains('(') || part.contains('=') {
         return None;
     }
-    let name = part.split('=').next().unwrap_or(part).trim();
-    (!name.is_empty()).then(|| name.to_string())
+    Some(part.to_string())
 }
 
 fn lint_names_in(attr: &str) -> Vec<String> {
@@ -342,13 +423,14 @@ fn count_crap_excludes(dir: &Path, map: &mut BTreeMap<String, u64>) -> Result<()
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::PathBuf;
     use std::process::Command;
 
     use crate::scope::Scope;
 
-    use super::{census, strip_comments_and_strings, tracked_rs_files};
+    use super::{census, more_source_bytes, strip_comments_and_strings, tracked_rs_files};
 
-    fn git_fixture(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    fn git_fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("tops-supp-{name}-{}", std::process::id()));
         fs::remove_dir_all(&root).ok();
         fs::create_dir_all(&root).expect("mkdir");
@@ -379,451 +461,272 @@ mod tests {
         root
     }
 
+    fn census_of(name: &str, files: &[(&str, &str)]) -> BTreeMap<String, u64> {
+        let root = git_fixture(name, files);
+        let scope = Scope::new(&root, &root, &[]);
+        let ledger = census(&root, &scope).expect("census");
+        fs::remove_dir_all(root).ok();
+        ledger.map
+    }
+
+    #[test]
+    fn census_counts_every_suppression_form() {
+        let map = census_of(
+            "forms",
+            &[(
+                "src/lib.rs",
+                "#![allow(dead_code)]\n#[allow(clippy::panic, clippy::todo)]\n#[expect(clippy::unwrap_used)]\n#[mutants::skip]\n#[cfg_attr(test, allow(clippy::indexing_slicing))]\nfn f() {}\n",
+            )],
+        );
+        for key in [
+            "src/lib.rs::allow(dead_code)",
+            "src/lib.rs::allow(clippy::panic)",
+            "src/lib.rs::allow(clippy::todo)",
+            "src/lib.rs::expect(clippy::unwrap_used)",
+            "src/lib.rs::mutants::skip",
+            "src/lib.rs::allow(clippy::indexing_slicing)",
+        ] {
+            assert_eq!(map.get(key).copied(), Some(1), "{key} in {map:?}");
+        }
+        assert_eq!(map.len(), 6, "{map:?}");
+    }
+
+    #[test]
+    fn a_single_lifetime_does_not_hide_later_attributes() {
+        let map = census_of(
+            "lifetime-one",
+            &[(
+                "src/lib.rs",
+                "pub fn f() -> &'static str { \"x\" }\n#[allow(clippy::unwrap_used)]\npub fn g() {}\n",
+            )],
+        );
+        assert_eq!(
+            map.get("src/lib.rs::allow(clippy::unwrap_used)").copied(),
+            Some(1),
+            "{map:?}"
+        );
+        assert_eq!(map.len(), 1, "{map:?}");
+    }
+
+    #[test]
+    fn lifetimes_labels_and_literals_are_told_apart() {
+        let src = concat!(
+            "pub struct S<'a> { x: &'a str }\n",
+            "pub fn f<'b>(x: &'b str) -> &'static str { 'outer: loop { break 'outer; } x }\n",
+            "const A: char = '\\'';\n",
+            "const B: char = '\\\\';\n",
+            "const C: char = 'x';\n",
+            "const D: char = '\\u{1F600}';\n",
+            "const E: char = '\"';\n",
+            "const F: u8 = b'x';\n",
+            "const G: &str = \"#[allow(clippy::fake)]\";\n",
+            "const H: &[u8] = b\"#[allow(clippy::fake)]\";\n",
+            "const I: &str = r\"#[allow(clippy::fake)]\";\n",
+            "const J: &str = r#\"#[allow(clippy::fake)]\"#;\n",
+            "const K: &[u8] = br\"#[allow(clippy::fake)]\";\n",
+            "const L: &[u8] = br#\"#[allow(clippy::fake)]\"#;\n",
+            "#[allow(clippy::unwrap_used)]\n",
+            "pub fn g() {}\n",
+        );
+        let map = census_of("literals", &[("src/lib.rs", src)]);
+        assert_eq!(
+            map.get("src/lib.rs::allow(clippy::unwrap_used)").copied(),
+            Some(1),
+            "{map:?}"
+        );
+        assert_eq!(map.len(), 1, "{map:?}");
+    }
+
+    #[test]
+    fn a_nested_block_comment_hides_every_attribute_inside() {
+        let map = census_of(
+            "nested-comment",
+            &[(
+                "src/lib.rs",
+                "/* outer /* inner */ #[allow(clippy::panic)] still a comment */\n#[allow(clippy::todo)]\nfn f() {}\n",
+            )],
+        );
+        assert_eq!(
+            map.get("src/lib.rs::allow(clippy::todo)").copied(),
+            Some(1),
+            "{map:?}"
+        );
+        assert!(!map.keys().any(|key| key.contains("panic")), "{map:?}");
+    }
+
+    #[test]
+    fn cfg_attr_counts_through_a_nested_predicate() {
+        let map = census_of(
+            "cfg-pred",
+            &[(
+                "src/lib.rs",
+                "#[cfg_attr(all(unix, test), expect(clippy::print_stdout))]\n\
+                 #[cfg_attr(feature = \"a,b\", allow(clippy::panic))]\n\
+                 #[cfg_attr(test, allow(clippy::unwrap_used), expect(clippy::todo))]\n\
+                 fn f() {}\n",
+            )],
+        );
+        for key in [
+            "src/lib.rs::expect(clippy::print_stdout)",
+            "src/lib.rs::allow(clippy::panic)",
+            "src/lib.rs::allow(clippy::unwrap_used)",
+            "src/lib.rs::expect(clippy::todo)",
+        ] {
+            assert_eq!(map.get(key).copied(), Some(1), "{key} in {map:?}");
+        }
+        assert_eq!(map.len(), 4, "{map:?}");
+    }
+
+    #[test]
+    fn an_attribute_argument_is_not_a_lint() {
+        let map = census_of(
+            "reason",
+            &[(
+                "src/lib.rs",
+                "#[allow(clippy::panic, reason = \"because the regex is a literal\")]\n#[expect(clippy::unwrap_used, reason = \"caller checked\")]\nfn f() {}\n",
+            )],
+        );
+        assert_eq!(
+            map.get("src/lib.rs::allow(clippy::panic)").copied(),
+            Some(1),
+            "{map:?}"
+        );
+        assert_eq!(
+            map.get("src/lib.rs::expect(clippy::unwrap_used)").copied(),
+            Some(1),
+            "{map:?}"
+        );
+        assert!(!map.keys().any(|key| key.contains("reason")), "{map:?}");
+        assert_eq!(map.len(), 2, "{map:?}");
+    }
+
+    #[test]
+    fn root_vendor_files_are_not_counted() {
+        let map = census_of(
+            "vendor",
+            &[
+                ("vendor/lib.rs", "#[allow(clippy::panic)]\n"),
+                ("src/tests/vendor/a.rs", "#[allow(clippy::todo)]\n"),
+                ("src/lib.rs", "pub fn ok() {}\n"),
+            ],
+        );
+        assert!(map.is_empty(), "{map:?}");
+    }
+
     #[test]
     fn tracked_rs_files_lists_git_tracked_rs_paths() {
         let root = git_fixture(
             "tracked",
             &[
                 ("src/a.rs", "#[allow(clippy::todo)] fn a() {}\n"),
-                ("src/vendor/b.rs", "fn b() {}\n"),
                 ("readme.md", "n/a\n"),
             ],
         );
         let paths = tracked_rs_files(&root).expect("tracked");
         assert!(paths.iter().any(|p| p == "src/a.rs"), "{paths:?}");
-        assert!(!paths.iter().any(|p| p.contains("vendor/")), "{paths:?}");
         assert!(!paths.iter().any(|p| p.ends_with(".md")), "{paths:?}");
         fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn census_counts_allows_and_crap_excludes() {
-        let root = git_fixture(
+        let map = census_of(
             "census",
             &[
                 (
                     "src/lib.rs",
                     "#[allow(clippy::unwrap_used)]\n#[expect(clippy::todo)] fn f() {}\n",
                 ),
-                (".cargo-crap.toml", "exclude = [\"skip-me\"]\n"),
+                (".cargo-crap.toml", "exclude = [\"skip-me\", \"and-me\"]\n"),
             ],
         );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
         assert_eq!(
-            ledger
-                .map
-                .get("src/lib.rs::allow(clippy::unwrap_used)")
-                .copied(),
+            map.get("src/lib.rs::allow(clippy::unwrap_used)").copied(),
             Some(1),
-            "{:?}",
-            ledger.map
+            "{map:?}"
         );
         assert_eq!(
-            ledger.map.get("src/lib.rs::expect(clippy::todo)").copied(),
+            map.get("src/lib.rs::expect(clippy::todo)").copied(),
             Some(1),
-            "{:?}",
-            ledger.map
+            "{map:?}"
         );
         assert_eq!(
-            ledger.map.get(".cargo-crap.toml::exclude").copied(),
-            Some(1),
-            "{:?}",
-            ledger.map
-        );
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn strip_handles_empty_and_eof_line_comments() {
-        assert_eq!(strip_comments_and_strings(""), "");
-        assert_eq!(strip_comments_and_strings("x"), "x");
-        assert_eq!(strip_comments_and_strings("code // tail"), "code  ");
-        assert_eq!(strip_comments_and_strings("code //"), "code  ");
-        assert_eq!(strip_comments_and_strings("// only\nnext"), " \nnext");
-        assert_eq!(
-            strip_comments_and_strings("fn div() { let _ = a / 2; }"),
-            "fn div() { let _ = a / 2; }"
-        );
-    }
-
-    #[test]
-    fn block_comment_continues_edges_only() {
-        let star_not_slash = b"/* * */";
-        assert!(!super::block_comment_closes(3, star_not_slash));
-        assert!(super::block_comment_continues(
-            3,
-            star_not_slash.len(),
-            star_not_slash
-        ));
-        let closed = b"/*a*/";
-        assert!(super::block_comment_closes(3, closed));
-        assert!(!super::block_comment_continues(3, closed.len(), closed));
-        assert!(!super::block_comment_continues(4, closed.len(), closed));
-        assert!(!super::block_comment_continues(
-            closed.len(),
-            closed.len(),
-            closed
-        ));
-    }
-
-    #[test]
-    fn strip_walks_every_byte_without_running_past_the_end() {
-        let bytes = b"a/*b*/c";
-        assert!(!super::more_source_bytes(3, 3));
-        assert!(super::more_source_bytes(2, 3));
-        assert!(super::more_source_bytes(0, 1));
-        assert!(!super::more_source_bytes(0, 0));
-        assert!(super::block_comment_continues(3, bytes.len(), bytes));
-        assert!(!super::block_comment_continues(4, bytes.len(), bytes));
-        assert!(!super::block_comment_continues(6, bytes.len(), bytes));
-        assert_eq!(strip_comments_and_strings("ab"), "ab");
-        assert_eq!(strip_comments_and_strings(&"x".repeat(8)), "x".repeat(8));
-        assert_eq!(strip_comments_and_strings("/"), "/");
-        assert_eq!(strip_comments_and_strings("//\n//\n"), " \n \n");
-        assert_eq!(strip_comments_and_strings("x/*y*/"), "x ");
-        assert_eq!(strip_comments_and_strings("x/* * */y"), "x y");
-    }
-
-    #[test]
-    fn block_comment_loop_stops_on_star_slash_at_length_boundaries() {
-        assert_eq!(strip_comments_and_strings("/*x*/"), " ");
-        assert_eq!(strip_comments_and_strings("a/*b*/c"), "a c");
-        assert_eq!(strip_comments_and_strings("/* unclosed"), " ");
-        assert_eq!(strip_comments_and_strings("/*/"), " ");
-        assert_eq!(strip_comments_and_strings("/*"), " ");
-        assert_eq!(strip_comments_and_strings("x/* still not closed"), "x ");
-        assert_eq!(
-            strip_comments_and_strings("keep/* one */#[allow(lint)]"),
-            "keep #[allow(lint)]"
-        );
-    }
-
-    #[test]
-    fn line_comment_advances_exactly_past_slashes_before_newline() {
-        assert_eq!(strip_comments_and_strings("//x"), " ");
-        assert_eq!(strip_comments_and_strings("x//"), "x ");
-        assert_eq!(strip_comments_and_strings("a//b"), "a ");
-        assert_eq!(strip_comments_and_strings("a//b\nc"), "a \nc");
-        assert_eq!(strip_comments_and_strings("pre//\npost"), "pre \npost");
-        assert_eq!(
-            strip_comments_and_strings("// #[allow(fake)]\n#[allow(real)]"),
-            " \n#[allow(real)]"
-        );
-    }
-
-    #[test]
-    fn slash_star_after_code_is_not_a_line_comment() {
-        assert_eq!(strip_comments_and_strings("a/* not line"), "a ");
-        assert_eq!(
-            strip_comments_and_strings("let z = x / * y;"),
-            "let z = x / * y;"
-        );
-    }
-
-    #[test]
-    fn slashes_inside_strings_do_not_start_comments() {
-        let src = r#"fn f() { let _ = "has // and /* no comment"; } #[allow(dead_code)] fn g() {}"#;
-        let stripped = strip_comments_and_strings(src);
-        assert!(!stripped.contains("not comment"));
-        assert!(stripped.contains("dead_code"));
-    }
-
-    #[test]
-    fn block_comments_are_removed_but_attributes_remain() {
-        let src = "fn h() { /* #[allow(clippy::todo)] */ } #[allow(clippy::panic)] fn i() {}";
-        let stripped = strip_comments_and_strings(src);
-        assert!(!stripped.contains("clippy::todo"));
-        assert!(stripped.contains("clippy::panic"));
-    }
-
-    #[test]
-    fn line_comments_skip_to_newline() {
-        let src = "// #[allow(clippy::todo)]\n#[allow(clippy::unwrap_used)] fn j() {}";
-        let stripped = strip_comments_and_strings(src);
-        assert!(!stripped.contains("clippy::todo"));
-        assert!(stripped.contains("clippy::unwrap_used"));
-    }
-
-    #[test]
-    fn comments_and_strings_are_stripped_before_counting() {
-        let src = r#"
-// #[allow(dead_code)]
-fn f() {
-    let _ = "/* #[expect(clippy::todo)] */";
-}
-#[allow(clippy::unwrap_used)]
-fn g() {}
-"#;
-        let stripped = strip_comments_and_strings(src);
-        assert!(!stripped.contains("dead_code"));
-        assert!(stripped.contains("unwrap_used"));
-    }
-
-    #[test]
-    fn raw_strings_are_stripped() {
-        let src = r##"fn h() { let _ = r#"#[allow(clippy::todo)]"#; } #[expect(clippy::panic)] fn i() {}"##;
-        let stripped = strip_comments_and_strings(src);
-        assert!(!stripped.contains("clippy::todo"));
-        assert!(stripped.contains("clippy::panic"));
-    }
-
-    #[test]
-    fn quoted_and_char_literals_start_after_the_opening_quote() {
-        assert_eq!(
-            strip_comments_and_strings(r#"let s = "inside";"#),
-            r#"let s =  ;"#
-        );
-        assert_eq!(strip_comments_and_strings("let c = '\\n';"), "let c =  ;");
-        assert_eq!(
-            strip_comments_and_strings(r#"x "a\"b" #[allow(z)]"#),
-            r#"x   #[allow(z)]"#
-        );
-    }
-
-    #[test]
-    fn block_comment_closes_quickly() {
-        let start = std::time::Instant::now();
-        assert_eq!(strip_comments_and_strings("/* */"), " ");
-        assert!(start.elapsed().as_secs() < 2);
-        assert_eq!(strip_comments_and_strings("ab/*c*/d"), "ab d");
-    }
-
-    #[test]
-    fn skip_quoted_returns_past_the_closing_delimiter() {
-        let bytes = br#"x "a" y"#;
-        assert_eq!(super::skip_quoted(bytes, 3, b'"'), 5);
-        assert_eq!(super::skip_quoted(b"\"", 1, b'"'), 1);
-        assert_eq!(super::skip_quoted(b"ab", 2, b'"'), 2);
-    }
-
-    #[test]
-    fn skip_raw_string_returns_past_the_closing_hashes() {
-        let bytes: &[u8] = b"r##\"x\"##";
-        assert!(super::skip_raw_string(bytes, 0) > 5);
-        assert_eq!(super::skip_raw_string(b"r", 0), 1);
-    }
-
-    #[test]
-    fn raw_string_prefix_needs_hash_after_r() {
-        let plain = strip_comments_and_strings("let _ = rb; #[allow(z)]");
-        assert!(plain.contains("allow(z)"));
-        let raw = strip_comments_and_strings(r##"let _ = r#"#[allow(z)]"#;"##);
-        assert!(!raw.contains("allow(z)"));
-    }
-
-    #[test]
-    fn strip_advances_one_byte_per_literal_codepoint() {
-        assert_eq!(strip_comments_and_strings("a#"), "a#");
-        assert_eq!(strip_comments_and_strings("ax"), "ax");
-    }
-
-    #[test]
-    fn block_comment_opener_advances_past_star_slash_markers() {
-        assert_eq!(strip_comments_and_strings("/*"), " ");
-        assert_eq!(strip_comments_and_strings("/*x"), " ");
-        assert_eq!(strip_comments_and_strings("/**/"), " ");
-        assert_eq!(strip_comments_and_strings("a/**/b"), "a b");
-        assert_eq!(strip_comments_and_strings("x/*"), "x ");
-    }
-
-    #[test]
-    fn raw_prefix_requires_hash_immediately_after_r() {
-        assert_eq!(strip_comments_and_strings("r"), "r");
-        assert_eq!(strip_comments_and_strings("r#"), " #");
-        assert_eq!(strip_comments_and_strings("ar#\"nope\"#"), "a ");
-        assert!(!strip_comments_and_strings("r#\"ok\"#").contains("ok"));
-    }
-
-    #[test]
-    fn skip_quoted_stops_at_eof_or_on_delimiter_boundary() {
-        assert_eq!(super::skip_quoted(b"", 0, b'"'), 0);
-        assert_eq!(super::skip_quoted(b"\"\"", 1, b'"'), 2);
-        assert_eq!(super::skip_quoted(b"ab\"", 1, b'"'), 3);
-        assert_eq!(super::skip_quoted(b"''", 1, b'\''), 2);
-        assert_eq!(
-            strip_comments_and_strings(r#"let s = "a\"b";"#),
-            r#"let s =  ;"#
-        );
-    }
-
-    #[test]
-    fn skip_raw_string_counts_hash_delimiters() {
-        assert_eq!(super::skip_raw_string(b"r", 0), 1);
-        let empty = b"r#\"\"#";
-        assert_eq!(super::skip_raw_string(empty, 0), empty.len());
-        let long = b"r####\"x\"####";
-        assert_eq!(super::skip_raw_string(long, 0), long.len());
-    }
-
-    #[test]
-    fn census_counts_nested_allow_names_in_comma_lists() {
-        let root = git_fixture(
-            "nested-allow",
-            &[(
-                "src/lib.rs",
-                "#[allow(outer, allow(inner), plain)]\nfn f() {}\n",
-            )],
-        );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        assert_eq!(ledger.map.get("src/lib.rs::allow(outer)").copied(), Some(1));
-        assert_eq!(ledger.map.get("src/lib.rs::allow(inner)").copied(), Some(1));
-        assert_eq!(ledger.map.get("src/lib.rs::allow(plain)").copied(), Some(1));
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn census_counts_many_inline_attributes_without_trailing_newline() {
-        let attrs: String = (0..24).map(|n| format!("#[allow(lint_{n})] ")).collect();
-        let root = git_fixture(
-            "many-inline",
-            &[("src/lib.rs", &format!("{attrs}fn tail() {{}}\n"))],
-        );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        for n in 0..24 {
-            assert_eq!(
-                ledger
-                    .map
-                    .get(&format!("src/lib.rs::allow(lint_{n})"))
-                    .copied(),
-                Some(1),
-                "n={n} {:?}",
-                ledger.map
-            );
-        }
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn census_counts_allow_after_brackets_on_the_same_line() {
-        let root = git_fixture(
-            "same-line-brackets",
-            &[(
-                "src/lib.rs",
-                "#[doc = \"[see]\"] #[allow(unwrap_used)]\nfn f() {}\n",
-            )],
-        );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(unwrap_used)").copied(),
-            Some(1),
-            "{:?}",
-            ledger.map
-        );
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn census_counts_comma_lists_cfg_attr_inner_and_mutants_skip() {
-        let root = git_fixture(
-            "lists",
-            &[(
-                "src/lib.rs",
-                "#![allow(dead_code)]\n\
-                 #[mutants::skip]\n\
-                 #[cfg_attr(test, allow(one, two))]\n\
-                 #[allow(three, expect, four)]\n\
-                 fn f() {}\n",
-            )],
-        );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        assert_eq!(
-            ledger.map.get("src/lib.rs::mutants::skip").copied(),
-            Some(1),
-            "{:?}",
-            ledger.map
-        );
-        assert_eq!(ledger.map.get("src/lib.rs::allow(one)").copied(), Some(1));
-        assert_eq!(ledger.map.get("src/lib.rs::allow(two)").copied(), Some(1));
-        assert_eq!(ledger.map.get("src/lib.rs::allow(three)").copied(), Some(1));
-        assert_eq!(ledger.map.get("src/lib.rs::allow(four)").copied(), Some(1));
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(dead_code)").copied(),
-            Some(1),
-            "{:?}",
-            ledger.map
-        );
-        assert!(!ledger.map.contains_key("src/lib.rs::allow(expect)"));
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn census_counts_allow_after_brackets_inside_stripped_attr_literals() {
-        let root = git_fixture(
-            "doc-bracket",
-            &[(
-                "src/lib.rs",
-                r#"#[doc(alias = "part]end")] #[allow(unwrap_used)] fn g() {}"#,
-            )],
-        );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(unwrap_used)").copied(),
-            Some(1),
-            "{:?}",
-            ledger.map
-        );
-        fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn find_attr_end_counts_nested_square_brackets() {
-        let bytes = b"# [allow(nested[inner])]";
-        let start = bytes.iter().position(|&b| b == b'[').unwrap();
-        let end = super::find_attr_end(bytes, start);
-        assert_eq!(end, bytes.len() - 1, "full attr bracket span");
-        assert_eq!(super::find_attr_end(b"[[]]", 0), 3);
-    }
-
-    #[test]
-    fn count_attributes_reaches_trailing_outer_attr() {
-        let mut map = BTreeMap::new();
-        let stripped = strip_comments_and_strings("leading #[allow(tail)]");
-        super::count_attributes("src/lib.rs", &stripped, &mut map);
-        assert_eq!(
-            map.get("src/lib.rs::allow(tail)").copied(),
-            Some(1),
+            map.get(".cargo-crap.toml::exclude").copied(),
+            Some(2),
             "{map:?}"
         );
     }
 
     #[test]
-    fn lint_names_in_skips_sentinels_but_keeps_real_names() {
-        let names = super::lint_names_in("foo, allow, bar, expect, cfg_attr(x), baz");
-        assert_eq!(names, vec!["foo", "bar", "baz"]);
-        assert!(!names.contains(&"allow".to_string()));
-        assert!(!names.contains(&"expect".to_string()));
-    }
-
-    #[test]
-    fn skip_raw_string_returns_eof_when_unclosed() {
-        let open = b"r#\"not closed";
-        assert_eq!(super::skip_raw_string(open, 0), open.len());
-        assert_eq!(super::skip_raw_string(b"r#", 0), 1);
-        assert!(super::skip_raw_string(b"r##\"x\"", 0) > 2);
-    }
-
-    #[test]
-    fn census_counts_cfg_attr_expect_suppressions() {
-        let root = git_fixture(
-            "cfg-expect",
+    fn census_counts_nested_allow_groups_and_skips_sentinels() {
+        let map = census_of(
+            "nested-allow",
             &[(
                 "src/lib.rs",
-                "#[cfg_attr(any(), expect(panic, todo))]\nfn h() {}\n",
+                "#[allow(outer, allow(inner), plain, expect)]\nfn f() {}\n",
             )],
         );
-        let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
-        assert_eq!(
-            ledger.map.get("src/lib.rs::expect(panic)").copied(),
-            Some(1)
+        for key in [
+            "src/lib.rs::allow(outer)",
+            "src/lib.rs::allow(inner)",
+            "src/lib.rs::allow(plain)",
+        ] {
+            assert_eq!(map.get(key).copied(), Some(1), "{key} in {map:?}");
+        }
+        assert!(
+            !map.keys().any(|key| key.contains("allow(expect)")),
+            "{map:?}"
         );
-        assert_eq!(ledger.map.get("src/lib.rs::expect(todo)").copied(), Some(1));
-        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn strip_removes_line_and_nested_block_comments() {
+        assert_eq!(strip_comments_and_strings("// only\nnext"), " \nnext");
+        assert_eq!(strip_comments_and_strings("x // tail"), "x  ");
+        assert_eq!(strip_comments_and_strings("a/*b*/c"), "a c");
+        let nested = strip_comments_and_strings("x /* a /* b */ c */ y");
+        assert!(
+            !nested.contains('a') && !nested.contains('b') && !nested.contains('c'),
+            "{nested}"
+        );
+        assert!(nested.starts_with('x') && nested.ends_with('y'), "{nested}");
+        assert_eq!(
+            strip_comments_and_strings("keep/* one */#[allow(lint)]"),
+            "keep #[allow(lint)]"
+        );
+        assert_eq!(strip_comments_and_strings("/* unclosed"), " ");
+    }
+
+    #[test]
+    fn strip_removes_strings_chars_and_raw_strings_but_keeps_attributes() {
+        let src = r##"fn f() { let _ = "has // and /* no */"; } #[allow(dead_code)] fn g() {}"##;
+        let stripped = strip_comments_and_strings(src);
+        assert!(!stripped.contains("no */"), "{stripped}");
+        assert!(stripped.contains("dead_code"), "{stripped}");
+        assert_eq!(
+            strip_comments_and_strings(r#"let s = r"a"; #[allow(z)]"#),
+            r#"let s =  ; #[allow(z)]"#
+        );
+        assert_eq!(
+            strip_comments_and_strings(r##"let s = r#"a"#; #[allow(z)]"##),
+            r#"let s =  ; #[allow(z)]"#
+        );
+        assert_eq!(
+            strip_comments_and_strings(r#"let s = "a\"b"; #[allow(z)]"#),
+            r#"let s =  ; #[allow(z)]"#
+        );
+        assert_eq!(strip_comments_and_strings("let c = 'x';"), "let c =  ;");
+        assert_eq!(strip_comments_and_strings("let c = '\\n';"), "let c =  ;");
+        assert_eq!(
+            strip_comments_and_strings("let s: &'static str = \"a\";"),
+            "let s: &'static str =  ;"
+        );
+    }
+
+    #[test]
+    fn length_helpers_agree_at_the_boundaries() {
+        assert!(more_source_bytes(0, 1));
+        assert!(!more_source_bytes(0, 0));
+        assert!(!more_source_bytes(1, 1));
     }
 }

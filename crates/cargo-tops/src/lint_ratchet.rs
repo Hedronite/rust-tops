@@ -53,34 +53,23 @@ pub(crate) struct JudgedLayers {
 }
 
 impl JudgedLayers {
-    pub(crate) fn of(cfg: &TopsConfig, ran: LayerRan) -> Self {
+    pub(crate) fn of(cfg: &TopsConfig, ran: LayerRan, dir: &Path) -> Self {
         Self {
             coverage: ran.coverage && crate::coverage_floor::floors_set(&cfg.gates.coverage),
             crap: ran.crap && cfg.gates.crap.cap().is_some(),
-            static_lint: ran.static_lint && ratchet_active(cfg),
+            static_lint: ran.static_lint && use_cap_lints_warn(cfg, dir),
         }
     }
 }
 
-/// Under `ratchet`, or live `advisory` with a ledger path present, static-lint
-/// counts lint diagnostics and runs the suppression census.
-pub(crate) fn ratchet_active(cfg: &TopsConfig) -> bool {
-    match cfg.enforce {
-        Some(Enforce::Ratchet) => true,
-        Some(Enforce::Advisory) => true,
-        Some(Enforce::Hard) | None => false,
-    }
-}
-
+/// The one predicate for "static-lint counts and judges": under `ratchet`,
+/// or a live `advisory` whose ledger file exists. `JudgedLayers::of` and the
+/// planned clippy step both read it.
 /// Advisory counts debt only when the ledger file exists (per spec §2.3).
-pub(crate) fn advisory_counts(cfg: &TopsConfig, dir: &Path) -> bool {
-    cfg.enforce == Some(Enforce::Advisory) && baseline::path(dir, cfg).exists()
-}
-
 pub(crate) fn use_cap_lints_warn(cfg: &TopsConfig, dir: &Path) -> bool {
     match cfg.enforce {
         Some(Enforce::Ratchet) => true,
-        Some(Enforce::Advisory) => advisory_counts(cfg, dir),
+        Some(Enforce::Advisory) => baseline::path(dir, cfg).exists(),
         Some(Enforce::Hard) | None => false,
     }
 }
@@ -96,7 +85,7 @@ pub(crate) fn counts_from_stream(raw: &str, scope: &Scope) -> Result<CountLedger
     }
     if compile_errors > 0 {
         return Err(format!(
-            "{compile_errors} compile error(s) without a lint code in {CLIPPY_STREAM}"
+            "{compile_errors} compile error(s) in {CLIPPY_STREAM}"
         ));
     }
     Ok(CountLedger { map })
@@ -110,19 +99,27 @@ fn compiler_message(line: &str) -> Option<Value> {
     value.get("message").cloned()
 }
 
+/// The file and lint code one compiler message counts under. An error is a
+/// compile failure whatever code it carries; the primary span names the file.
 fn diagnostic_key(message: &Value, scope: &Scope) -> Result<Option<String>, ()> {
-    let code = message.pointer("/code/code").and_then(Value::as_str);
-    if code.is_none() && message.get("level").and_then(Value::as_str) == Some("error") {
+    if message.get("level").and_then(Value::as_str) == Some("error") {
         return Err(());
     }
-    let Some(lint) = code else {
+    let Some(lint) = message.pointer("/code/code").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let rel = message
-        .pointer("/spans/0/file_name")
-        .and_then(Value::as_str)
-        .and_then(|file| scope.production(file));
-    Ok(rel.map(|rel| format!("{rel}::{lint}")))
+    Ok(primary_file(message)
+        .and_then(|file| scope.path(file))
+        .map(|rel| format!("{rel}::{lint}")))
+}
+
+fn primary_file(message: &Value) -> Option<&str> {
+    let spans = message.get("spans")?.as_array()?;
+    let primary = spans
+        .iter()
+        .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
+        .or_else(|| spans.first())?;
+    primary.get("file_name").and_then(Value::as_str)
 }
 
 fn count_line(line: &str, scope: &Scope, map: &mut BTreeMap<String, u64>) -> bool {
@@ -323,7 +320,7 @@ pub(crate) fn build_artifacts(dir: &Path, cfg: &TopsConfig, report: &Path) -> Re
         }
     };
     write_ledger(&report.join(LINTS), &lints)?;
-    let suppressions = crate::suppressions::census(dir, &scope).unwrap_or_default();
+    let suppressions = crate::suppressions::census(dir, &scope)?;
     write_ledger(&report.join(SUPPRESSIONS), &suppressions)?;
     Ok(())
 }
@@ -354,7 +351,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-    fn ratchet_active_tracks_enforce() {
+    fn the_counting_predicate_follows_enforce_and_the_ledger() {
         let mut cfg = TopsConfig {
             protocol: Protocol {
                 id: "rust-tops".into(),
@@ -394,9 +391,12 @@ mod tests {
             agent: None,
             exemptions: None,
         };
-        assert!(super::ratchet_active(&cfg));
+        let dir = std::env::temp_dir().join(format!("lr-predicate-{}", std::process::id()));
+        assert!(super::use_cap_lints_warn(&cfg, &dir));
+        cfg.enforce = Some(Enforce::Advisory);
+        assert!(!super::use_cap_lints_warn(&cfg, &dir));
         cfg.enforce = None;
-        assert!(!super::ratchet_active(&cfg));
+        assert!(!super::use_cap_lints_warn(&cfg, &dir));
     }
 
     #[test]
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn advisory_counts_need_advisory_mode_and_a_ledger_file() {
+    fn advisory_counts_only_with_a_ledger_file() {
         use std::fs;
 
         let dir = std::env::temp_dir().join(format!("lr-advisory-{}", std::process::id()));
@@ -458,17 +458,14 @@ mod tests {
         let mut cfg = ratchet_cfg();
         cfg.enforce = Some(Enforce::Ratchet);
         assert!(super::use_cap_lints_warn(&cfg, &dir));
-        assert!(!super::advisory_counts(&cfg, &dir));
 
         cfg.enforce = Some(Enforce::Advisory);
         assert!(!super::use_cap_lints_warn(&cfg, &dir));
-        assert!(!super::advisory_counts(&cfg, &dir));
         fs::write(
             crate::baseline::path(&dir, &cfg),
             r#"{"version":2,"crate":"demo","functions":{}}"#,
         )
         .expect("baseline");
-        assert!(super::advisory_counts(&cfg, &dir));
         assert!(super::use_cap_lints_warn(&cfg, &dir));
 
         cfg.enforce = None;
@@ -562,6 +559,7 @@ mod tests {
                 crap: false,
                 static_lint: true,
             },
+            &dir,
         );
         let (problems, _, _) =
             super::judge_static_ledger(&ratchet_cfg(), &dir, &report, &scope, &ledger, layers);
@@ -709,6 +707,7 @@ mod tests {
                 crap: false,
                 static_lint: true,
             },
+            &dir,
         );
         let only_lints = BaselineV2 {
             version: 2,
@@ -826,6 +825,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn build_artifacts_turns_a_nonempty_stream_into_a_ledger() {
         use std::fs;
 
@@ -838,6 +838,13 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        for args in [["init", "-q"], ["add", "."]] {
+            let mut cmd = std::process::Command::new("git");
+            for arg in args {
+                cmd.arg(arg);
+            }
+            cmd.current_dir(&dir).status().expect("git");
+        }
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
         let stream = format!(
@@ -882,6 +889,13 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        for args in [["init", "-q"], ["add", "."]] {
+            let mut cmd = std::process::Command::new("git");
+            for arg in args {
+                cmd.arg(arg);
+            }
+            cmd.current_dir(&dir).status().expect("git");
+        }
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
         let cfg = ratchet_cfg();
@@ -1009,6 +1023,7 @@ mod tests {
                 crap: false,
                 static_lint: true,
             },
+            std::path::Path::new("."),
         );
         assert!(!layers.coverage);
         assert!(layers.static_lint);
@@ -1082,5 +1097,120 @@ mod tests {
         let first = live.first().expect("one");
         assert_eq!(first.path, "src/*.rs");
         assert_eq!(first.expires, "2099-06-01");
+    }
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "a test fixture with four plain fields"
+    )]
+    fn stream_diagnostic(file: &str, code: &str, level: &str, primary: bool) -> String {
+        format!(
+            r#"{{"reason":"compiler-message","message":{{"level":"{level}","code":{{"code":"{code}"}},"spans":[{{"file_name":"{file}","is_primary":{primary}}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn test_example_and_excluded_files_still_count() {
+        use crate::scope::{crate_root, Scope};
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("lr-targets-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        for sub in ["src", "tests", "examples"] {
+            fs::create_dir_all(dir.join(sub)).expect("dir");
+        }
+        for sub in ["src/lib.rs", "tests/t.rs", "examples/e.rs"] {
+            fs::write(dir.join(sub), "pub fn ok() {}\n").expect("file");
+        }
+        let scope = Scope::new(&dir, &crate_root(&dir, "demo"), &["src/**".to_string()]);
+        let raw = [
+            stream_diagnostic(
+                &format!("{}/tests/t.rs", dir.display()),
+                "clippy::unwrap_used",
+                "warning",
+                true,
+            ),
+            stream_diagnostic(
+                &format!("{}/examples/e.rs", dir.display()),
+                "clippy::unwrap_used",
+                "warning",
+                true,
+            ),
+            stream_diagnostic(
+                &format!("{}/src/lib.rs", dir.display()),
+                "clippy::unwrap_used",
+                "warning",
+                true,
+            ),
+        ]
+        .join("\n");
+        let ledger = super::counts_from_stream(&raw, &scope).expect("count");
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            ledger.map.get("tests/t.rs::clippy::unwrap_used"),
+            Some(&1),
+            "{:?}",
+            ledger.map
+        );
+        assert_eq!(
+            ledger.map.get("examples/e.rs::clippy::unwrap_used"),
+            Some(&1),
+            "{:?}",
+            ledger.map
+        );
+        assert_eq!(
+            ledger.map.get("src/lib.rs::clippy::unwrap_used"),
+            Some(&1),
+            "coverage excludes must not filter lint counts: {:?}",
+            ledger.map
+        );
+    }
+
+    #[test]
+    fn the_primary_span_names_the_file() {
+        use crate::scope::{crate_root, Scope};
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("lr-primary-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(dir.join("src/other.rs"), "pub fn other() {}\n").expect("other");
+        let scope = Scope::new(&dir, &crate_root(&dir, "demo"), &[]);
+        let raw = format!(
+            r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"spans":[{{"file_name":"{}/src/other.rs","is_primary":false}},{{"file_name":"{}/src/lib.rs","is_primary":true}}]}}}}"#,
+            dir.display(),
+            dir.display()
+        );
+        let ledger = super::counts_from_stream(&raw, &scope).expect("count");
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            ledger.map.get("src/lib.rs::clippy::todo"),
+            Some(&1),
+            "{:?}",
+            ledger.map
+        );
+        assert!(
+            !ledger.map.keys().any(|key| key.contains("other.rs")),
+            "{:?}",
+            ledger.map
+        );
+    }
+
+    #[test]
+    fn an_error_with_a_code_is_a_compile_failure() {
+        use crate::scope::{crate_root, Scope};
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("lr-coded-error-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        let scope = Scope::new(&dir, &crate_root(&dir, "demo"), &[]);
+        let raw = stream_diagnostic(
+            &format!("{}/src/lib.rs", dir.display()),
+            "E0308",
+            "error",
+            true,
+        );
+        let err = super::counts_from_stream(&raw, &scope).unwrap_err();
+        fs::remove_dir_all(&dir).ok();
+        assert!(err.contains("compile error"), "{err}");
     }
 }

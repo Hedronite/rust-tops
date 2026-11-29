@@ -16,14 +16,36 @@ pub(crate) struct Diag {
 /// `all` does not enable them. Name those in the table, or drop their keys.
 const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
 
+/// Lints the `[lints.clippy]` table turns on for a class.
+/// `[lib]` lints are off when `library_only` is false.
+/// `all` at warn or deny also enables the threshold lints the kit configures.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "already in this crate when the strict table was turned on"
 )]
-/// Lints the `[lints.clippy]` table turns on for a class.
-/// `[lib]` lints are off when `library_only` is false.
-/// `all` at warn or deny also enables the threshold lints the kit configures.
 pub(crate) fn enabled_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
+    let (mut enabled, all_on) = scan_clippy_lints(table, library_only);
+    if all_on {
+        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
+    }
+    enabled
+}
+
+/// The lint names the table sets itself at warn or deny, without the group
+/// members `enabled_clippy_lints` adds for `all`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+pub(crate) fn named_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
+    scan_clippy_lints(table, library_only).0
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool) {
     let mut enabled = BTreeSet::new();
     let mut all_on = false;
     let mut in_clippy = false;
@@ -53,10 +75,7 @@ pub(crate) fn enabled_clippy_lints(table: &str, library_only: bool) -> BTreeSet<
             enabled.insert(name.to_string());
         }
     }
-    if all_on {
-        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
-    }
-    enabled
+    (enabled, all_on)
 }
 
 /// Keys in a `clippy.toml` body. Comments and blank lines are skipped.

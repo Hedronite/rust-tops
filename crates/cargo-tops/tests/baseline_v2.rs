@@ -1,6 +1,8 @@
 //! Baseline v2 debt ledger (`rust-tops-baseline.json`) and `cargo tops baseline`
 //! (`--init`, refresh, `--check`, B2 moved-ledger guard, regressions, and
 //! two-branch conflict-free merge) (PROTOCOL.md §16.1, §16.2).
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 
 use std::fs;
@@ -214,6 +216,7 @@ fn write_reports(f: &Fixture, line_cov: u64, crap_entries: &[(&str, &str, f64)])
 }
 
 fn tops(f: &Fixture, args: &[&str]) -> (Output, String) {
+    lints::write_strict_table(&f.repo);
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(
         std::iter::once(f.bin.clone()).chain(std::env::split_paths(&inherited)),

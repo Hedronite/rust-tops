@@ -3,6 +3,8 @@
 //! The kit's own tier and floor logic is tested in `src/tiers.rs`; these tests
 //! drive the built binary to show the wiring: a planted fault exits non-zero
 //! with the file, key and fix, and the gate reports it as a config error.
+#[path = "support/lints.rs"]
+mod lints;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -20,6 +22,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn tops(command: &str, dir: &Path) -> Output {
+    lints::write_strict_table(dir);
     Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args([command, "--path"])
         .arg(dir)
@@ -41,6 +44,12 @@ fn planted(name: &str, from: &str, to: &str) -> PathBuf {
     assert!(raw.contains(from), "golden lost {from:?}");
     let dir = scratch(name);
     fs::write(dir.join("rust-tops.yaml"), raw.replacen(from, to, 1)).expect("write");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"golden-crate\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write manifest");
+    lints::write_strict_table(&dir);
     dir
 }
 

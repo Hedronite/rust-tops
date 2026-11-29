@@ -23,6 +23,8 @@
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 #![expect(clippy::panic, reason = "this crate already violates the strict table")]
+#[path = "support/lints.rs"]
+mod lints;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,6 +92,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// `cargo-tops <args>`: status, stdout, stderr.
 fn tops(args: &[&str], dir: &Path) -> (bool, String, String) {
+    lints::write_strict_table(dir);
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(args)
         .arg("--path")

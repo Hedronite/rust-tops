@@ -16,6 +16,8 @@
     reason = "this crate already violates the strict table"
 )]
 #![expect(clippy::panic, reason = "this crate already violates the strict table")]
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::ffi::OsString;
 use std::fs;
@@ -661,6 +663,7 @@ fn gate_with(
 /// The gate command every test runs. The stub `bend` is on `PATH`, which the
 /// gate reads only with `CARGO_TOPS_BEND_PATH=1`, so that is set.
 fn gate_command(fixture: &Fixture, path: OsString, cargo_target: Option<&Path>) -> Command {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.args(["gate", "--path"])
         .arg(&fixture.repo)

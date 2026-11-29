@@ -6,6 +6,8 @@
 //!
 //! Cargo and its plugins are stubs. Every report is validated against the
 //! schema.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,6 +130,7 @@ fn scaffold(name: &str) -> Fixture {
 /// `refs/remotes/origin/HEAD` pointing at it.
 /// `refs/remotes/origin/<name>` at `commit`.
 fn gate(fixture: &Fixture, args: &[&str], ci: Option<&str>) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
@@ -201,6 +204,7 @@ fn exempt(fixture: &Fixture, layer: &str, expires: &str) {
 }
 
 fn check(fixture: &Fixture) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["check", "--path"])
         .arg(&fixture.repo)

@@ -5,6 +5,8 @@
 //! directory alone, so a real tool on the host never answers for a missing
 //! one. The `cargo` shim hands `cargo <sub> …` to a `cargo-<sub>` shim in the
 //! same directory, as the real cargo does.
+#[path = "support/lints.rs"]
+mod lints;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -68,6 +70,7 @@ impl Scratch {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        lints::write_strict_table(&self.repo());
         Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
             .arg("lock")
             .args(args)
@@ -155,6 +158,12 @@ fn init(scratch: &Scratch, class: &str) {
         .output()
         .expect("spawn cargo-tops init");
     assert_eq!(out.status.code(), Some(0), "{class}: {}", text(&out));
+    fs::write(
+        scratch.repo().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write manifest");
+    lints::write_strict_table(&scratch.repo());
 }
 
 #[test]

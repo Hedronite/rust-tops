@@ -1,4 +1,7 @@
 //! Lint floor (L3) spellings via `cargo tops check` and `gate-artifacts`.
+#[path = "support/lints.rs"]
+mod lints;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,6 +53,18 @@ fn write_min_repo(dir: &Path, enforce: &str, manifest_extra: &str) {
     write_min_repo_with_yaml(dir, &yaml, manifest_extra);
 }
 
+/// The fixture with the class-filtered table written, so the only floor
+/// problem left is the spelling under test.
+fn write_clean_repo(dir: &Path, enforce: &str, manifest_extra: &str) {
+    write_min_repo(dir, enforce, manifest_extra);
+    lints::write_strict_table(dir);
+}
+
+fn write_clean_repo_with_yaml(dir: &Path, yaml: &str, manifest_extra: &str) {
+    write_min_repo_with_yaml(dir, yaml, manifest_extra);
+    lints::write_strict_table(dir);
+}
+
 fn tops_with_env(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.args(args).arg("--path").arg(dir);
@@ -63,60 +78,97 @@ fn tops(args: &[&str], dir: &Path) -> std::process::Output {
     tops_with_env(args, dir, &[])
 }
 
+fn text_of(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    )
+}
+
 #[test]
 fn omitted_enforce_skips_the_lint_floor() {
     let dir = scratch("omitted");
     write_min_repo(&dir, "", "");
     let out = tops(&["check"], &dir);
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{:?}", text_of(&out));
+}
+
+#[test]
+fn missing_strict_lint_trips_check_with_exit_2() {
+    let dir = scratch("missing");
+    write_min_repo(&dir, "ratchet", "");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    let text = text_of(&out);
+    assert!(text.contains("gates.lint"), "{text}");
+    assert!(text.contains("clippy::"), "{text}");
 }
 
 #[test]
 fn manifest_allow_trips_check_exit_2() {
     let dir = scratch("allow-manifest");
-    write_min_repo(&dir, "ratchet", "[lints.clippy]\nunwrap_used = \"allow\"\n");
+    write_clean_repo(&dir, "ratchet", "[lints.clippy]\nunwrap_used = \"allow\"\n");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2));
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(text.contains("unwrap_used"), "{text}");
-}
-
-#[test]
-fn missing_strict_lint_does_not_trip_check_in_g1() {
-    let dir = scratch("missing");
-    write_min_repo(&dir, "ratchet", "");
-    let out = tops(&["check"], &dir);
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
 }
 
 #[test]
 fn manifest_warn_satisfies_the_floor_for_that_lint_only() {
     let dir = scratch("warn");
-    write_min_repo(&dir, "ratchet", "[lints.clippy]\nunwrap_used = \"warn\"\n");
+    write_clean_repo(&dir, "ratchet", "[lints.clippy]\nunwrap_used = \"warn\"\n");
     let out = tops(&["check"], &dir);
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{:?}", text_of(&out));
+}
+
+#[test]
+fn group_allow_in_rustflags_trips_check() {
+    for flags in ["-A warnings", "-A clippy::all", "--allow=warnings"] {
+        let dir = scratch("group");
+        write_clean_repo(&dir, "ratchet", "");
+        let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", flags)]);
+        assert_eq!(out.status.code(), Some(2), "{flags}: {}", text_of(&out));
+    }
+}
+
+#[test]
+fn group_allow_in_the_manifest_trips_check() {
+    let dir = scratch("group-manifest");
+    write_clean_repo(&dir, "ratchet", "[lints.clippy]\nall = \"allow\"\n");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+}
+
+#[test]
+fn member_reads_the_workspace_root_table() {
+    let root = scratch("member-root");
+    fs::create_dir_all(root.join("m/src")).expect("m/src");
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"m\"]\n").expect("root");
+    fs::write(
+        root.join("m/Cargo.toml"),
+        "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lints]\nworkspace = true\n",
+    )
+    .expect("member");
+    fs::write(root.join("m/src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+    let yaml = include_str!("golden/init/library-core/rust-tops.yaml").replace("golden-crate", "m");
+    fs::write(root.join("m/rust-tops.yaml"), yaml).expect("yaml");
+    lints::write_strict_table(&root.join("m"));
+    let root_manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
+    fs::write(
+        root.join("Cargo.toml"),
+        root_manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"allow\""),
+    )
+    .expect("allow");
+    let out = tops(&["check"], &root.join("m"));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
 }
 
 #[test]
 fn cargo_config_rustflags_allow_trips_check() {
     let dir = scratch("cfg-allow");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     fs::create_dir_all(dir.join(".cargo")).expect(".cargo");
     fs::write(
         dir.join(".cargo/config.toml"),
@@ -124,31 +176,21 @@ fn cargo_config_rustflags_allow_trips_check() {
     )
     .expect("config");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2));
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(text.contains("unwrap_used"), "{text}");
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
 }
 
 #[test]
 fn cargo_encoded_rustflags_allow_trips_check() {
     let dir = scratch("encoded");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     let out = tops_with_env(
         &["check"],
         &dir,
         &[("CARGO_ENCODED_RUSTFLAGS", "-A\x1fclippy::unwrap_used")],
     );
-    assert_eq!(out.status.code(), Some(2));
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(text.contains("unwrap_used"), "{text}");
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
 }
 
 #[test]
@@ -158,11 +200,11 @@ fn narrow_static_lint_exemption_does_not_excuse_allow() {
         .replace("golden-crate", "demo")
         .replace(
             "exemptions: []",
-            "exemptions:\n  - layer: static-lint\n    path: src/only-other.rs\n    symbol: unwrap_used\n    expires: \"2099-06-01\"",
+            "exemptions:\n  - layer: static-lint\n    path: src/only-other.rs\n    symbol: unwrap_used\n    expires: \"2099-06-01\"\n",
         );
-    write_min_repo_with_yaml(&dir, &yaml, "[lints.clippy]\nunwrap_used = \"allow\"\n");
+    write_clean_repo_with_yaml(&dir, &yaml, "[lints.clippy]\nunwrap_used = \"allow\"\n");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
 }
 
 #[test]
@@ -172,51 +214,56 @@ fn static_lint_exemption_needs_matching_symbol() {
         .replace("golden-crate", "demo")
         .replace(
             "exemptions: []",
-            "exemptions:\n  - layer: static-lint\n    path: \"**\"\n    symbol: expect_used\n    expires: \"2099-06-01\"",
+            "exemptions:\n  - layer: static-lint\n    path: \"**\"\n    symbol: expect_used\n    expires: \"2099-06-01\"\n",
         );
-    write_min_repo_with_yaml(&dir, &yaml, "[lints.clippy]\nunwrap_used = \"allow\"\n");
+    write_clean_repo_with_yaml(&dir, &yaml, "[lints.clippy]\nunwrap_used = \"allow\"\n");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+}
+
+#[test]
+fn a_live_whole_crate_exemption_lifts_the_floor_for_that_lint() {
+    let dir = scratch("exempt-lifts");
+    let yaml = include_str!("golden/init/library-core/rust-tops.yaml")
+        .replace("golden-crate", "demo")
+        .replace(
+            "exemptions: []",
+            "exemptions:\n  - layer: static-lint\n    path: \"**\"\n    symbol: unwrap_used\n    reason: the caller checked it\n    owner: protocol\n    expires: \"2099-06-01\"\n",
+        );
+    write_clean_repo_with_yaml(&dir, &yaml, "[lints.clippy]\nunwrap_used = \"allow\"\n");
+    let out = tops(&["check"], &dir);
+    assert!(out.status.success(), "{:?}", text_of(&out));
 }
 
 #[test]
 fn rustflags_env_allow_trips_check() {
     let dir = scratch("env-allow");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", "-A clippy::unwrap_used")]);
-    assert_eq!(out.status.code(), Some(2));
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(text.contains("unwrap_used"), "{text}");
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
 }
 
 #[test]
 fn cap_lints_allow_in_rustflags_trips_check() {
     let dir = scratch("cap");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", "--cap-lints allow")]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
 }
 
 #[test]
 fn bare_allow_in_rustflags_does_not_trip_check() {
     let dir = scratch("allow-alone");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", "allow")]);
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{:?}", text_of(&out));
 }
 
 #[test]
 fn cap_lints_allow_as_separate_rustflags_trips_check() {
     let dir = scratch("cap-split");
-    write_min_repo(&dir, "ratchet", "");
+    write_clean_repo(&dir, "ratchet", "");
     fs::create_dir_all(dir.join(".cargo")).expect(".cargo");
     fs::write(
         dir.join(".cargo/config.toml"),
@@ -224,7 +271,7 @@ fn cap_lints_allow_as_separate_rustflags_trips_check() {
     )
     .expect("config");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
 }
 
 #[test]
@@ -236,18 +283,13 @@ fn gate_artifacts_writes_lint_and_suppression_ledgers() {
     fs::write(
         report.join("clippy.jsonl"),
         format!(
-            r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::unwrap_used"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs","byte_start":0}}]}}}}
-"#,
+            r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::unwrap_used"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}"#,
             dir.display()
         ),
     )
     .expect("stream");
     let out = tops(&["gate-artifacts"], &dir);
-    assert!(
-        out.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{:?}", text_of(&out));
     let lints = fs::read_to_string(report.join("lints.json")).expect("lints");
     assert!(lints.contains("unwrap_used"), "{lints}");
     assert!(report.join("suppressions.json").is_file());

@@ -122,9 +122,11 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
         judged.problems.extend(found);
         judged.crap = numbers;
     }
-    judged
-        .problems
-        .extend(crate::facts::strict_lint_floor_problems(dir, cfg));
+    let floor = crate::facts::strict_lint_floor_problems(dir, cfg);
+    if static_lint {
+        judged.static_lint_problems += floor.len();
+    }
+    judged.problems.extend(floor);
     if static_lint {
         let layers = lint_ratchet::JudgedLayers::of(
             cfg,
@@ -133,6 +135,7 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
                 crap,
                 static_lint,
             },
+            dir,
         );
         let (found, numbers, warnings) =
             judge_static_lint(dir, cfg, report, &scope, &ledger, layers);
@@ -157,6 +160,9 @@ fn judge_static_lint(
     Vec<String>,
 ) {
     let mut problems = build_static_artifacts(dir, cfg, report);
+    if !layers.static_lint {
+        return (problems, None, Vec::new());
+    }
     let Some((found, numbers, warnings)) =
         judge_ledger_sections(cfg, dir, report, scope, ledger, layers)
     else {
@@ -187,9 +193,6 @@ fn judge_ledger_sections(
     let LedgerLoad::Present(v2) = ledger else {
         return None;
     };
-    if v2.lints.is_none() && v2.suppressions.is_none() {
-        return None;
-    }
     Some(lint_ratchet::judge_static_ledger(
         cfg, dir, report, scope, v2, layers,
     ))
@@ -209,6 +212,7 @@ fn attach_ledger_faults(
             crap: layer_passed(runs, "crap"),
             static_lint: layer_passed(runs, "static-lint"),
         },
+        dir,
     );
     match ledger {
         LedgerLoad::Invalid(err) => record_on_judged(judged, layers, err),
@@ -554,7 +558,7 @@ mod tests {
     }
 
     fn judged(line: Option<f64>, ran: lint_ratchet::LayerRan) -> lint_ratchet::JudgedLayers {
-        lint_ratchet::JudgedLayers::of(&cfg(line, None), ran)
+        lint_ratchet::JudgedLayers::of(&cfg(line, None), ran, Path::new("."))
     }
 
     fn cfg(line: Option<f64>, cap: Option<f64>) -> TopsConfig {
@@ -648,6 +652,7 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        write_strict_table(&dir);
         fs::write(
             dir.join("rust-tops.yaml"),
             include_str!("../templates/rust-tops.example.yaml"),
@@ -797,6 +802,7 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        write_strict_table(&dir);
         fs::write(
             dir.join("rust-tops.yaml"),
             include_str!("../templates/rust-tops.example.yaml"),
@@ -828,6 +834,7 @@ mod tests {
             ),
         )
         .expect("stream");
+        git_init(&dir);
         let runs = [Run {
             layer: "static-lint".into(),
             cmd: "clippy".into(),
@@ -855,6 +862,7 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        write_strict_table(&dir);
         fs::write(
             dir.join("rust-tops.yaml"),
             include_str!("../templates/rust-tops.example.yaml"),
@@ -881,6 +889,7 @@ mod tests {
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
         fs::write(report.join(lint_ratchet::CLIPPY_STREAM), "\n").expect("stream");
+        git_init(&dir);
         let judged2 = judge(&dir, &cfg(None, None), &runs, &report);
         fs::remove_dir_all(&dir).ok();
         assert_eq!(judged2.static_lint_problems, 1, "{:?}", judged2.problems);
@@ -893,6 +902,7 @@ mod tests {
             "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
         )
         .expect("toml");
+        write_strict_table(&dir);
         fs::write(
             dir.join("rust-tops.yaml"),
             include_str!("../templates/rust-tops.example.yaml"),
@@ -936,8 +946,114 @@ mod tests {
             ),
         )
         .expect("stream");
+        git_init(&dir);
         let judged3 = judge(&dir, &cfg(None, None), &runs, &report);
         fs::remove_dir_all(&dir).ok();
         assert_eq!(judged3.static_lint_problems, 2, "{:?}", judged3.problems);
+    }
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    fn absent_sections_are_reported_and_a_floor_failure_fails_the_row() {
+        use crate::facts::{Outcome, Run};
+        use std::fs;
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("floors-floor-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join("rust-tops.yaml"),
+            include_str!("../templates/rust-tops.example.yaml"),
+        )
+        .expect("yaml");
+        fs::write(
+            baseline::path(&dir, &cfg(None, None)),
+            r#"{"version":2,"crate":"demo","functions":{}}"#,
+        )
+        .expect("baseline");
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(&dir)
+            .status()
+            .expect("git init");
+        Command::new("git")
+            .args(["-C"])
+            .arg(&dir)
+            .args(["add", "."])
+            .status()
+            .expect("git add");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(report.join(lint_ratchet::CLIPPY_STREAM), "\n").expect("stream");
+        let runs = [Run {
+            layer: "static-lint".into(),
+            cmd: "clippy".into(),
+            step: "clippy".into(),
+            outcome: Outcome::Passed,
+            note: None,
+        }];
+        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            judged.static_lint.is_some(),
+            "an absent section is reported in judged"
+        );
+        assert!(
+            judged
+                .ledger_warnings
+                .iter()
+                .any(|w| w.contains("no lints section")),
+            "{:?}",
+            judged.ledger_warnings
+        );
+        assert!(
+            judged
+                .ledger_warnings
+                .iter()
+                .any(|w| w.contains("no suppressions section")),
+            "{:?}",
+            judged.ledger_warnings
+        );
+        assert!(
+            judged.problems.iter().any(|p| p.contains("gates.lint")),
+            "{:?}",
+            judged.problems
+        );
+        assert!(
+            judged.static_lint_problems > 0,
+            "the lint floor must fail the static-lint row: {:?}",
+            judged.problems
+        );
+    }
+    fn write_strict_table(dir: &std::path::Path) {
+        use crate::strict_lints::enabled_clippy_lints;
+        use std::fs;
+        let lints = enabled_clippy_lints(crate::profiles::TOPS_STRICT, true);
+        let mut text = fs::read_to_string(dir.join("Cargo.toml")).expect("toml");
+        text.push_str("\n[lints.clippy]\n");
+        for lint in lints {
+            text.push_str(&format!("{lint} = \"warn\"\n"));
+        }
+        fs::write(dir.join("Cargo.toml"), text).expect("toml");
+    }
+
+    fn git_init(dir: &std::path::Path) {
+        use std::process::Command;
+        Command::new("git")
+            .args(["init", "-q"])
+            .arg(dir)
+            .status()
+            .expect("git init");
+        Command::new("git")
+            .args(["-C"])
+            .arg(dir)
+            .args(["add", "."])
+            .status()
+            .expect("git add");
     }
 }
