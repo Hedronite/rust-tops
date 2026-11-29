@@ -159,26 +159,31 @@ fn judge_static_lint(
     Option<lint_ratchet::StaticLintNumbers>,
     Vec<String>,
 ) {
-    let mut problems = build_static_artifacts(dir, cfg, report);
+    let (mut problems, mut warnings) = build_static_artifacts(dir, cfg, report);
     if !layers.static_lint {
         return (problems, None, Vec::new());
     }
-    let Some((found, numbers, warnings)) =
+    let Some((found, numbers, section_warnings)) =
         judge_ledger_sections(cfg, dir, report, scope, ledger, layers)
     else {
-        return (problems, None, Vec::new());
+        return (problems, None, warnings);
     };
     problems.extend(found);
+    warnings.extend(section_warnings);
     (problems, Some(numbers), warnings)
 }
 
-fn build_static_artifacts(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<String> {
+fn build_static_artifacts(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report: &Path,
+) -> (Vec<String>, Vec<String>) {
     if !lint_ratchet::use_cap_lints_warn(cfg, dir) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     match lint_ratchet::build_artifacts(dir, cfg, report) {
-        Ok(()) => Vec::new(),
-        Err(err) => vec![format!("static-lint: {err}")],
+        Ok(warning) => (Vec::new(), warning.into_iter().collect()),
+        Err(err) => (vec![format!("static-lint: {err}")], Vec::new()),
     }
 }
 

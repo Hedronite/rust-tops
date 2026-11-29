@@ -33,7 +33,9 @@ pub(crate) fn write_strict_table(dir: &Path) {
 }
 
 fn workspace_manifest(dir: &Path) -> PathBuf {
-    dir.ancestors()
+    let start = std::path::absolute(dir).expect("absolute path");
+    start
+        .ancestors()
         .map(|ancestor| ancestor.join("Cargo.toml"))
         .find(|candidate| {
             fs::read_to_string(candidate).is_ok_and(|text| text.contains("[workspace]"))

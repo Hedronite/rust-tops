@@ -301,9 +301,15 @@ fn stream_is_blank(raw: &str) -> bool {
     raw.trim().is_empty()
 }
 
-pub(crate) fn build_artifacts(dir: &Path, cfg: &TopsConfig, report: &Path) -> Result<(), String> {
+/// Write the lint and suppression artifacts. The warning is set when the
+/// census found no git work tree, so an empty census is never silent.
+pub(crate) fn build_artifacts(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report: &Path,
+) -> Result<Option<String>, String> {
     if !use_cap_lints_warn(cfg, dir) {
-        return Ok(());
+        return Ok(None);
     }
     let globs = cfg.gates.coverage.exclude_globs.clone().unwrap_or_default();
     let scope = Scope::new(dir, &crate_root(dir, &cfg.crate_.name), &globs);
@@ -320,9 +326,14 @@ pub(crate) fn build_artifacts(dir: &Path, cfg: &TopsConfig, report: &Path) -> Re
         }
     };
     write_ledger(&report.join(LINTS), &lints)?;
-    let suppressions = crate::suppressions::census(dir, &scope)?;
+    let (suppressions, tracked) = crate::suppressions::census(dir, &scope)?;
     write_ledger(&report.join(SUPPRESSIONS), &suppressions)?;
-    Ok(())
+    Ok((!tracked).then(|| {
+        format!(
+            "static-lint: {} is not a git work tree; the suppression census read no tracked files",
+            dir.display()
+        )
+    }))
 }
 
 pub(crate) fn live_exemptions(cfg: &TopsConfig, today: &str) -> Vec<Exemption> {
@@ -865,7 +876,11 @@ mod tests {
             dir.display()
         );
         fs::write(report.join(super::CLIPPY_STREAM), ok_stream).expect("stream");
-        super::build_artifacts(&dir, &ratchet_cfg(), &report).expect("ok stream");
+        let warning = super::build_artifacts(&dir, &ratchet_cfg(), &report).expect("ok stream");
+        assert!(
+            warning.is_none(),
+            "a git work tree is not reported: {warning:?}"
+        );
         let lints = super::read_ledger(&report.join(super::LINTS)).expect("lints");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
@@ -899,11 +914,13 @@ mod tests {
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
         let cfg = ratchet_cfg();
-        super::build_artifacts(&dir, &cfg, &report).expect("missing stream");
+        let warning = super::build_artifacts(&dir, &cfg, &report).expect("missing stream");
+        assert!(warning.is_none(), "a git work tree is not reported");
         let lints = super::read_ledger(&report.join(super::LINTS)).expect("lints");
         assert!(lints.is_empty());
         fs::write(report.join(super::CLIPPY_STREAM), "  \n").expect("blank");
-        super::build_artifacts(&dir, &cfg, &report).expect("blank stream");
+        let warning = super::build_artifacts(&dir, &cfg, &report).expect("blank stream");
+        assert!(warning.is_none(), "a git work tree is not reported");
         let lints = super::read_ledger(&report.join(super::LINTS)).expect("lints");
         fs::remove_dir_all(&dir).ok();
         assert!(lints.is_empty());
@@ -914,6 +931,31 @@ mod tests {
         assert!(super::stream_is_blank(""));
         assert!(super::stream_is_blank("\n\t  "));
         assert!(!super::stream_is_blank(r#"{"reason":"compiler-message"}"#));
+    }
+
+    #[test]
+    fn build_artifacts_warns_when_the_tree_is_no_work_tree() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("lr-no-work-tree-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(report.join(super::CLIPPY_STREAM), "\n").expect("stream");
+        let warning = super::build_artifacts(&dir, &ratchet_cfg(), &report).expect("artifacts");
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|line| line.contains("not a git work tree")),
+            "an empty census is reported: {warning:?}"
+        );
     }
 
     #[test]
@@ -928,6 +970,7 @@ mod tests {
         let mut cfg = ratchet_cfg();
         cfg.enforce = None;
         super::build_artifacts(&dir, &cfg, &report).expect("noop");
+        // Enforce omitted: no artifacts and no warning.
         assert!(!report.join(super::LINTS).exists());
         fs::remove_dir_all(&dir).ok();
     }

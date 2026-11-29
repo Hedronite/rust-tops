@@ -1111,7 +1111,8 @@ pub(crate) fn manifest_level(
 }
 
 /// The workspace root manifest, when `dir`'s own manifest defers its table
-/// with `[lints] workspace = true`.
+/// with `[lints] workspace = true`. `dir` is absolute: a relative `.` has no
+/// parent to walk to.
 fn member_workspace(
     dir: &Path,
     manifest: Option<&toml::Table>,
@@ -1156,10 +1157,16 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
     let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
     let today = crate::exemptions::today();
     let exempt = crate::lint_ratchet::live_exemptions(cfg, &today);
+    let Ok(start) = std::path::absolute(dir) else {
+        return vec![format!(
+            "gates.lint: cannot resolve {} to read its [lints] table (PROTOCOL.md §2.3)",
+            dir.display()
+        )];
+    };
     let mut read = Vec::new();
-    let manifest = read_toml(dir, "Cargo.toml", &mut read);
-    let workspace = member_workspace(dir, manifest.as_ref(), &mut read);
-    let mut flags = cargo_config_tokens(dir, &mut read);
+    let manifest = read_toml(&start, "Cargo.toml", &mut read);
+    let workspace = member_workspace(&start, manifest.as_ref(), &mut read);
+    let mut flags = cargo_config_tokens(&start, &mut read);
     if let Ok(raw) = std::env::var("RUSTFLAGS") {
         flags.extend(flag_tokens(&raw));
     }

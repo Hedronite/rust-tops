@@ -10,19 +10,28 @@ use crate::lint_ratchet::CountLedger;
 
 /// Strip comments and string literals, then count suppressions in tracked `.rs`
 /// files and `.cargo-crap.toml` excludes.
-pub(crate) fn census(dir: &Path, _scope: &crate::scope::Scope) -> Result<CountLedger, String> {
+/// The census, and whether `dir` is a git work tree: outside one there are no
+/// tracked files, so the ledger is empty and the caller says so.
+pub(crate) fn census(
+    dir: &Path,
+    _scope: &crate::scope::Scope,
+) -> Result<(CountLedger, bool), String> {
     let mut map: BTreeMap<String, u64> = BTreeMap::new();
-    for rel in tracked_rs_files(dir)? {
-        let path = dir.join(&rel);
-        let raw = fs::read_to_string(&path).map_err(|err| format!("{rel}: {err}"))?;
-        let stripped = strip_comments_and_strings(&raw);
-        count_attributes(&rel, &stripped, &mut map);
+    let tracked = tracked_rs_files(dir)?;
+    if let Some(files) = &tracked {
+        for rel in files {
+            let path = dir.join(rel);
+            let raw = fs::read_to_string(&path).map_err(|err| format!("{rel}: {err}"))?;
+            let stripped = strip_comments_and_strings(&raw);
+            count_attributes(rel, &stripped, &mut map);
+        }
     }
     count_crap_excludes(dir, &mut map)?;
-    Ok(CountLedger { map })
+    Ok((CountLedger { map }, tracked.is_some()))
 }
 
-fn tracked_rs_files(dir: &Path) -> Result<Vec<String>, String> {
+/// Tracked `.rs` files, or `None` when `dir` is not inside a git work tree.
+fn tracked_rs_files(dir: &Path) -> Result<Option<Vec<String>>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -32,22 +41,23 @@ fn tracked_rs_files(dir: &Path) -> Result<Vec<String>, String> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         if stderr.contains("not a git repository") {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         return Err("git ls-files failed".to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter(|line| {
-            !line.starts_with("target/")
-                && !line.starts_with("vendor/")
-                && !line.contains("/vendor/")
-        })
-        .map(str::to_string)
-        .collect())
+    Ok(Some(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter(|line| {
+                !line.starts_with("target/")
+                    && !line.starts_with("vendor/")
+                    && !line.contains("/vendor/")
+            })
+            .map(str::to_string)
+            .collect(),
+    ))
 }
 
 fn more_source_bytes(i: usize, len: usize) -> bool {
@@ -460,8 +470,9 @@ mod tests {
     fn census_of(name: &str, files: &[(&str, &str)]) -> BTreeMap<String, u64> {
         let root = git_fixture(name, files);
         let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
+        let (ledger, tracked) = census(&root, &scope).expect("census");
         fs::remove_dir_all(root).ok();
+        assert!(tracked, "the fixture is a git work tree");
         ledger.map
     }
 
@@ -618,8 +629,9 @@ mod tests {
         fs::create_dir_all(root.join("src")).expect("src");
         fs::write(root.join("src/lib.rs"), "#[allow(clippy::todo)]\n").expect("lib");
         let scope = Scope::new(&root, &root, &[]);
-        let ledger = census(&root, &scope).expect("census");
+        let (ledger, tracked) = census(&root, &scope).expect("census");
         fs::remove_dir_all(&root).ok();
+        assert!(!tracked, "a plain directory is no work tree");
         assert!(ledger.is_empty(), "{:?}", ledger.map);
     }
 
@@ -672,7 +684,9 @@ mod tests {
                 ("readme.md", "n/a\n"),
             ],
         );
-        let paths = tracked_rs_files(&root).expect("tracked");
+        let paths = tracked_rs_files(&root)
+            .expect("tracked")
+            .expect("a git work tree");
         assert!(paths.iter().any(|p| p == "src/a.rs"), "{paths:?}");
         assert!(!paths.iter().any(|p| p.ends_with(".md")), "{paths:?}");
         fs::remove_dir_all(root).ok();

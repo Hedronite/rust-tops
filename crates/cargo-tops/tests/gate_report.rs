@@ -990,6 +990,13 @@ fn ok_count_matches_ran_commands_when_laws_and_vacuous_mutation_run() {
 #[test]
 fn report_carries_enforce_and_unknown_lock_warnings() {
     let fixture = fixture("n13-warn");
+    // A git work tree: the census then says nothing, so the only report
+    // warnings are the lock ones this test names.
+    for args in [["init", "-q"], ["add", "."]] {
+        let mut cmd = Command::new("git");
+        cmd.args(args).current_dir(&fixture.repo);
+        assert!(cmd.status().expect("spawn git").success(), "git {args:?}");
+    }
     fs::write(
         fixture.repo.join("rust-tops.lock"),
         "[tools]\nrustc = \"1.99.1\"\ncargo-nexttest = \"0.9.145\"\n",

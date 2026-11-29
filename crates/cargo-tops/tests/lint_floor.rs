@@ -140,7 +140,18 @@ fn group_allow_in_the_manifest_trips_check() {
     assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
 }
 
+fn tops_at(args: &[&str], cwd: &Path, path: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args(args)
+        .arg("--path")
+        .arg(path)
+        .current_dir(cwd)
+        .output()
+        .expect("cargo-tops")
+}
+
 #[test]
+#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn member_reads_the_workspace_root_table() {
     let root = scratch("member-root");
     fs::create_dir_all(root.join("m/src")).expect("m/src");
@@ -154,15 +165,49 @@ fn member_reads_the_workspace_root_table() {
     let yaml = include_str!("golden/init/library-core/rust-tops.yaml").replace("golden-crate", "m");
     fs::write(root.join("m/rust-tops.yaml"), yaml).expect("yaml");
     lints::write_strict_table(&root.join("m"));
-    let root_manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root manifest");
+    let member = root.join("m");
+    let forms: Vec<(PathBuf, PathBuf)> = vec![
+        (root.clone(), member.clone()),
+        (root.clone(), PathBuf::from("m")),
+        (root.clone(), PathBuf::from("./m")),
+        (member.clone(), PathBuf::from(".")),
+        (member.join("src"), PathBuf::from("..")),
+        (member.join("src"), PathBuf::from("../../m")),
+    ];
+    for (cwd, path) in &forms {
+        let out = tops_at(&["check"], cwd, path);
+        assert!(
+            out.status.success(),
+            "clean cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+    }
+    let root_manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root");
     fs::write(
         root.join("Cargo.toml"),
         root_manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"allow\""),
     )
     .expect("allow");
-    let out = tops(&["check"], &root.join("m"));
-    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
-    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
+    for (cwd, path) in &forms {
+        let out = tops_at(&["check"], cwd, path);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "lowered cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+        assert!(
+            text_of(&out).contains("unwrap_used"),
+            "lowered cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+    }
 }
 
 #[test]
