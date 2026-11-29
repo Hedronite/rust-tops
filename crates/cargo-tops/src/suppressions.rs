@@ -633,26 +633,15 @@ fn g() {}
         );
         let scope = Scope::new(&root, &root, &[]);
         let ledger = census(&root, &scope).expect("census");
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(outer)").copied(),
-            Some(1)
-        );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(inner)").copied(),
-            Some(1)
-        );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(plain)").copied(),
-            Some(1)
-        );
+        assert_eq!(ledger.map.get("src/lib.rs::allow(outer)").copied(), Some(1));
+        assert_eq!(ledger.map.get("src/lib.rs::allow(inner)").copied(), Some(1));
+        assert_eq!(ledger.map.get("src/lib.rs::allow(plain)").copied(), Some(1));
         fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn census_counts_many_inline_attributes_without_trailing_newline() {
-        let attrs: String = (0..24)
-            .map(|n| format!("#[allow(lint_{n})] "))
-            .collect();
+        let attrs: String = (0..24).map(|n| format!("#[allow(lint_{n})] ")).collect();
         let root = git_fixture(
             "many-inline",
             &[("src/lib.rs", &format!("{attrs}fn tail() {{}}\n"))],
@@ -661,7 +650,10 @@ fn g() {}
         let ledger = census(&root, &scope).expect("census");
         for n in 0..24 {
             assert_eq!(
-                ledger.map.get(&format!("src/lib.rs::allow(lint_{n})")).copied(),
+                ledger
+                    .map
+                    .get(&format!("src/lib.rs::allow(lint_{n})"))
+                    .copied(),
                 Some(1),
                 "n={n} {:?}",
                 ledger.map
@@ -711,22 +703,10 @@ fn g() {}
             "{:?}",
             ledger.map
         );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(one)").copied(),
-            Some(1)
-        );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(two)").copied(),
-            Some(1)
-        );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(three)").copied(),
-            Some(1)
-        );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::allow(four)").copied(),
-            Some(1)
-        );
+        assert_eq!(ledger.map.get("src/lib.rs::allow(one)").copied(), Some(1));
+        assert_eq!(ledger.map.get("src/lib.rs::allow(two)").copied(), Some(1));
+        assert_eq!(ledger.map.get("src/lib.rs::allow(three)").copied(), Some(1));
+        assert_eq!(ledger.map.get("src/lib.rs::allow(four)").copied(), Some(1));
         assert_eq!(
             ledger.map.get("src/lib.rs::allow(dead_code)").copied(),
             Some(1),
@@ -809,10 +789,7 @@ fn g() {}
             ledger.map.get("src/lib.rs::expect(panic)").copied(),
             Some(1)
         );
-        assert_eq!(
-            ledger.map.get("src/lib.rs::expect(todo)").copied(),
-            Some(1)
-        );
+        assert_eq!(ledger.map.get("src/lib.rs::expect(todo)").copied(), Some(1));
         fs::remove_dir_all(root).ok();
     }
 }

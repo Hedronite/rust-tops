@@ -503,7 +503,7 @@ mod tests {
         let ledger = super::counts_from_stream(&raw, &scope).expect("parse");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
-            ledger.map.get(&format!("src/lib.rs::clippy::todo")),
+            ledger.map.get("src/lib.rs::clippy::todo"),
             Some(&2),
             "{:?}",
             ledger.map
@@ -564,7 +564,10 @@ mod tests {
             super::judge_static_ledger(&ratchet_cfg(), &dir, &report, &scope, &ledger, layers);
         fs::remove_dir_all(&dir).ok();
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("lints.json"), "{}", problems[0]);
+        assert!(
+            problems.first().is_some_and(|p| p.contains("lints.json")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -585,7 +588,12 @@ mod tests {
         let (problems, warnings) = judge_counts("lints", &current, Some(&section));
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("not in baseline"), "{}", problems[0]);
+        assert!(
+            problems
+                .first()
+                .is_some_and(|p| p.contains("not in baseline")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -628,7 +636,10 @@ mod tests {
         };
         let (problems, _) = judge_counts("lints", &current, Some(&section));
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("src/new.rs"), "{}", problems[0]);
+        assert!(
+            problems.first().is_some_and(|p| p.contains("src/new.rs")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -653,10 +664,14 @@ mod tests {
         let current = CountLedger::default();
         let (problems, _) = judge_counts("lints", &current, Some(&section));
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("moved debt"), "{}", problems[0]);
+        assert!(
+            problems.first().is_some_and(|p| p.contains("moved debt")),
+            "{problems:?}"
+        );
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn judge_static_ledger_splits_lint_and_suppression_sections() {
         use crate::baseline::BaselineV2;
         use crate::scope::{crate_root, Scope};
@@ -785,9 +800,12 @@ mod tests {
             warnings: vec!["note".into()],
         };
         let json = numbers.to_json();
-        assert_eq!(json["lints"], 2);
-        assert_eq!(json["suppression_problems"], 0);
-        assert_eq!(json["lint_problems"], 3);
+        assert_eq!(json.get("lints"), Some(&serde_json::json!(2)));
+        assert_eq!(
+            json.get("suppression_problems"),
+            Some(&serde_json::json!(0))
+        );
+        assert_eq!(json.get("lint_problems"), Some(&serde_json::json!(3)));
     }
 
     #[test]

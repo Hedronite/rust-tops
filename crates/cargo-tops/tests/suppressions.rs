@@ -70,6 +70,7 @@ pub fn real() {}
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn inner_allow_and_crap_exclude_are_counted() {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -122,6 +123,7 @@ fn inner_allow_and_crap_exclude_are_counted() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn a_short_block_comment_keeps_the_attribute_that_follows_it() {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(

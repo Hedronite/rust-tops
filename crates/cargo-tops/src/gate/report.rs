@@ -662,9 +662,9 @@ mod tests {
             report_dir: std::path::PathBuf::from("target/rust-tops"),
         };
         let nums = judged_numbers(&parts, "static-lint").expect("numbers");
-        assert_eq!(nums["lints"], 4);
-        assert_eq!(nums["suppressions"], 2);
-        assert_eq!(nums["lint_problems"], 1);
+        assert_eq!(nums.get("lints"), Some(&serde_json::json!(4)));
+        assert_eq!(nums.get("suppressions"), Some(&serde_json::json!(2)));
+        assert_eq!(nums.get("lint_problems"), Some(&serde_json::json!(1)));
         assert!(judged_numbers(&parts, "coverage").is_none());
     }
 

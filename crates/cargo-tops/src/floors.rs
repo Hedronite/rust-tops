@@ -735,6 +735,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn judge_static_lint_ratchet_uses_either_ledger_section() {
         use crate::baseline::BaselineV2;
         use crate::facts::{Outcome, Run};
