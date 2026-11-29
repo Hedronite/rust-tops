@@ -55,44 +55,17 @@ fn block_comment_continues(i: usize, len: usize, bytes: &[u8]) -> bool {
 }
 
 /// Remove comments and string/char/raw-string literals from Rust source.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+/// Remove comments and string/char/raw-string literals from Rust source.
 pub(crate) fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
     while more_source_bytes(i, bytes.len()) {
-        let Some(b) = bytes.get(i).copied() else {
+        let Some(&b) = bytes.get(i) else {
             break;
         };
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            while bytes.get(i).is_some_and(|ch| *ch != b'\n') {
-                i += 1;
-            }
-            out.push(' ');
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while block_comment_continues(i, bytes.len(), bytes) {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            out.push(' ');
-            continue;
-        }
-        if b == b'"' {
-            i = skip_quoted(bytes, i + 1, b'"');
-            out.push(' ');
-            continue;
-        }
-        if b == b'\'' {
-            i = skip_quoted(bytes, i + 1, b'\'');
-            out.push(' ');
-            continue;
-        }
-        if b == b'r' && bytes.get(i + 1) == Some(&b'#') {
-            i = skip_raw_string(bytes, i);
+        if let Some(next) = scan_comment(bytes, i).or_else(|| scan_literal(bytes, i)) {
+            i = next;
             out.push(' ');
             continue;
         }
@@ -100,6 +73,43 @@ pub(crate) fn strip_comments_and_strings(src: &str) -> String {
         i += 1;
     }
     out
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(|ch| *ch != b'\n') {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    while block_comment_continues(i, bytes.len(), bytes) {
+        i += 1;
+    }
+    (i + 2).min(bytes.len())
+}
+
+fn scan_comment(bytes: &[u8], i: usize) -> Option<usize> {
+    let opener = bytes.get(i) == Some(&b'/');
+    let next = bytes.get(i + 1);
+    if opener && next == Some(&b'/') {
+        return Some(skip_line_comment(bytes, i + 2));
+    }
+    if opener && next == Some(&b'*') {
+        return Some(skip_block_comment(bytes, i + 2));
+    }
+    None
+}
+
+fn scan_literal(bytes: &[u8], i: usize) -> Option<usize> {
+    let b = *bytes.get(i)?;
+    if b == b'"' || b == b'\'' {
+        return Some(skip_quoted(bytes, i + 1, b));
+    }
+    if b == b'r' && bytes.get(i + 1) == Some(&b'#') {
+        return Some(skip_raw_string(bytes, i));
+    }
+    None
 }
 
 fn skip_quoted(bytes: &[u8], mut i: usize, end: u8) -> usize {
@@ -143,19 +153,8 @@ fn count_attributes(rel: &str, stripped: &str, map: &mut BTreeMap<String, u64>) 
     let mut i = 0usize;
     while let Some(&b) = bytes.get(i) {
         if b == b'#' {
-            let inner = bytes.get(i + 1) == Some(&b'!');
-            let start = if inner { i + 2 } else { i + 1 };
-            if bytes.get(start) == Some(&b'[') {
-                let end = find_attr_end(bytes, start);
-                if let Some(body) = bytes.get(start + 1..end) {
-                    let text = String::from_utf8_lossy(body);
-                    if inner {
-                        record_inner_attribute(rel, &text, map);
-                    } else {
-                        record_outer_attribute(rel, &text, map);
-                    }
-                }
-                i = end.saturating_add(1);
+            if let Some(next) = count_one_attribute(rel, bytes, i, map) {
+                i = next;
                 continue;
             }
         }
@@ -163,23 +162,52 @@ fn count_attributes(rel: &str, stripped: &str, map: &mut BTreeMap<String, u64>) 
     }
 }
 
+fn count_one_attribute(
+    rel: &str,
+    bytes: &[u8],
+    i: usize,
+    map: &mut BTreeMap<String, u64>,
+) -> Option<usize> {
+    let inner = bytes.get(i + 1) == Some(&b'!');
+    let start = if inner { i + 2 } else { i + 1 };
+    if bytes.get(start) != Some(&b'[') {
+        return None;
+    }
+    let end = find_attr_end(bytes, start);
+    let body = bytes.get(start + 1..end)?;
+    let text = String::from_utf8_lossy(body);
+    if inner {
+        record_inner_attribute(rel, &text, map);
+    } else {
+        record_outer_attribute(rel, &text, map);
+    }
+    Some(end.saturating_add(1))
+}
+
 fn find_attr_end(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0usize;
     let mut i = start;
     while let Some(&b) = bytes.get(i) {
-        match b {
-            b'[' => depth += 1,
-            b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return i;
-                }
-            }
-            _ => {}
+        if let Some(end) = bracket_step(&mut depth, b, i) {
+            return end;
         }
         i += 1;
     }
     bytes.len().saturating_sub(1)
+}
+
+fn bracket_step(depth: &mut usize, b: u8, i: usize) -> Option<usize> {
+    match b {
+        b'[' => *depth += 1,
+        b']' => {
+            *depth = depth.saturating_sub(1);
+            if *depth == 0 {
+                return Some(i);
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 fn record_outer_attribute(rel: &str, body: &str, map: &mut BTreeMap<String, u64>) {
@@ -251,33 +279,41 @@ fn bump_lints(rel: &str, kind: &str, rest: &str, map: &mut BTreeMap<String, u64>
     }
 }
 
-fn lint_names_in(attr: &str) -> Vec<String> {
+fn unwrap_lint_group(attr: &str) -> &str {
     let attr = attr.trim();
-    if let Some(inner) = attr.strip_prefix("allow(") {
-        return lint_names_in(inner.trim_end_matches(')'));
+    let inner = attr
+        .strip_prefix("allow(")
+        .or_else(|| attr.strip_prefix("expect("))
+        .unwrap_or(attr);
+    inner.trim_end_matches(')').trim_end_matches(']')
+}
+
+fn is_lint_group(part: &str) -> bool {
+    part.starts_with("allow(") || part.starts_with("expect(")
+}
+
+fn is_sentinel(part: &str) -> bool {
+    part.is_empty() || part == "allow" || part == "expect" || part.starts_with("cfg_attr")
+}
+
+fn lint_name(part: &str) -> Option<String> {
+    let part = part.trim();
+    if is_sentinel(part) || part.contains('(') {
+        return None;
     }
-    if let Some(inner) = attr.strip_prefix("expect(") {
-        return lint_names_in(inner.trim_end_matches(')'));
-    }
-    let inner = attr.trim_end_matches(')').trim_end_matches(']');
+    let name = part.split('=').next().unwrap_or(part).trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn lint_names_in(attr: &str) -> Vec<String> {
     let mut names = Vec::new();
-    for part in inner.split(',') {
+    for part in unwrap_lint_group(attr).split(',') {
         let part = part.trim();
-        if part.is_empty() || part == "allow" || part == "expect" || part.starts_with("cfg_attr") {
+        if is_lint_group(part) {
+            names.extend(lint_names_in(part));
             continue;
         }
-        if part.starts_with("allow(") || part.starts_with("expect(") {
-            names.extend(lint_names_in(part.trim_end_matches(')')));
-            continue;
-        }
-        if part.contains('(') {
-            continue;
-        }
-        let name = part.split('=').next().unwrap_or(part).trim();
-        if name.is_empty() {
-            continue;
-        }
-        names.push(name.to_string());
+        names.extend(lint_name(part));
     }
     names
 }

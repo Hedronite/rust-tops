@@ -146,4 +146,10 @@ agent:
     - crap
     - mutants-diff
 
-exemptions: []
+exemptions:
+  - path: src/main.rs
+    symbol: run_project
+    layer: crap
+    reason: "exhaustive CLI dispatch: one arm per subcommand, each arm one call or expression (PROTOCOL.md §2.2)"
+    owner: protocol
+    expires: "2027-06-01"

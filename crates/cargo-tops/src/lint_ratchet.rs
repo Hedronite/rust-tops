@@ -86,47 +86,13 @@ pub(crate) fn use_cap_lints_warn(cfg: &TopsConfig, dir: &Path) -> bool {
 }
 
 /// Count lint diagnostics in `clippy.jsonl`, and non-lint compile errors in it.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 pub(crate) fn counts_from_stream(raw: &str, scope: &Scope) -> Result<CountLedger, String> {
     let mut map: BTreeMap<String, u64> = BTreeMap::new();
     let mut compile_errors = 0usize;
-    for line in raw.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
+    for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if count_line(line, scope, &mut map) {
+            compile_errors += 1;
         }
-        let value: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if value.get("reason").and_then(Value::as_str) != Some("compiler-message") {
-            continue;
-        }
-        let Some(message) = value.get("message") else {
-            continue;
-        };
-        let level = message.get("level").and_then(Value::as_str).unwrap_or("");
-        if level == "error" {
-            let code = message.pointer("/code/code").and_then(Value::as_str);
-            if code.is_none() {
-                compile_errors += 1;
-                continue;
-            }
-        }
-        let Some(lint) = message.pointer("/code/code").and_then(Value::as_str) else {
-            continue;
-        };
-        let spans = message.get("spans").and_then(Value::as_array);
-        let rel = spans
-            .and_then(|s| s.first())
-            .and_then(|span| span.get("file_name"))
-            .and_then(Value::as_str)
-            .and_then(|file| scope.production(file));
-        let Some(rel) = rel else {
-            continue;
-        };
-        let key = format!("{rel}::{lint}");
-        *map.entry(key).or_insert(0) += 1;
     }
     if compile_errors > 0 {
         return Err(format!(
@@ -134,6 +100,43 @@ pub(crate) fn counts_from_stream(raw: &str, scope: &Scope) -> Result<CountLedger
         ));
     }
     Ok(CountLedger { map })
+}
+
+fn compiler_message(line: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("reason").and_then(Value::as_str) != Some("compiler-message") {
+        return None;
+    }
+    value.get("message").cloned()
+}
+
+fn diagnostic_key(message: &Value, scope: &Scope) -> Result<Option<String>, ()> {
+    let code = message.pointer("/code/code").and_then(Value::as_str);
+    if code.is_none() && message.get("level").and_then(Value::as_str) == Some("error") {
+        return Err(());
+    }
+    let Some(lint) = code else {
+        return Ok(None);
+    };
+    let rel = message
+        .pointer("/spans/0/file_name")
+        .and_then(Value::as_str)
+        .and_then(|file| scope.production(file));
+    Ok(rel.map(|rel| format!("{rel}::{lint}")))
+}
+
+fn count_line(line: &str, scope: &Scope, map: &mut BTreeMap<String, u64>) -> bool {
+    let Some(value) = compiler_message(line) else {
+        return false;
+    };
+    match diagnostic_key(&value, scope) {
+        Ok(Some(key)) => {
+            *map.entry(key).or_insert(0) += 1;
+            false
+        }
+        Ok(None) => false,
+        Err(()) => true,
+    }
 }
 
 pub(crate) fn read_ledger(path: &Path) -> Result<CountLedger, String> {
@@ -204,7 +207,7 @@ fn judge_against_zero(current: &CountLedger, what: &str) -> (Vec<String>, Vec<St
     (problems, Vec::new())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct StaticLintNumbers {
     pub lint_keys: usize,
     pub suppression_keys: usize,
@@ -224,7 +227,6 @@ impl StaticLintNumbers {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 pub(crate) fn judge_static_ledger(
     cfg: &TopsConfig,
     dir: &Path,
@@ -233,65 +235,69 @@ pub(crate) fn judge_static_ledger(
     ledger: &BaselineV2,
     layers: JudgedLayers,
 ) -> (Vec<String>, StaticLintNumbers, Vec<String>) {
-    let mut problems = Vec::new();
-    let mut warnings = Vec::new();
-    let mut numbers = StaticLintNumbers {
-        lint_keys: 0,
-        suppression_keys: 0,
-        lint_problems: 0,
-        suppression_problems: 0,
-        warnings: Vec::new(),
-    };
-    if !layers.static_lint {
-        return (problems, numbers, warnings);
-    }
-    let lint_judge = lint_section(ledger).map(|section| {
-        let path = report.join(LINTS);
-        read_ledger(&path).map(|current| {
-            numbers.lint_keys = current.map.len();
-            judge_counts("lints", &current, Some(section))
-        })
-    });
-    let supp_judge = suppression_section(ledger).map(|section| {
-        let path = report.join(SUPPRESSIONS);
-        read_ledger(&path).map(|current| {
-            numbers.suppression_keys = current.map.len();
-            judge_counts("suppressions", &current, Some(section))
-        })
-    });
-    let (lint_problems, lint_warn) = match lint_judge {
-        Some(Ok(pair)) => pair,
-        Some(Err(err)) => {
-            problems.push(format!("static-lint: {err}"));
-            return (problems, numbers, warnings);
-        }
-        None => (Vec::new(), Vec::new()),
-    };
-    let (supp_problems, supp_warn) = match supp_judge {
-        Some(Ok(pair)) => pair,
-        Some(Err(err)) => {
-            problems.push(format!("static-lint: {err}"));
-            return (problems, numbers, warnings);
-        }
-        None => (Vec::new(), Vec::new()),
-    };
-    numbers.lint_problems = lint_problems.len();
-    numbers.suppression_problems = supp_problems.len();
-    problems.extend(
-        lint_problems
-            .into_iter()
-            .map(|p| format!("static-lint: {p}")),
-    );
-    problems.extend(
-        supp_problems
-            .into_iter()
-            .map(|p| format!("static-lint: {p}")),
-    );
-    warnings.extend(lint_warn);
-    warnings.extend(supp_warn);
-    numbers.warnings = warnings.clone();
+    let mut numbers = StaticLintNumbers::default();
     let _ = (cfg, dir, scope);
+    if !layers.static_lint {
+        return (Vec::new(), numbers, Vec::new());
+    }
+    let lint_judge = judge_section("lints", report, LINTS, lint_section(ledger));
+    let supp_judge = judge_section(
+        "suppressions",
+        report,
+        SUPPRESSIONS,
+        suppression_section(ledger),
+    );
+    let (lints, supps) = match (lint_judge, supp_judge) {
+        (Ok(lints), Ok(supps)) => (lints, supps),
+        (Err(err), _) | (_, Err(err)) => {
+            return (vec![format!("static-lint: {err}")], numbers, Vec::new());
+        }
+    };
+    numbers.lint_keys = lints.keys;
+    numbers.suppression_keys = supps.keys;
+    numbers.lint_problems = lints.problems.len();
+    numbers.suppression_problems = supps.problems.len();
+    let mut warnings = lints.warnings;
+    warnings.extend(supps.warnings);
+    numbers.warnings = warnings.clone();
+    let problems = lints
+        .problems
+        .into_iter()
+        .chain(supps.problems)
+        .map(|problem| format!("static-lint: {problem}"))
+        .collect();
     (problems, numbers, warnings)
+}
+
+#[derive(Default)]
+struct SectionJudgement {
+    keys: usize,
+    problems: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn judge_section(
+    what: &str,
+    report: &Path,
+    file: &str,
+    section: Option<&BTreeMap<String, Value>>,
+) -> Result<SectionJudgement, String> {
+    let Some(section) = section else {
+        let (problems, warnings) = judge_counts(what, &CountLedger::default(), None);
+        return Ok(SectionJudgement {
+            keys: 0,
+            problems,
+            warnings,
+        });
+    };
+    let current = read_ledger(&report.join(file))?;
+    let keys = current.map.len();
+    let (problems, warnings) = judge_counts(what, &current, Some(section));
+    Ok(SectionJudgement {
+        keys,
+        problems,
+        warnings,
+    })
 }
 
 fn stream_is_blank(raw: &str) -> bool {
@@ -489,7 +495,8 @@ mod tests {
         let rustc = format!(
             r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"dead_code"}},"spans":[{{"file_name":"{file}"}}]}}}}"#
         );
-        let raw = format!("{line}\n{line}\n{rustc}");
+        let note = r#"{"reason":"compiler-message","message":{"level":"warning","message":"no code","spans":[]}}"#;
+        let raw = format!("{line}\n{line}\n{rustc}\n{note}");
         let ledger = super::counts_from_stream(&raw, &scope).expect("parse");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(

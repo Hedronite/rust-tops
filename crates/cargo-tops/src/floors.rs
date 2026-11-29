@@ -96,7 +96,12 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
     let coverage = layer_passed(runs, "coverage");
     let crap = layer_passed(runs, "crap");
     let static_lint = layer_passed(runs, "static-lint");
-    if !coverage && !crap && !static_lint {
+    if [coverage, crap, static_lint]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+        == 0
+    {
         return Judged::default();
     }
     let globs = cfg.gates.coverage.exclude_globs.clone().unwrap_or_default();
@@ -121,12 +126,6 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
         .problems
         .extend(crate::facts::strict_lint_floor_problems(dir, cfg));
     if static_lint {
-        if lint_ratchet::use_cap_lints_warn(cfg, dir) {
-            if let Err(err) = lint_ratchet::build_artifacts(dir, cfg, report) {
-                judged.problems.push(format!("static-lint: {err}"));
-                judged.static_lint_problems += 1;
-            }
-        }
         let layers = lint_ratchet::JudgedLayers::of(
             cfg,
             lint_ratchet::LayerRan {
@@ -135,18 +134,65 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
                 static_lint,
             },
         );
-        if let LedgerLoad::Present(v2) = &ledger {
-            if v2.lints.is_some() || v2.suppressions.is_some() {
-                let (found, numbers, warnings) =
-                    lint_ratchet::judge_static_ledger(cfg, dir, report, &scope, v2, layers);
-                judged.static_lint_problems += found.len();
-                judged.problems.extend(found);
-                judged.static_lint = Some(numbers);
-                judged.ledger_warnings.extend(warnings);
-            }
-        }
+        let (found, numbers, warnings) =
+            judge_static_lint(dir, cfg, report, &scope, &ledger, layers);
+        judged.static_lint_problems += found.len();
+        judged.problems.extend(found);
+        judged.static_lint = numbers;
+        judged.ledger_warnings.extend(warnings);
     }
     judged
+}
+
+fn judge_static_lint(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report: &Path,
+    scope: &Scope,
+    ledger: &LedgerLoad,
+    layers: lint_ratchet::JudgedLayers,
+) -> (
+    Vec<String>,
+    Option<lint_ratchet::StaticLintNumbers>,
+    Vec<String>,
+) {
+    let mut problems = build_static_artifacts(dir, cfg, report);
+    let Some((found, numbers, warnings)) =
+        judge_ledger_sections(cfg, dir, report, scope, ledger, layers)
+    else {
+        return (problems, None, Vec::new());
+    };
+    problems.extend(found);
+    (problems, Some(numbers), warnings)
+}
+
+fn build_static_artifacts(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<String> {
+    if !lint_ratchet::use_cap_lints_warn(cfg, dir) {
+        return Vec::new();
+    }
+    match lint_ratchet::build_artifacts(dir, cfg, report) {
+        Ok(()) => Vec::new(),
+        Err(err) => vec![format!("static-lint: {err}")],
+    }
+}
+
+fn judge_ledger_sections(
+    cfg: &TopsConfig,
+    dir: &Path,
+    report: &Path,
+    scope: &Scope,
+    ledger: &LedgerLoad,
+    layers: lint_ratchet::JudgedLayers,
+) -> Option<(Vec<String>, lint_ratchet::StaticLintNumbers, Vec<String>)> {
+    let LedgerLoad::Present(v2) = ledger else {
+        return None;
+    };
+    if v2.lints.is_none() && v2.suppressions.is_none() {
+        return None;
+    }
+    Some(lint_ratchet::judge_static_ledger(
+        cfg, dir, report, scope, v2, layers,
+    ))
 }
 
 fn attach_ledger_faults(

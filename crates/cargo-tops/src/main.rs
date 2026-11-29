@@ -300,16 +300,18 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
         )),
         ProjectCommand::Lock(args) => lock::command(&args.path, &args.action()),
         ProjectCommand::Baseline(args) => baseline_cmd(&args),
-        ProjectCommand::CrapBaseline { path } => {
-            eprintln!(
-                "warning: `cargo tops crap-baseline` is deprecated; use `cargo tops baseline` (PROTOCOL.md §16.2)"
-            );
-            let cfg = load_config(&path)?;
-            floors::record_baseline(&path, &cfg)?;
-            Ok(ExitCode::SUCCESS)
-        }
+        ProjectCommand::CrapBaseline { path } => crap_baseline_cmd(&path),
         ProjectCommand::GateArtifacts { path } => gate_artifacts(&path),
     }
+}
+
+fn crap_baseline_cmd(path: &Path) -> Result<ExitCode> {
+    eprintln!(
+        "warning: `cargo tops crap-baseline` is deprecated; use `cargo tops baseline` (PROTOCOL.md §16.2)"
+    );
+    let cfg = load_config(path)?;
+    floors::record_baseline(path, &cfg)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn gate_artifacts(path: &Path) -> Result<ExitCode> {
