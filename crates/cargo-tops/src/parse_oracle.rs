@@ -234,7 +234,17 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         reason = "already in this crate when the strict table was turned on"
     )]
     let tops_idx_203_16 = value["exemptions"].clone();
-    assert_eq!(tops_idx_203_16, serde_json::json!([]));
+    assert_eq!(
+        tops_idx_203_16,
+        serde_json::json!([{
+            "expires": "2027-06-01",
+            "layer": "crap",
+            "owner": "protocol",
+            "path": "src/main.rs",
+            "reason": "exhaustive CLI dispatch: one arm per subcommand, each arm one call or expression (PROTOCOL.md §2.2)",
+            "symbol": "run_project",
+        }])
+    );
     #[expect(
         clippy::indexing_slicing,
         reason = "already in this crate when the strict table was turned on"
