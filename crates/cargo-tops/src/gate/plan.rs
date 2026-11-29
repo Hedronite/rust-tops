@@ -285,9 +285,10 @@ fn clippy_chain(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<Step> {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| report.display().to_string());
         let shell = format!(
-            "mkdir -p '{parent}' && set -o pipefail; cargo clippy --workspace --all-targets \
-             --all-features --message-format=json -- --cap-lints warn 2>&1 | tee '{}'; \
-             exit ${{PIPESTATUS[0]}}",
+            "mkdir -p '{parent}' && cargo clippy --workspace --all-targets --all-features \
+             --message-format=json -- --cap-lints warn > '{}' 2>&1; status=$?; cat '{}'; \
+             exit $status",
+            stream.display(),
             stream.display()
         );
         vec![
@@ -550,6 +551,74 @@ mod tests {
             "{{ id: {id}, enabled: true, tier: 0, runner: x }}"
         ))
         .expect("layer")
+    }
+
+    fn ratchet_cfg() -> crate::config::TopsConfig {
+        crate::config::TopsConfig {
+            protocol: crate::config::Protocol {
+                id: "rust-tops".into(),
+                version: "1.5.0".into(),
+            },
+            enforce: Some(crate::config::Enforce::Ratchet),
+            advisory: None,
+            baseline: None,
+            crate_: crate::config::Crate {
+                name: "x".into(),
+                class: "library-core".into(),
+            },
+            goals: serde_json::json!({}),
+            layers: Vec::new(),
+            gates: crate::config::Gates {
+                coverage: crate::config::CoverageGate {
+                    line_min_pct: None,
+                    region_min_pct: None,
+                    per_file_line_min_pct: None,
+                    exclude_globs: None,
+                },
+                crap: crate::config::CrapGate {
+                    threshold_agent: None,
+                    threshold_production: None,
+                    fail_on: None,
+                    baseline: None,
+                },
+                mutation: crate::config::MutationGate {
+                    unexplained_survivors_max: 0,
+                },
+                base_ref: None,
+                property: None,
+                acceptance: None,
+            },
+            density: serde_json::json!({}),
+            performance: None,
+            agent: None,
+            exemptions: None,
+        }
+    }
+
+    #[test]
+    fn the_ratchet_clippy_step_is_posix_sh() {
+        let scratch = super::super::tests::Scratch::new("posix-clippy");
+        let report = scratch.0.join("target/rust-tops");
+        let chains = super::clippy_chain(&scratch.0, &ratchet_cfg(), &report);
+        let script = chains
+            .last()
+            .and_then(|step| step.argv.last())
+            .expect("the clippy step has a script");
+        for bashism in ["PIPESTATUS", "pipefail", "[[", "set -o"] {
+            assert!(!script.contains(bashism), "{bashism} in {script}");
+        }
+        assert!(script.contains("--cap-lints warn"), "{script}");
+        if std::process::Command::new("sh")
+            .args(["-c", "command -v dash"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            let parsed = std::process::Command::new("dash")
+                .args(["-n", "-c", script])
+                .output()
+                .expect("dash");
+            assert!(parsed.status.success(), "{script}");
+        }
     }
 
     #[test]
