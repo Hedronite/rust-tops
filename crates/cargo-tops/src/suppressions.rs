@@ -103,15 +103,12 @@ pub(crate) fn strip_comments_and_strings(src: &str) -> String {
 }
 
 fn skip_quoted(bytes: &[u8], mut i: usize, end: u8) -> usize {
-    while i < bytes.len() {
-        let Some(b) = bytes.get(i) else {
-            break;
-        };
-        if *b == b'\\' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
             i += 2;
             continue;
         }
-        if *b == end {
+        if b == end {
             return i + 1;
         }
         i += 1;
@@ -132,8 +129,7 @@ fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
     i += 1;
     let end = format!("\"{}", "#".repeat(hashes));
     let end_bytes = end.as_bytes();
-    while i < bytes.len() {
-        let slice = bytes.get(i..).unwrap_or(&[]);
+    while let Some(slice) = bytes.get(i..) {
         if slice.starts_with(end_bytes) {
             return i + end_bytes.len();
         }
@@ -145,8 +141,8 @@ fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
 fn count_attributes(rel: &str, stripped: &str, map: &mut BTreeMap<String, u64>) {
     let bytes = stripped.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'#') {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'#' {
             let inner = bytes.get(i + 1) == Some(&b'!');
             let start = if inner { i + 2 } else { i + 1 };
             if bytes.get(start) == Some(&b'[') {
@@ -170,10 +166,7 @@ fn count_attributes(rel: &str, stripped: &str, map: &mut BTreeMap<String, u64>) 
 fn find_attr_end(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0usize;
     let mut i = start;
-    while i < bytes.len() {
-        let Some(b) = bytes.get(i) else {
-            break;
-        };
+    while let Some(&b) = bytes.get(i) {
         match b {
             b'[' => depth += 1,
             b']' => {
