@@ -273,12 +273,7 @@ fn lint_names_in(attr: &str) -> Vec<String> {
         if part.contains('(') {
             continue;
         }
-        let name = part
-            .split('=')
-            .next()
-            .unwrap_or(part)
-            .trim()
-            .trim_start_matches("clippy::");
+        let name = part.split('=').next().unwrap_or(part).trim();
         if name.is_empty() {
             continue;
         }
@@ -380,13 +375,16 @@ mod tests {
         let scope = Scope::new(&root, &root, &[]);
         let ledger = census(&root, &scope).expect("census");
         assert_eq!(
-            ledger.map.get("src/lib.rs::allow(unwrap_used)").copied(),
+            ledger
+                .map
+                .get("src/lib.rs::allow(clippy::unwrap_used)")
+                .copied(),
             Some(1),
             "{:?}",
             ledger.map
         );
         assert_eq!(
-            ledger.map.get("src/lib.rs::expect(todo)").copied(),
+            ledger.map.get("src/lib.rs::expect(clippy::todo)").copied(),
             Some(1),
             "{:?}",
             ledger.map

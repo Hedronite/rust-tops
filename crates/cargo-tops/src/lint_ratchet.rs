@@ -113,11 +113,7 @@ pub(crate) fn counts_from_stream(raw: &str, scope: &Scope) -> Result<CountLedger
                 continue;
             }
         }
-        let Some(lint) = message
-            .pointer("/code/code")
-            .and_then(Value::as_str)
-            .filter(|c| c.contains("::") || c.starts_with("rust"))
-        else {
+        let Some(lint) = message.pointer("/code/code").and_then(Value::as_str) else {
             continue;
         };
         let spans = message.get("spans").and_then(Value::as_array);
@@ -193,15 +189,6 @@ pub(crate) fn judge_counts(
                 problems.push(format!("{what}: {key} is {count} and not in baseline"))
             }
             _ => {}
-        }
-    }
-    for key in section.keys() {
-        let was = baseline_int(section, key).unwrap_or(0);
-        let now = current.map.get(key).copied().unwrap_or(0);
-        if was > 0 && now == 0 {
-            problems.push(format!(
-                "{what}: {key} was {was} in baseline but is absent now (moved debt?)"
-            ));
         }
     }
     (problems, Vec::new())
@@ -499,12 +486,21 @@ mod tests {
         let line = format!(
             r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"spans":[{{"file_name":"{file}"}}]}}}}"#
         );
-        let raw = format!("{line}\n{line}");
+        let rustc = format!(
+            r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"dead_code"}},"spans":[{{"file_name":"{file}"}}]}}}}"#
+        );
+        let raw = format!("{line}\n{line}\n{rustc}");
         let ledger = super::counts_from_stream(&raw, &scope).expect("parse");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
             ledger.map.get("src/lib.rs::clippy::todo"),
             Some(&2),
+            "{:?}",
+            ledger.map
+        );
+        assert_eq!(
+            ledger.map.get("src/lib.rs::dead_code"),
+            Some(&1),
             "{:?}",
             ledger.map
         );
@@ -655,17 +651,31 @@ mod tests {
     }
 
     #[test]
-    fn baseline_key_missing_now_flags_moved_debt() {
+    fn a_section_key_that_drops_to_zero_passes_as_a_fix() {
         let mut section = BTreeMap::new();
         section.insert(
             "src/a.rs::clippy::unwrap_used".to_string(),
             serde_json::json!(3),
         );
         let current = CountLedger::default();
+        let (problems, warnings) = judge_counts("lints", &current, Some(&section));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn debt_that_moves_to_another_file_fails_as_a_new_key() {
+        let mut section = BTreeMap::new();
+        section.insert(
+            "src/a.rs::clippy::unwrap_used".to_string(),
+            serde_json::json!(3),
+        );
+        let current = CountLedger {
+            map: BTreeMap::from([("src/b.rs::clippy::unwrap_used".to_string(), 3)]),
+        };
         let (problems, _) = judge_counts("lints", &current, Some(&section));
-        assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems.first().is_some_and(|p| p.contains("moved debt")),
+            problems.first().is_some_and(|p| p.contains("src/b.rs")),
             "{problems:?}"
         );
     }

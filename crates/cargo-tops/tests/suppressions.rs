@@ -62,7 +62,7 @@ pub fn real() {}
     );
     let text = fs::read_to_string(report.join("suppressions.json")).expect("suppressions");
     assert!(
-        text.contains("allow(unwrap_used)") && text.contains("expect(panic)"),
+        text.contains("allow(clippy::unwrap_used)") && text.contains("expect(clippy::panic)"),
         "{text}"
     );
     assert!(!text.contains("clippy::todo"));
@@ -117,7 +117,7 @@ fn inner_allow_and_crap_exclude_are_counted() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = fs::read_to_string(report.join("suppressions.json")).expect("suppressions");
-    assert!(text.contains("allow(unwrap_used)"), "{text}");
+    assert!(text.contains("allow(clippy::unwrap_used)"), "{text}");
     assert!(text.contains(".cargo-crap.toml::exclude"), "{text}");
     fs::remove_dir_all(&dir).ok();
 }
