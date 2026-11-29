@@ -48,6 +48,24 @@ pub(crate) fn named_clippy_lints(table: &str, library_only: bool) -> BTreeSet<St
 fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool) {
     let mut enabled = BTreeSet::new();
     let mut all_on = false;
+    for raw in clippy_section(table) {
+        let Some((name, on)) = clippy_row(raw, library_only) else {
+            continue;
+        };
+        if name == "all" {
+            all_on = on;
+            continue;
+        }
+        if on {
+            enabled.insert(name);
+        }
+    }
+    (enabled, all_on)
+}
+
+/// The raw lines of the `[lints.clippy]` table.
+fn clippy_section(table: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
     let mut in_clippy = false;
     for raw in table.lines() {
         let line = raw.trim();
@@ -55,27 +73,33 @@ fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool
             in_clippy = line == "[lints.clippy]";
             continue;
         }
-        if !in_clippy || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((name, rest)) = line.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        if !library_only && line.contains("[lib]") {
-            continue;
-        }
-        let level = rest.split('"').nth(1).unwrap_or("");
-        let on = level == "warn" || level == "deny";
-        if name == "all" {
-            all_on = on;
-            continue;
-        }
-        if on {
-            enabled.insert(name.to_string());
+        if in_clippy {
+            lines.push(raw);
         }
     }
-    (enabled, all_on)
+    lines
+}
+
+/// One table row as `(lint, enabled)`, or `None` for a blank, comment or
+/// binary-only row.
+fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
+    let line = raw.trim();
+    if skip_row(line, library_only) {
+        return None;
+    }
+    let (name, rest) = line.split_once('=')?;
+    let level = rest.split('"').nth(1).unwrap_or("");
+    Some((name.trim().to_string(), matches!(level, "warn" | "deny")))
+}
+
+fn skip_row(line: &str, library_only: bool) -> bool {
+    if line.is_empty() {
+        return true;
+    }
+    if line.starts_with('#') {
+        return true;
+    }
+    !library_only && line.contains("[lib]")
 }
 
 /// Keys in a `clippy.toml` body. Comments and blank lines are skipped.

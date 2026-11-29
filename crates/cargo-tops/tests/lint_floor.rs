@@ -294,3 +294,25 @@ fn gate_artifacts_writes_lint_and_suppression_ledgers() {
     assert!(lints.contains("unwrap_used"), "{lints}");
     assert!(report.join("suppressions.json").is_file());
 }
+
+#[test]
+fn an_explicit_allow_beats_a_group_warn() {
+    let dir = scratch("group-warn-allow");
+    write_clean_repo(
+        &dir,
+        "ratchet",
+        "[lints.clippy]\nall = \"warn\"\nunwrap_used = \"allow\"\n",
+    );
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
+}
+
+#[test]
+fn a_group_warn_alone_does_not_supply_the_named_lints() {
+    let dir = scratch("group-warn-alone");
+    write_min_repo(&dir, "ratchet", "[lints.clippy]\nall = \"warn\"\n");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(text_of(&out).contains("clippy::"), "{}", text_of(&out));
+}
