@@ -20,6 +20,14 @@ pub(crate) fn write_strict_table(dir: &Path) {
 
 /// The lints the table names itself, without the `all` group members: the two
 /// the table relies on `all` for are the point of the group tests.
+#[expect(
+    clippy::allow_attributes,
+    reason = "only the lint-floor test binary calls the named-only writer"
+)]
+#[allow(
+    dead_code,
+    reason = "only the lint-floor test binary calls the named-only writer"
+)]
 pub(crate) fn write_named_table(dir: &Path) {
     write_rows(dir, &strict_lints::named_clippy_lints(TOPS_STRICT, true));
 }
