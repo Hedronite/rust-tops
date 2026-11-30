@@ -252,6 +252,28 @@ fn tops_at_env(
 }
 
 #[test]
+fn the_group_added_lints_need_all_or_their_own_entry() {
+    let dir = scratch("group-added-missing");
+    write_min_repo(&dir, "ratchet", "");
+    lints::write_named_table(&dir);
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("ptr_arg"), "{}", text_of(&out));
+
+    let supplied = scratch("group-added-all");
+    write_min_repo(&supplied, "ratchet", "");
+    lints::write_named_table(&supplied);
+    let manifest = fs::read_to_string(supplied.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        supplied.join("Cargo.toml"),
+        manifest.replace("[lints.clippy]\n", "[lints.clippy]\nall = \"warn\"\n"),
+    )
+    .expect("all warn");
+    let out = tops(&["check"], &supplied);
+    assert!(out.status.success(), "{}", text_of(&out));
+}
+
+#[test]
 fn an_ancestor_cargo_config_lowering_trips_check() {
     for level in ["root", "grandparent"] {
         let (base, member) = workspace_at("ancestor-config");

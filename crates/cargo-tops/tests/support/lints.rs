@@ -15,10 +15,19 @@ const TOPS_STRICT: &str = include_str!("../../templates/lints/tops-strict.toml")
 /// `[lints.clippy]` rows. A member whose `[lints]` defers with
 /// `workspace = true` writes the workspace root's table instead.
 pub(crate) fn write_strict_table(dir: &Path) {
+    write_rows(dir, &strict_lints::enabled_clippy_lints(TOPS_STRICT, true));
+}
+
+/// The lints the table names itself, without the `all` group members: the two
+/// the table relies on `all` for are the point of the group tests.
+pub(crate) fn write_named_table(dir: &Path) {
+    write_rows(dir, &strict_lints::named_clippy_lints(TOPS_STRICT, true));
+}
+
+fn write_rows(dir: &Path, lints: &BTreeSet<String>) {
     let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
         return;
     };
-    let lints = strict_lints::enabled_clippy_lints(TOPS_STRICT, true);
     let defers = manifest
         .split_whitespace()
         .collect::<String>()
@@ -29,7 +38,7 @@ pub(crate) fn write_strict_table(dir: &Path) {
     } else {
         (dir.join("Cargo.toml"), "[lints.clippy]")
     };
-    upsert(&target, header, &lints);
+    upsert(&target, header, lints);
 }
 
 fn workspace_manifest(dir: &Path) -> PathBuf {
