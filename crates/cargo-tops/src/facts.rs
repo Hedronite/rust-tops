@@ -1194,17 +1194,6 @@ fn env_flag_var(key: &str) -> bool {
     ) || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS"))
 }
 
-/// Read order, so a message names the same variable every run: the compiler's
-/// two, then the build override, then the target overrides by name.
-fn env_rank(key: &str) -> u8 {
-    match key {
-        "RUSTFLAGS" => 0,
-        "CARGO_ENCODED_RUSTFLAGS" => 1,
-        "CARGO_BUILD_RUSTFLAGS" => 2,
-        _ => 3,
-    }
-}
-
 fn env_flags() -> Vec<FlagOrigin> {
     let vars = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
@@ -1213,12 +1202,11 @@ fn env_flags() -> Vec<FlagOrigin> {
     env_flags_from(vars)
 }
 
+/// Sorted by variable name, so a run reads the same order and names the same
+/// variable every time; each variable's own tokens stay in order, so a
+/// separate `-A` and its lint stay adjacent.
 fn env_flags_from(mut vars: Vec<(String, String)>) -> Vec<FlagOrigin> {
-    vars.sort_by(|a, b| {
-        env_rank(&a.0)
-            .cmp(&env_rank(&b.0))
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    vars.sort();
     vars.into_iter()
         .flat_map(|(source, raw)| env_origins(&source, &raw))
         .collect()
