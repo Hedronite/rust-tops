@@ -134,6 +134,7 @@ pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<Baseline
     if let Some(coverage) = &v2.coverage {
         check_coverage_form(raw, coverage)?;
     }
+    check_scalar_lines(raw, &v2)?;
     check_section_forms(raw, &v2)?;
     Ok(v2)
 }
@@ -152,6 +153,22 @@ fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), Strin
 }
 
 /// `lints`: `<rel-file>::<lint>` keys, one per line, no zero counts.
+/// The two scalar lines, with their canonical spacing.
+fn check_scalar_lines(raw: &str, v2: &BaselineV2) -> Result<(), String> {
+    let crate_line = format!(
+        "  \"crate\": {}",
+        serde_json::to_string(&v2.crate_name).map_err(|err| err.to_string())?
+    );
+    for line in [format!("  \"version\": {}", v2.version), crate_line] {
+        if !raw.contains(&line) {
+            return Err(format!(
+                "top-level {line:?} is not in canonical form (one space after the colon)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_section_forms(raw: &str, v2: &BaselineV2) -> Result<(), String> {
     if let Some(lints) = &v2.lints {
         check_lints_form(raw, lints)?;
@@ -204,19 +221,21 @@ fn lint_key_ok(key: &str) -> bool {
     let Some((file, lint)) = key.split_once("::") else {
         return false;
     };
-    file_ok(file) && lint_ok(lint)
+    path_ok(file) && file.ends_with(".rs") && lint_ok(lint)
 }
 
 fn suppression_key_ok(key: &str) -> bool {
     let Some((file, rest)) = key.split_once("::") else {
         return false;
     };
-    if !file_ok(file) {
+    if file == ".cargo-crap.toml" {
+        return rest == "exclude";
+    }
+    if !path_ok(file) || !file.ends_with(".rs") {
         return false;
     }
     match rest {
         "mutants::skip" => true,
-        "exclude" => file == ".cargo-crap.toml",
         _ => ["allow(", "expect("].iter().any(|prefix| {
             rest.strip_prefix(prefix)
                 .and_then(|r| r.strip_suffix(')'))
@@ -225,8 +244,15 @@ fn suppression_key_ok(key: &str) -> bool {
     }
 }
 
-fn file_ok(file: &str) -> bool {
-    !file.is_empty() && !file.contains(':') && !file.starts_with('/') && !file.contains("..")
+/// A normalized forward-slash relative path: no backslash, colon, `#L` line
+/// marker or whitespace, and no empty, `.` or `..` segment.
+fn path_ok(file: &str) -> bool {
+    !file.is_empty()
+        && !file.contains(['\\', ':', '#'])
+        && !file.chars().any(char::is_whitespace)
+        && file
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 /// A lint path: an optional `clippy::` tool prefix and a snake_case name.
@@ -652,6 +678,15 @@ fn read_static_artifacts(
         lint_ratchet::read_ledger(&report_dir.join(SUPPRESSIONS)).map_err(|err| {
             format!("static-lint wrote no {SUPPRESSIONS}; run `cargo tops gate` first ({err})")
         })?;
+    for key in lints.map.keys().chain(suppressions.map.keys()) {
+        let file = key.split("::").next().unwrap_or("");
+        if !dir.join(file).is_file() {
+            return Err(format!(
+                "static-lint artifact key {key} names {file}, which is not in the instance; \
+                 the artifacts are stale or from another crate: run `cargo tops gate` first"
+            ));
+        }
+    }
     Ok((lints, suppressions))
 }
 
@@ -849,6 +884,9 @@ fn refresh_refuse(cfg: &TopsConfig, out: &Path) -> Option<String> {
 }
 
 fn refresh_report_refuse(cfg: &TopsConfig, report: &Value) -> Option<String> {
+    if report.get("dry_run").and_then(Value::as_bool) == Some(true) {
+        return Some("last gate was a --dry-run; run `cargo tops gate` first".into());
+    }
     if !gate_passed(report) {
         return Some(
             "last gate did not pass; baseline refresh writes only after a passing gate".into(),
@@ -965,8 +1003,17 @@ fn refresh_lints(dir: &Path, cfg: &TopsConfig, ready: &RefreshReady) -> Result<L
             suppressions: ready.existing.suppressions.clone(),
         });
     }
-    let (lints, suppressions) = read_static_artifacts(dir, cfg, &ready.report, &ready.report_dir)
-        .map_err(|err| anyhow!(err))?;
+    let (lints, suppressions) =
+        match read_static_artifacts(dir, cfg, &ready.report, &ready.report_dir) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return Ok(LintRefresh {
+                    problems: vec![msg],
+                    lints: ready.existing.lints.clone(),
+                    suppressions: ready.existing.suppressions.clone(),
+                });
+            }
+        };
     let (mut problems, next_lints) = next_section("lints", ready.existing.lints.as_ref(), &lints);
     let (suppression_problems, next_suppressions) = next_section(
         "suppressions",
@@ -1103,6 +1150,7 @@ fn run_check(dir: &Path, cfg: &TopsConfig, base: Option<&str>) -> Result<ExitCod
     offenders.extend(compare_coverage(&cur, &old));
     let sections = compare_sections(&cur, &old);
     offenders.extend(sections.offenders);
+    offenders.extend(duplicate_regressions(&cur));
     for note in sections.notes {
         println!("{note}");
     }
@@ -1221,6 +1269,28 @@ fn compare_counts(
                 .push(format!("{what} {key} ({from} -> {count})"));
         }
     }
+}
+
+/// A record may cover one rise: two identical records are refused, so a rise
+/// can never be covered twice.
+fn duplicate_regressions(v2: &BaselineV2) -> Vec<String> {
+    let Some(records) = v2.regressions.as_deref() else {
+        return Vec::new();
+    };
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dups = Vec::new();
+    for rec in records {
+        let id = format!("{}|{}|{:?}|{}", rec.kind, rec.key, rec.from, rec.to);
+        let count = seen.entry(id).or_insert(0);
+        *count += 1;
+        if *count == 2 {
+            dups.push(format!(
+                "{} {} has more than one identical regressions record",
+                rec.kind, rec.key
+            ));
+        }
+    }
+    dups
 }
 
 #[derive(Default)]
@@ -1447,11 +1517,22 @@ mod tests {
         assert!(!super::suppression_key_ok("src/a.rs::deny(clippy::todo)"));
         assert!(!super::suppression_key_ok("src/a.rs::exclude"));
         assert!(!super::suppression_key_ok("src/a.rs::allow()"));
-        assert!(super::file_ok("src/a.rs"));
-        assert!(!super::file_ok(""));
-        assert!(!super::file_ok("/abs.rs"));
-        assert!(!super::file_ok("a:b"));
-        assert!(!super::file_ok("src/../a.rs"));
+        assert!(super::path_ok("src/a.rs"));
+        assert!(!super::path_ok(""));
+        assert!(!super::path_ok("/abs.rs"));
+        assert!(!super::path_ok("a:b"));
+        assert!(!super::path_ok("src/../a.rs"));
+        assert!(!super::path_ok("./src/a.rs"));
+        assert!(!super::path_ok("src\\a.rs"));
+        assert!(!super::path_ok("src/a.rs#L1"));
+        assert!(!super::path_ok("src/a.rs "));
+        assert!(!super::lint_key_ok("src/a.rs#L1::clippy::unwrap_used"));
+        assert!(!super::lint_key_ok("src/a.rs ::clippy::unwrap_used"));
+        assert!(!super::lint_key_ok("./src/a.rs::clippy::unwrap_used"));
+        assert!(!super::suppression_key_ok(
+            ".cargo-crap.toml::mutants::skip"
+        ));
+        assert!(!super::suppression_key_ok("src/a.rs::mutants::skip "));
         assert!(super::lint_ok("clippy::unwrap_used"));
         assert!(super::lint_ok("dead_code"));
         assert!(!super::lint_ok(""));

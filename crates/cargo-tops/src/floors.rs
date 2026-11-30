@@ -984,7 +984,7 @@ mod tests {
         .expect("yaml");
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            r#"{"version":2,"crate":"demo","functions":{}}"#,
+            "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {}\n}\n",
         )
         .expect("baseline");
         Command::new("git")
