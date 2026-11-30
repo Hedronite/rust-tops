@@ -1327,21 +1327,24 @@ struct FloorTables<'a> {
     workspace: Option<&'a toml::Table>,
 }
 
-fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
+fn lint_enabled(lint: &str, tables: &FloorTables<'_>) -> bool {
     let level = manifest_level(tables.manifest, "clippy", lint)
         .or_else(|| manifest_level(tables.workspace, "clippy", lint));
-    let enabled = matches!(level.as_deref(), Some("warn" | "deny"))
-        || (!tables.named.contains(lint) && tables.all_enabled);
-    let explicit = lint_flag_level(tables.flags, lint);
-    let source = tables.cap.or_else(|| {
-        explicit
-            .as_ref()
-            .and_then(|(allow, source)| allow.then_some(source.as_str()))
-    });
-    if enabled && !tables.by_group && source.is_none() {
-        return None;
+    matches!(level.as_deref(), Some("warn" | "deny"))
+        || (!tables.named.contains(lint) && tables.all_enabled)
+}
+
+/// What lowers `lint`: a `--cap-lints allow` or the last flag that names it.
+fn lowering_source(lint: &str, tables: &FloorTables<'_>) -> Option<String> {
+    if let Some(cap) = tables.cap {
+        return Some(cap.to_string());
     }
-    Some(match source {
+    let (allow, source) = lint_flag_level(tables.flags, lint)?;
+    allow.then_some(source)
+}
+
+fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
+    match source {
         Some(source) => format!(
             "gates.lint: clippy::{lint} is lowered by {source} below the tops-strict table \
              for class {class} (PROTOCOL.md §2.3)"
@@ -1350,7 +1353,15 @@ fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<Str
             "gates.lint: clippy::{lint} is missing, allowed or capped below the tops-strict table \
              for class {class} (PROTOCOL.md §2.3)"
         ),
-    })
+    }
+}
+
+fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
+    let source = lowering_source(lint, tables);
+    if lint_enabled(lint, tables) && source.is_none() && !tables.by_group {
+        return None;
+    }
+    Some(problem_line(lint, source.as_deref(), class))
 }
 
 /// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
