@@ -54,11 +54,11 @@ impl Scope {
     /// a production file. A relative `file` is relative to the gate
     /// directory, as `cargo crap` writes it.
     pub(crate) fn production(&self, file: &str) -> Option<String> {
-        let rel = self.relative(file)?;
+        let rel = self.path(file)?;
         (!self.globs.iter().any(|glob| glob_matches(glob, &rel))).then_some(rel)
     }
 
-    fn relative(&self, file: &str) -> Option<String> {
+    pub(crate) fn path(&self, file: &str) -> Option<String> {
         let path = self.dir.join(file);
         let path = canonical(&path);
         let rel = path.strip_prefix(&self.root).ok()?;

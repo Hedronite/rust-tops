@@ -3,6 +3,8 @@
 //! Cargo runs a subcommand by executing `cargo-<name>` with the name as
 //! argv[1]. This test uses the cargo that built the suite and the
 //! `cargo-tops` binary that suite just built. No stand-in for cargo.
+#[path = "support/lints.rs"]
+mod lints;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -120,6 +122,7 @@ fn cargo_tops_help_and_check_use_the_built_binary() {
         "[package]\nname = \"tops-argv\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    lints::write_strict_table(&root);
     fs::write(root.join("src/lib.rs"), "// fixture\n").unwrap();
 
     let init = cargo_tops(

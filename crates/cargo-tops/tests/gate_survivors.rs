@@ -13,6 +13,8 @@
 //! what a run prints, when a test says so. The planted files come from the fixture
 //! recorded from a real 27.1.0 run. Every report is validated against the
 //! schema.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -222,6 +224,7 @@ fn gate(fixture: &Fixture, args: &[&str], ci: Option<&str>) -> (Output, String) 
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CI");
     if let Some(value) = ci {
+        lints::write_strict_table(&fixture.repo);
         cmd.env("CI", value);
     }
     let out = cmd.output().expect("spawn cargo-tops gate");
@@ -366,6 +369,7 @@ fn gate_saying(
     exit: &str,
     says: &str,
 ) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     git(fixture, &fixture.repo, &["checkout", "-q", "-b", "feature"]);
     commit_file(fixture, "b.rs");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));

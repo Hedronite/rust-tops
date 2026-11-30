@@ -5,6 +5,8 @@
 //!
 //! Cargo and its plugins are stubs. Every report is validated against
 //! `schema/gate-report.schema.json`.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -161,6 +163,7 @@ fn path(fixture: &Fixture) -> std::ffi::OsString {
 }
 
 fn gate(fixture: &Fixture, args: &[&str], fail: Option<&str>) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
@@ -239,7 +242,7 @@ fn a_pass_exits_0_and_the_report_says_so() {
     assert_eq!(at(lint, "/verdict"), "pass");
     assert_eq!(
         at(lint, "/argv").as_array().map(Vec::len),
-        Some(5),
+        Some(6),
         "{lint}"
     );
     // The pinned tools are asked first: the toolchain, then cargo-deny.
@@ -248,6 +251,10 @@ fn a_pass_exits_0_and_the_report_says_so() {
     assert_eq!(
         at(lint, "/argv/2"),
         &json!(["cargo", "fmt", "--all", "--", "--check"])
+    );
+    assert_eq!(
+        at(lint, "/argv/3"),
+        &json!(["cargo", "clippy", "--version"])
     );
     assert_eq!(
         at(lint, "/tool_version"),
@@ -321,7 +328,7 @@ fn a_dry_run_exits_1_and_writes_a_report_with_nothing_run() {
     assert_eq!(at(lint, "/verdict"), "not-run");
     assert_eq!(
         at(lint, "/argv").as_array().map(Vec::len),
-        Some(5),
+        Some(6),
         "{lint}"
     );
     assert_eq!(at(lint, "/seconds").as_f64(), Some(0.0));
@@ -487,8 +494,13 @@ fn the_report_names_the_head_commit_of_a_repo_and_nothing_otherwise() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert_eq!(at(&report(&fixture), "/git_sha"), &json!(head));
 
-    // A git that prints something and fails names no commit.
-    stub(&fixture.bin, "git", "#!/bin/sh\necho abc123\nexit 1\n");
+    // A git that fails `rev-parse` names no commit. The census still asks
+    // `ls-files`, so everything else goes to the real git.
+    stub(
+        &fixture.bin,
+        "git",
+        "#!/bin/sh\nfor a in \"$@\"; do\n  [ \"$a\" = rev-parse ] && { echo abc123; exit 1; }\ndone\nexec /usr/bin/git \"$@\"\n",
+    );
     let (out, text) = gate(&fixture, &[], None);
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(report(&fixture).get("git_sha").is_none());
@@ -547,6 +559,7 @@ fn a_dry_run_counts_the_mutation_commands_it_lists() {
 
 /// `gate`, with `CARGO_TARGET_DIR` set to a directory under the fixture.
 fn gate_with_target_dir(fixture: &Fixture, fail: Option<&str>) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .arg("--path")
@@ -894,6 +907,7 @@ fn stub_bend_allow_all(home: &Path) {
 }
 
 fn gate_with_home(fixture: &Fixture, home: &Path, args: &[&str]) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .arg("gate")
         .arg("--path")
@@ -976,6 +990,13 @@ fn ok_count_matches_ran_commands_when_laws_and_vacuous_mutation_run() {
 #[test]
 fn report_carries_enforce_and_unknown_lock_warnings() {
     let fixture = fixture("n13-warn");
+    // A git work tree: the census then says nothing, so the only report
+    // warnings are the lock ones this test names.
+    for args in [["init", "-q"], ["add", "."]] {
+        let mut cmd = Command::new("git");
+        cmd.args(args).current_dir(&fixture.repo);
+        assert!(cmd.status().expect("spawn git").success(), "git {args:?}");
+    }
     fs::write(
         fixture.repo.join("rust-tops.lock"),
         "[tools]\nrustc = \"1.99.1\"\ncargo-nexttest = \"0.9.145\"\n",

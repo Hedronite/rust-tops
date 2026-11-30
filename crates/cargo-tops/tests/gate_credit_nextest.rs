@@ -4,6 +4,8 @@
 //! looks. These tests cover a `CARGO_TARGET_DIR` that moves the build, a
 //! `[store] dir` that moves nextest's reports, and a report left behind by an
 //! earlier run (PROTOCOL.md §9.5).
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -194,6 +196,7 @@ fn real_cargo(path: &std::ffi::OsStr) -> PathBuf {
 /// Runs the gate. `credited` says whether the credited run is real nextest;
 /// `target_dir` is a `CARGO_TARGET_DIR`.
 fn gate(fixture: &Fixture, credited: Credited, target_dir: Option<&Path>) -> Gate {
+    lints::write_strict_table(&fixture.repo);
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(fixture.bin.clone()).chain(std::env::split_paths(&inherited));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));

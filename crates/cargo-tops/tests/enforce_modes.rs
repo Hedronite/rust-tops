@@ -1,5 +1,7 @@
 //! Enforcement modes (`hard`, `ratchet`, `advisory`, omitted 1.4.0 compat),
 //! advisory expiry/validation, and unmasked `report.json` (PROTOCOL.md §2.3).
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 
 use std::fs;
@@ -194,6 +196,7 @@ fn write_v2_full(f: &Fixture, entries: &[(&str, f64)], coverage: Option<Value>) 
 }
 
 fn run(f: &Fixture, args: &[&str]) -> (Output, String) {
+    lints::write_strict_table(&f.repo);
     let path = std::env::join_paths([f.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
         .expect("PATH");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))

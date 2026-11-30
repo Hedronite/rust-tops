@@ -46,6 +46,7 @@ impl Judgement {
         match id {
             "coverage" => self.measured.coverage_problems > 0,
             "crap" => self.measured.crap_problems > 0,
+            "static-lint" => self.measured.static_lint_problems > 0,
             "mutation" => self
                 .survivors
                 .as_ref()
@@ -108,6 +109,9 @@ pub(crate) fn judge(
     // The coverage floors and the CRAP ratchet, on the reports just written.
     let measured = floors::judge(dir, cfg, &done.runs, &plan.report);
     failed.extend(measured.problems.iter().cloned());
+    for warning in &measured.ledger_warnings {
+        println!("warning: {warning}");
+    }
     add_expired(cfg, &mut failed);
     if let Some(problem) = cfg.expired_advisory(&exemptions::today()) {
         failed.push(problem);
@@ -588,6 +592,17 @@ mod tests {
             law_total: 0,
             survivors: None,
         }
+    }
+
+    #[test]
+    fn missed_reports_only_the_static_lint_floor_when_it_has_problems() {
+        let mut judged = quiet();
+        assert!(!judged.missed("static-lint"));
+        judged.measured.static_lint_problems = 1;
+        assert!(judged.missed("static-lint"));
+        assert!(!judged.missed("coverage"));
+        judged.measured.static_lint_problems = 0;
+        assert!(!judged.missed("static-lint"));
     }
 
     #[test]

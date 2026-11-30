@@ -16,16 +16,56 @@ pub(crate) struct Diag {
 /// `all` does not enable them. Name those in the table, or drop their keys.
 const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
 
+/// Lints the `[lints.clippy]` table turns on for a class.
+/// `[lib]` lints are off when `library_only` is false.
+/// `all` at warn or deny also enables the threshold lints the kit configures.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "already in this crate when the strict table was turned on"
 )]
-/// Lints the `[lints.clippy]` table turns on for a class.
-/// `[lib]` lints are off when `library_only` is false.
-/// `all` at warn or deny also enables the threshold lints the kit configures.
 pub(crate) fn enabled_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
+    let (mut enabled, all_on) = scan_clippy_lints(table, library_only);
+    if all_on {
+        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
+    }
+    enabled
+}
+
+/// The lint names the table sets itself at warn or deny, without the group
+/// members `enabled_clippy_lints` adds for `all`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+pub(crate) fn named_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
+    scan_clippy_lints(table, library_only).0
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool) {
     let mut enabled = BTreeSet::new();
     let mut all_on = false;
+    for raw in clippy_section(table) {
+        let Some((name, on)) = clippy_row(raw, library_only) else {
+            continue;
+        };
+        if name == "all" {
+            all_on = on;
+            continue;
+        }
+        if on {
+            enabled.insert(name);
+        }
+    }
+    (enabled, all_on)
+}
+
+/// The raw lines of the `[lints.clippy]` table.
+fn clippy_section(table: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
     let mut in_clippy = false;
     for raw in table.lines() {
         let line = raw.trim();
@@ -33,30 +73,41 @@ pub(crate) fn enabled_clippy_lints(table: &str, library_only: bool) -> BTreeSet<
             in_clippy = line == "[lints.clippy]";
             continue;
         }
-        if !in_clippy || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((name, rest)) = line.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        if !library_only && line.contains("[lib]") {
-            continue;
-        }
-        let level = rest.split('"').nth(1).unwrap_or("");
-        let on = level == "warn" || level == "deny";
-        if name == "all" {
-            all_on = on;
-            continue;
-        }
-        if on {
-            enabled.insert(name.to_string());
+        if in_clippy {
+            lines.push(raw);
         }
     }
-    if all_on {
-        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
+    lines
+}
+
+/// One table row as `(lint, enabled)`, or `None` for a blank, comment or
+/// binary-only row.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
+    let line = raw.trim();
+    if skip_row(line, library_only) {
+        return None;
     }
-    enabled
+    let (name, rest) = line.split_once('=')?;
+    let level = rest.split('"').nth(1).unwrap_or("");
+    Some((name.trim().to_string(), matches!(level, "warn" | "deny")))
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "already in this crate when the strict table was turned on"
+)]
+fn skip_row(line: &str, library_only: bool) -> bool {
+    if line.is_empty() {
+        return true;
+    }
+    if line.starts_with('#') {
+        return true;
+    }
+    !library_only && line.contains("[lib]")
 }
 
 /// Keys in a `clippy.toml` body. Comments and blank lines are skipped.

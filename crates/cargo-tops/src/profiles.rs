@@ -1,6 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 pub(crate) const AGENTS_MD: &str = include_str!("../templates/AGENTS.md");
 pub(crate) const CLIPPY_TOML: &str = include_str!("../templates/drop-in/clippy.toml");
+pub(crate) const TOPS_STRICT: &str = include_str!("../templates/lints/tops-strict.toml");
+
+/// Whether `[lib]`-only lints of tops-strict apply to this class.
+pub(crate) fn library_only(class: &str) -> bool {
+    !matches!(class, "binary-cli" | "binary-service" | "workspace-root")
+}
 
 /// `clippy.toml` for `class`. Binaries set `avoid-breaking-exported-api` to
 /// false because that is the file clippy reads. Libraries keep clippy's default.
@@ -152,6 +158,15 @@ mod tests {
     use std::path::Path;
 
     use super::{BEND_LOCK, FETCH_BEND_SH, LAWS_BEND, SCHEMA_JSON};
+
+    #[test]
+    fn library_only_follows_class_templates() {
+        assert!(super::library_only("library-core"));
+        assert!(super::library_only("ffi-bridge"));
+        assert!(!super::library_only("binary-cli"));
+        assert!(!super::library_only("binary-service"));
+        assert!(!super::library_only("workspace-root"));
+    }
 
     #[test]
     fn binary_clippy_toml_sets_avoid_breaking_exported_api_false() {

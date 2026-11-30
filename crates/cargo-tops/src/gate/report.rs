@@ -371,11 +371,14 @@ fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
             }
         }
     }
-    if let Some(warnings) = parts
+    let mut warnings: Vec<String> = parts
         .plan
-        .map(|p| &p.pin_warnings)
-        .filter(|w| !w.is_empty())
-    {
+        .map(|p| p.pin_warnings.clone())
+        .unwrap_or_default();
+    if let Some(judged) = parts.judged {
+        warnings.extend(judged.measured.ledger_warnings.iter().cloned());
+    }
+    if !warnings.is_empty() {
         doc.insert("warnings".into(), json!(warnings));
     }
 }
@@ -452,6 +455,11 @@ fn judged_numbers(parts: &Parts<'_>, id: &str) -> Option<Value> {
             .as_ref()
             .map(CoverageNumbers::to_json),
         "crap" => judged.measured.crap.as_ref().map(CrapNumbers::to_json),
+        "static-lint" => judged
+            .measured
+            .static_lint
+            .as_ref()
+            .map(crate::lint_ratchet::StaticLintNumbers::to_json),
         "mutation" => judged
             .survivors
             .as_ref()
@@ -623,6 +631,41 @@ mod tests {
             law_total: 0,
             survivors: None,
         }
+    }
+
+    #[test]
+    fn judged_numbers_includes_static_lint_debt_counts() {
+        use super::judged_numbers;
+        use crate::lint_ratchet::StaticLintNumbers;
+
+        let mut judged = judged_with(0, 0);
+        judged.measured.static_lint = Some(StaticLintNumbers {
+            lint_keys: 4,
+            suppression_keys: 2,
+            lint_problems: 1,
+            suppression_problems: 0,
+            warnings: vec!["warn".into()],
+        });
+        let parts = super::Parts {
+            dir: std::path::Path::new("."),
+            cfg: None,
+            opts: super::super::Options {
+                max_tier: 1,
+                mode: super::super::Mode::Run,
+            },
+            kind: super::Kind::Pass,
+            enforced: true,
+            error: None,
+            plan: None,
+            done: None,
+            judged: Some(&judged),
+            report_dir: std::path::PathBuf::from("target/rust-tops"),
+        };
+        let nums = judged_numbers(&parts, "static-lint").expect("numbers");
+        assert_eq!(nums.get("lints"), Some(&serde_json::json!(4)));
+        assert_eq!(nums.get("suppressions"), Some(&serde_json::json!(2)));
+        assert_eq!(nums.get("lint_problems"), Some(&serde_json::json!(1)));
+        assert!(judged_numbers(&parts, "coverage").is_none());
     }
 
     #[test]

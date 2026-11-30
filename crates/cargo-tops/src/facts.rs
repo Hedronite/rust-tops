@@ -8,6 +8,7 @@
 //! nothing in this module knows it.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -448,18 +449,23 @@ fn has(segment: &[String], flag: &str) -> bool {
 
 /// Tokens of a flags string or TOML array text: quotes, commas and brackets
 /// are separators.
-fn flag_tokens(raw: &str) -> Vec<String> {
+pub(crate) fn flag_tokens(raw: &str) -> Vec<String> {
     raw.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '[' | ']'))
         .filter(|token| !token.is_empty())
         .map(str::to_string)
         .collect()
 }
 
+/// `CARGO_ENCODED_RUSTFLAGS` segments (unit separator); empty runs are dropped.
+pub(crate) fn cargo_encoded_flag_parts(encoded: &str) -> impl Iterator<Item = &str> {
+    encoded.split('\x1f').filter(|part| !part.is_empty())
+}
+
 const ENABLE: &[&str] = &["-W", "--warn", "-D", "--deny", "-F", "--forbid"];
 const DENY: &[&str] = &["-D", "--deny", "-F", "--forbid"];
 
 /// `-D lint`, `-Dlint`, `--deny lint`, `--deny=lint`, for each level given.
-fn sets_level(tokens: &[String], levels: &[&str], lint: &str) -> bool {
+pub(crate) fn sets_level(tokens: &[String], levels: &[&str], lint: &str) -> bool {
     tokens.iter().enumerate().any(|(i, token)| {
         levels.iter().any(|level| {
             let joined = if level.starts_with("--") {
@@ -485,7 +491,12 @@ fn read_toml(dir: &Path, rel: &str, read: &mut Vec<String>) -> Option<toml::Tabl
 
 /// `[lints.<tool>]` or `[workspace.lints.<tool>]` sets one of `names` to one
 /// of `levels`, as a string or as `{ level = ... }`.
-fn manifest_lint(manifest: &toml::Table, tool: &str, names: &[&str], levels: &[&str]) -> bool {
+pub(crate) fn manifest_lint(
+    manifest: &toml::Table,
+    tool: &str,
+    names: &[&str],
+    levels: &[&str],
+) -> bool {
     let tables = [
         manifest.get("lints"),
         manifest.get("workspace").and_then(|ws| ws.get("lints")),
@@ -534,7 +545,7 @@ fn rustflags_tokens(table: &toml::Table) -> Vec<String> {
 
 const CARGO_CONFIGS: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
-fn cargo_config_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<String> {
+pub(crate) fn cargo_config_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<String> {
     CARGO_CONFIGS
         .iter()
         .filter_map(|rel| read_toml(dir, rel, read))
@@ -1045,6 +1056,341 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
+/// Lint groups whose `allow` lowers every lint the table names. A manifest
+/// key is the bare group name; a flag names the tool (`clippy::all`).
+const LOWERING_GROUPS: [&str; 9] = [
+    "all",
+    "correctness",
+    "suspicious",
+    "style",
+    "complexity",
+    "perf",
+    "pedantic",
+    "restriction",
+    "nursery",
+];
+const LOWERING_FLAG_GROUPS: [&str; 11] = [
+    "warnings",
+    "clippy::all",
+    "clippy::correctness",
+    "clippy::suspicious",
+    "clippy::style",
+    "clippy::complexity",
+    "clippy::perf",
+    "clippy::pedantic",
+    "clippy::restriction",
+    "clippy::nursery",
+    "clippy::cargo",
+];
+/// Cargo config files under a project directory and under `CARGO_HOME`, in
+/// the order cargo merges them: the legacy file first, `config.toml` after.
+const PROJECT_CONFIGS: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
+const HOME_CONFIGS: [&str; 2] = ["config", "config.toml"];
+const ALLOW_FLAGS: [&str; 2] = ["--allow", "-A"];
+
+/// The instance directory made absolute and symlink-free, or the problem that
+/// says why it could not be.
+fn instance_dir(dir: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    fs::canonicalize(&absolute).map_err(|err| format!("{}: {err}", absolute.display()))
+}
+
+fn home_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+}
+
+/// Every config file the floor reads: both names in the home directory and in
+/// every ancestor of the canonical instance. The floor is fail-closed and does
+/// not model cargo's precedence — a legacy `config` beats `config.toml` in one
+/// directory, and `[target.*]` beats `[build]` — so a lowering in any of them
+/// fails even where a nearer file or a later raising token would win in a real
+/// build. That closes every precedence case, found or not.
+fn cargo_config_files(start: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = home_config_dir()
+        .into_iter()
+        .flat_map(|home| HOME_CONFIGS.iter().map(move |rel| home.join(rel)))
+        .collect();
+    let mut ancestors: Vec<&Path> = start.ancestors().collect();
+    ancestors.reverse();
+    files.extend(
+        ancestors
+            .into_iter()
+            .flat_map(|dir| PROJECT_CONFIGS.iter().map(move |rel| dir.join(rel))),
+    );
+    files.retain(|file| file.is_file());
+    files
+}
+
+fn config_file_flags(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| raw.parse::<toml::Table>().ok())
+        .map(|table| rustflags_tokens(&table))
+        .unwrap_or_default()
+}
+
+/// One `rustflags` token and the file, or `RUSTFLAGS`, that carries it.
+struct FlagOrigin {
+    token: String,
+    source: String,
+}
+
+/// The flags from both environment variables. The floor reads them alongside
+/// the config files: a lowering there fails whether or not cargo would read it.
+fn env_flags() -> Vec<FlagOrigin> {
+    let mut tokens = Vec::new();
+    if let Ok(raw) = std::env::var("RUSTFLAGS") {
+        tokens.extend(flag_tokens(&raw));
+    }
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        tokens.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
+    }
+    tokens
+        .into_iter()
+        .map(|token| FlagOrigin {
+            token,
+            source: "RUSTFLAGS".to_string(),
+        })
+        .collect()
+}
+
+fn config_flags(start: &Path) -> Vec<FlagOrigin> {
+    cargo_config_files(start)
+        .into_iter()
+        .flat_map(|file| {
+            let source = file.display().to_string();
+            config_file_flags(&file)
+                .into_iter()
+                .map(move |token| FlagOrigin {
+                    token,
+                    source: source.clone(),
+                })
+        })
+        .collect()
+}
+
+/// Every lowering source the floor scans: the environment, then each config
+/// file. The order carries no meaning; a lowering anywhere fails.
+fn lowering_flags(start: &Path) -> Vec<FlagOrigin> {
+    let mut flags = env_flags();
+    flags.extend(config_flags(start));
+    flags
+}
+
+/// The value after a flag: `-A` and `-Afoo` for short forms, `--allow` and
+/// `--allow=foo` for long ones.
+fn strip_flag<'a>(token: &'a str, flags: &[&str]) -> Option<&'a str> {
+    flags.iter().find_map(|flag| {
+        let rest = token.strip_prefix(flag)?;
+        if flag.starts_with("--") {
+            return rest.strip_prefix('=').or(rest.is_empty().then_some(rest));
+        }
+        Some(rest)
+    })
+}
+
+fn covers(name: &str, lint: &str, full: &str) -> bool {
+    name == lint || name == full || LOWERING_FLAG_GROUPS.contains(&name)
+}
+
+/// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
+/// `None` when the token is not a cap.
+fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
+    if token == "--cap-lints" {
+        return Some(next == Some("allow"));
+    }
+    token
+        .strip_prefix("--cap-lints=")
+        .map(|value| value == "allow")
+}
+
+/// The lowering one token states for `lint`, when it does: an `-A`/`--allow`
+/// naming the lint or a group that contains it, or `--cap-lints allow`.
+fn lowering_token(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<String> {
+    if let Some(rest) = strip_flag(token, &ALLOW_FLAGS) {
+        let name = if rest.is_empty() { next? } else { rest };
+        return covers(name, lint, full).then(|| {
+            if rest.is_empty() {
+                format!("{token} {name}")
+            } else {
+                token.to_string()
+            }
+        });
+    }
+    (cap_value(token, next) == Some(true)).then(|| token.to_string())
+}
+
+/// The first lowering of `lint` anywhere: the source and the token that states
+/// it. A raising token never cancels one, so this is a search across every
+/// source, not a precedence walk.
+fn lint_lowering(flags: &[FlagOrigin], lint: &str) -> Option<(String, String)> {
+    let full = format!("clippy::{lint}");
+    flags.iter().enumerate().find_map(|(i, entry)| {
+        let next = flags.get(i + 1).map(|entry| entry.token.as_str());
+        lowering_token(&entry.token, next, lint, &full).map(|token| (entry.source.clone(), token))
+    })
+}
+
+/// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
+/// a string or as `{ level = ... }`.
+pub(crate) fn manifest_level(
+    manifest: Option<&toml::Table>,
+    tool: &str,
+    name: &str,
+) -> Option<String> {
+    let manifest = manifest?;
+    let tables = [
+        manifest.get("lints"),
+        manifest.get("workspace").and_then(|ws| ws.get("lints")),
+    ];
+    tables
+        .iter()
+        .flatten()
+        .filter_map(|lints| lints.get(tool))
+        .find_map(|lints| {
+            let value = lints.get(name)?;
+            value
+                .as_str()
+                .or_else(|| value.get("level").and_then(toml::Value::as_str))
+                .map(str::to_string)
+        })
+}
+
+/// The workspace root manifest, when `dir`'s own manifest defers its table
+/// with `[lints] workspace = true`. `dir` is canonical: a relative `.` has no
+/// parent to walk to, and a symlink has the wrong ones.
+fn member_workspace(
+    dir: &Path,
+    manifest: Option<&toml::Table>,
+    read: &mut Vec<String>,
+) -> Option<toml::Table> {
+    let deferred = manifest
+        .and_then(|m| m.get("lints"))
+        .and_then(|lints| lints.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    if !deferred {
+        return None;
+    }
+    dir.ancestors()
+        .skip(1)
+        .filter_map(|ancestor| read_toml(ancestor, "Cargo.toml", read))
+        .find(|table| table.get("workspace").is_some())
+}
+
+fn group_lowered(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
+    let allowed = |group: &str| {
+        ["clippy", "rust"].iter().any(|tool| {
+            manifest_level(manifest, tool, group).as_deref() == Some("allow")
+                || manifest_level(workspace, tool, group).as_deref() == Some("allow")
+        })
+    };
+    LOWERING_GROUPS.iter().any(|group| allowed(group)) || allowed("warnings")
+}
+
+/// `all` at warn or deny in the instance or workspace table enables the group
+/// members the table does not name itself.
+fn all_group_enabled(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
+    ["clippy", "rust"].iter().any(|tool| {
+        matches!(
+            manifest_level(manifest, tool, "all")
+                .or_else(|| manifest_level(workspace, tool, "all"))
+                .as_deref(),
+            Some("warn" | "deny")
+        )
+    })
+}
+
+struct FloorTables<'a> {
+    named: &'a BTreeSet<String>,
+    all_enabled: bool,
+    by_group: bool,
+    flags: &'a [FlagOrigin],
+    manifest: Option<&'a toml::Table>,
+    workspace: Option<&'a toml::Table>,
+}
+
+fn lint_enabled(lint: &str, tables: &FloorTables<'_>) -> bool {
+    let level = manifest_level(tables.manifest, "clippy", lint)
+        .or_else(|| manifest_level(tables.workspace, "clippy", lint));
+    matches!(level.as_deref(), Some("warn" | "deny"))
+        || (!tables.named.contains(lint) && tables.all_enabled)
+}
+
+/// What lowers `lint` and where: the file or variable and the token.
+fn lowering_source(lint: &str, tables: &FloorTables<'_>) -> Option<String> {
+    lint_lowering(tables.flags, lint).map(|(source, token)| format!("{source} (`{token}`)"))
+}
+
+fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
+    match source {
+        Some(source) => format!(
+            "gates.lint: clippy::{lint} is lowered by {source} below the tops-strict table \
+             for class {class} (PROTOCOL.md §2.3)"
+        ),
+        None => format!(
+            "gates.lint: clippy::{lint} is missing, allowed or capped below the tops-strict table \
+             for class {class} (PROTOCOL.md §2.3)"
+        ),
+    }
+}
+
+fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
+    let source = lowering_source(lint, tables);
+    if lint_enabled(lint, tables) && source.is_none() && !tables.by_group {
+        return None;
+    }
+    Some(problem_line(lint, source.as_deref(), class))
+}
+
+/// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
+/// to warn or deny that is missing, set to `allow`, or lowered by a group, a
+/// flag or `--cap-lints allow`, when `enforce` is set. The floor is
+/// fail-closed: it reads `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, and the
+/// `[build]`/`[target.*]` rustflags of both `.cargo` config names from the home
+/// directory down to the instance, and a lowering in any of them fails rather
+/// than model cargo's precedence: a lowering anywhere fails, because
+/// a legacy `config` shadowing `config.toml` and `[target.*]` outranking
+/// `[build]` are precedence rules a pass would depend on.
+pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
+    if cfg.enforce.is_none() {
+        return Vec::new();
+    }
+    let Ok(start) = instance_dir(dir) else {
+        return vec![format!(
+            "gates.lint: cannot resolve {} to read its [lints] table (PROTOCOL.md §2.3)",
+            dir.display()
+        )];
+    };
+    let library_only = profiles::library_only(&cfg.crate_.class);
+    let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let exempt = crate::lint_ratchet::live_exemptions(cfg, &crate::exemptions::today());
+    let mut read = Vec::new();
+    let manifest = read_toml(&start, "Cargo.toml", &mut read);
+    let workspace = member_workspace(&start, manifest.as_ref(), &mut read);
+    let flags = lowering_flags(&start);
+    let tables = FloorTables {
+        named: &named,
+        all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
+        by_group: group_lowered(manifest.as_ref(), workspace.as_ref()),
+        flags: &flags,
+        manifest: manifest.as_ref(),
+        workspace: workspace.as_ref(),
+    };
+    required
+        .iter()
+        .filter(|lint| {
+            !exempt
+                .iter()
+                .any(|e| e.symbol.as_deref() == Some(lint.as_str()) && e.path == "**")
+        })
+        .filter_map(|lint| lint_problem(lint, &tables, &cfg.crate_.class))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1475,5 +1821,192 @@ mod tests {
             assert!(class_keywords(class).is_some(), "{class}");
         }
         assert!(class_keywords("made-up").is_none());
+    }
+
+    #[test]
+    fn cap_lints_allow_needs_allow_level() {
+        assert_eq!(cap_value("--cap-lints", Some("allow")), Some(true));
+        assert_eq!(cap_value("--cap-lints=allow", None), Some(true));
+        assert_eq!(cap_value("--cap-lints", Some("warn")), Some(false));
+        assert_eq!(cap_value("--cap-lints=allowish", None), Some(false));
+        assert_eq!(cap_value("--cap-lints", None), Some(false));
+        assert_eq!(cap_value("-A", Some("allow")), None);
+    }
+
+    fn origins(line: &str) -> Vec<FlagOrigin> {
+        line.split_whitespace()
+            .map(|token| FlagOrigin {
+                token: token.to_string(),
+                source: "RUSTFLAGS".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_raising_token_never_cancels_a_lowering() {
+        let flags = origins("-A clippy::unwrap_used -W clippy::unwrap_used");
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let raising = origins("-W clippy::unwrap_used -D clippy::unwrap_used");
+        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
+    }
+    #[test]
+    fn a_group_allow_covers_the_table_lints() {
+        let flags = origins("-A clippy::all");
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let joined = origins("--allow=warnings");
+        assert!(lint_lowering(&joined, "unwrap_used").is_some());
+        let short = origins("-Aclippy::unwrap_used");
+        assert!(lint_lowering(&short, "unwrap_used").is_some());
+        let other = origins("-A clippy::unwrap_used");
+        assert!(lint_lowering(&other, "panic").is_none());
+    }
+    #[test]
+    fn a_cap_allow_lowers_every_lint() {
+        let flags = origins("--cap-lints allow --cap-lints warn");
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let raising = origins("--cap-lints warn");
+        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
+        let joined = origins("--cap-lints=allow");
+        assert!(lint_lowering(&joined, "unwrap_used").is_some());
+    }
+    #[test]
+    fn config_files_are_read_from_the_home_and_every_ancestor() {
+        let base = std::env::temp_dir().join(format!("tops-config-walk-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let home = base.join("home");
+        let root = base.join("ws");
+        let member = root.join("m");
+        for dir in [&home, &root.join(".cargo"), &member] {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        fs::create_dir_all(root.join(".cargo")).expect("root cargo");
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"-A\", \"clippy::unwrap_used\"]\n",
+        )
+        .expect("root");
+        fs::write(root.join(".cargo/config"), "[net]\noffline = false\n").expect("legacy");
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname=\"m\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        let start = instance_dir(&member).expect("canonical member");
+        let files = cargo_config_files(&start);
+        let toml = fs::canonicalize(root.join(".cargo/config.toml")).expect("canonical config");
+        assert!(files.contains(&toml), "{files:?}");
+        let legacy = fs::canonicalize(root.join(".cargo/config")).expect("canonical legacy");
+        assert!(files.contains(&legacy), "both names are read: {files:?}");
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn cargo_encoded_flag_parts_drop_empty_runs() {
+        let parts: Vec<_> =
+            cargo_encoded_flag_parts("\x1f-A\x1f\x1fclippy::unwrap_used\x1f").collect();
+        assert_eq!(parts, ["-A", "clippy::unwrap_used"]);
+    }
+
+    #[test]
+    fn static_lint_exemption_needs_both_symbol_and_global_path() {
+        use crate::config::Enforce;
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("tops-lint-exempt-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n[lints.clippy]\nunwrap_used = \"allow\"\n",
+        )
+        .expect("toml");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        cfg.exemptions = Some(json!([
+            {
+                "layer": "static-lint",
+                "path": "src/*.rs",
+                "symbol": "unwrap_used",
+                "expires": "2099-06-01"
+            },
+            {
+                "layer": "static-lint",
+                "path": "**",
+                "symbol": "todo",
+                "expires": "2099-06-01"
+            }
+        ]));
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            problems.iter().any(|p| p.contains("unwrap_used")),
+            "narrow path and wrong symbol must not excuse manifest allow: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn global_static_lint_exemption_skips_that_lint_only() {
+        use crate::config::Enforce;
+        use serde_json::json;
+
+        let dir =
+            std::env::temp_dir().join(format!("tops-lint-exempt-global-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n[lints.clippy]\nunwrap_used = \"allow\"\ntodo = \"allow\"\n",
+        )
+        .expect("toml");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        cfg.exemptions = Some(json!([{
+            "layer": "static-lint",
+            "path": "**",
+            "symbol": "unwrap_used",
+            "expires": "2099-06-01"
+        }]));
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            !problems.iter().any(|p| p.contains("unwrap_used")),
+            "global symbol match must excuse: {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("todo")),
+            "other allows still fail: {problems:?}"
+        );
+    }
+
+    #[test]
+    fn cap_lints_allow_without_manifest_allow_still_trips() {
+        use crate::config::Enforce;
+
+        let dir = std::env::temp_dir().join(format!("tops-cap-only-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::create_dir_all(dir.join(".cargo")).expect("cargo");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        fs::write(
+            dir.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n",
+        )
+        .expect("config");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        assert!(!problems.is_empty(), "cap-lints allow must lower the floor");
+        assert!(
+            problems.iter().any(|p| p.contains("clippy::")),
+            "{problems:?}"
+        );
     }
 }
