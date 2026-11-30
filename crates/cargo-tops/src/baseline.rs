@@ -1703,6 +1703,21 @@ mod tests {
     }
 
     #[test]
+    fn the_first_difference_names_the_line() {
+        let want = "a\nb\nc\n";
+        assert_eq!(
+            super::first_difference("a\nB\nc\n", want),
+            "line 2: found \"B\", expected \"b\""
+        );
+        assert!(super::first_difference("a\nb\n", want).contains("ends early"));
+        assert!(super::first_difference("a\nb\nc\nd\n", want).contains("unexpected trailing"));
+        assert_eq!(
+            super::first_difference("a\nb\nc", want),
+            "the final newline differs"
+        );
+    }
+
+    #[test]
     fn the_two_scalar_lines_are_canonical() {
         for raw in [
             "{\n  \"version\": 2,\n  \"crate\":\"demo\",\n  \"functions\": {}\n}\n",

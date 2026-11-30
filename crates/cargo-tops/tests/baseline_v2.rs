@@ -1602,6 +1602,14 @@ fn check_rejects_a_layout_only_a_byte_comparison_catches() {
     for (name, raw) in layout_only_cases(&good) {
         let (code, text) = check_raw(&f, &raw);
         assert_eq!(code, Some(1), "{name} passed: {text}");
+        if name == "blank line" {
+            let sha = text.split("blob sha ").nth(1).expect("a canonical sha");
+            assert!(
+                sha.len() >= 40 && sha.chars().take(40).all(|c| c.is_ascii_hexdigit()),
+                "{text}"
+            );
+            assert!(text.contains("line 2:"), "{text}");
+        }
         assert!(
             text.contains("canonical")
                 || text.contains("sorted")
