@@ -1518,13 +1518,6 @@ mod tests {
         assert!(!super::suppression_key_ok("src/a.rs::exclude"));
         assert!(!super::suppression_key_ok("src/a.rs::allow()"));
         assert!(!super::suppression_key_ok("src/a.txt::allow(clippy::todo)"));
-        for raw in [
-            "{\n  \"version\": 2,\n  \"crate\":\"demo\",\n  \"functions\": {}\n}\n",
-            "{\n  \"version\":2,\n  \"crate\": \"demo\",\n  \"functions\": {}\n}\n",
-        ] {
-            let err = parse_and_validate(raw, &cfg_for("demo")).expect_err("non-canonical");
-            assert!(err.contains("canonical"), "{err}");
-        }
         assert!(super::path_ok("src/a.rs"));
         assert!(!super::path_ok(""));
         assert!(!super::path_ok("/abs.rs"));
@@ -1546,6 +1539,17 @@ mod tests {
         assert!(!super::lint_ok(""));
         assert!(!super::lint_ok("clippy"));
         assert!(!super::lint_ok("clippy::clippy::x"));
+    }
+
+    #[test]
+    fn the_two_scalar_lines_are_canonical() {
+        for raw in [
+            "{\n  \"version\": 2,\n  \"crate\":\"demo\",\n  \"functions\": {}\n}\n",
+            "{\n  \"version\":2,\n  \"crate\": \"demo\",\n  \"functions\": {}\n}\n",
+        ] {
+            let err = parse_and_validate(raw, &cfg_for("demo")).expect_err("non-canonical");
+            assert!(err.contains("canonical"), "{err}");
+        }
     }
 
     #[test]
