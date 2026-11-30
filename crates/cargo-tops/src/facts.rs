@@ -1351,7 +1351,9 @@ fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<Str
 /// fail-closed: it reads `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, and the
 /// `[build]`/`[target.*]` rustflags of both `.cargo` config names from the home
 /// directory down to the instance, and a lowering in any of them fails rather
-/// than model cargo's precedence (LR-L10).
+/// than model cargo's precedence: a lowering anywhere fails, because
+/// a legacy `config` shadowing `config.toml` and `[target.*]` outranking
+/// `[build]` are precedence rules a pass would depend on.
 pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
     if cfg.enforce.is_none() {
         return Vec::new();
