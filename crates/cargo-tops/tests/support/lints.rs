@@ -33,7 +33,7 @@ pub(crate) fn write_strict_table(dir: &Path) {
 }
 
 fn workspace_manifest(dir: &Path) -> PathBuf {
-    let start = std::path::absolute(dir).expect("absolute path");
+    let start = std::fs::canonicalize(dir).expect("canonical path");
     start
         .ancestors()
         .map(|ancestor| ancestor.join("Cargo.toml"))

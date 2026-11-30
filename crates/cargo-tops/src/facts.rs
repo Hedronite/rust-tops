@@ -8,6 +8,7 @@
 //! nothing in this module knows it.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1055,10 +1056,7 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
-const ALLOW_FLAG: &[&str] = &["-A", "--allow"];
-
-/// Lint groups whose `allow` lowers every lint the table names. Clippy's
-/// `cargo` group is absent because the table names no cargo lint. A manifest
+/// Lint groups whose `allow` lowers every lint the table names. A manifest
 /// key is the bare group name; a flag names the tool (`clippy::all`).
 const LOWERING_GROUPS: [&str; 9] = [
     "all",
@@ -1084,6 +1082,170 @@ const LOWERING_FLAG_GROUPS: [&str; 11] = [
     "clippy::nursery",
     "clippy::cargo",
 ];
+/// Cargo config files under a project directory and under `CARGO_HOME`, in
+/// the order cargo merges them: the legacy file first, `config.toml` after.
+const PROJECT_CONFIGS: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
+const HOME_CONFIGS: [&str; 2] = ["config", "config.toml"];
+const ALLOW_FLAGS: [&str; 2] = ["--allow", "-A"];
+const ON_FLAGS: [&str; 5] = ["--warn", "-W", "--deny", "-D", "-F"];
+
+/// The instance directory made absolute and symlink-free, or the problem that
+/// says why it could not be.
+fn instance_dir(dir: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    fs::canonicalize(&absolute).map_err(|err| format!("{}: {err}", absolute.display()))
+}
+
+fn home_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+}
+
+/// The config files cargo reads for a build in `start`, lowest precedence
+/// first: the home directory's, then every ancestor from the filesystem root
+/// down to the instance. Cargo merges them, and for `rustflags` the arrays are
+/// joined with higher precedence later rather than replaced, so the last token
+/// that names a lint decides its level.
+/// <https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure>
+fn cargo_config_files(start: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = home_config_dir()
+        .into_iter()
+        .flat_map(|home| HOME_CONFIGS.iter().map(move |rel| home.join(rel)))
+        .collect();
+    let mut ancestors: Vec<&Path> = start.ancestors().collect();
+    ancestors.reverse();
+    files.extend(
+        ancestors
+            .into_iter()
+            .flat_map(|dir| PROJECT_CONFIGS.iter().map(move |rel| dir.join(rel))),
+    );
+    files.retain(|file| file.is_file());
+    files
+}
+
+fn config_file_flags(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| raw.parse::<toml::Table>().ok())
+        .map(|table| rustflags_tokens(&table))
+        .unwrap_or_default()
+}
+
+/// One `rustflags` token and the file, or `RUSTFLAGS`, that carries it.
+struct FlagOrigin {
+    token: String,
+    source: String,
+}
+
+/// The environment flags, when either variable is set: cargo then ignores the
+/// config `rustflags` entirely.
+fn env_flags() -> Option<Vec<FlagOrigin>> {
+    let mut tokens = Vec::new();
+    let mut set = false;
+    if let Ok(raw) = std::env::var("RUSTFLAGS") {
+        set = true;
+        tokens.extend(flag_tokens(&raw));
+    }
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        set = true;
+        tokens.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
+    }
+    set.then(|| {
+        tokens
+            .into_iter()
+            .map(|token| FlagOrigin {
+                token,
+                source: "RUSTFLAGS".to_string(),
+            })
+            .collect()
+    })
+}
+
+fn config_flags(start: &Path) -> Vec<FlagOrigin> {
+    cargo_config_files(start)
+        .into_iter()
+        .flat_map(|file| {
+            let source = file.display().to_string();
+            config_file_flags(&file)
+                .into_iter()
+                .map(move |token| FlagOrigin {
+                    token,
+                    source: source.clone(),
+                })
+        })
+        .collect()
+}
+
+/// The flags cargo applies to the build, in cargo's own precedence order.
+fn merged_flags(start: &Path) -> Vec<FlagOrigin> {
+    env_flags().unwrap_or_else(|| config_flags(start))
+}
+
+/// The value after a flag: `-A` and `-Afoo` for short forms, `--allow` and
+/// `--allow=foo` for long ones.
+fn strip_flag<'a>(token: &'a str, flags: &[&str]) -> Option<&'a str> {
+    flags.iter().find_map(|flag| {
+        let rest = token.strip_prefix(flag)?;
+        if flag.starts_with("--") {
+            return rest.strip_prefix('=').or(rest.is_empty().then_some(rest));
+        }
+        Some(rest)
+    })
+}
+
+fn covers(name: &str, lint: &str, full: &str) -> bool {
+    name == lint || name == full || LOWERING_FLAG_GROUPS.contains(&name)
+}
+
+/// The level one flag token gives `lint`: `Some(true)` for an allow,
+/// `Some(false)` for warn, deny or forbid, `None` when the token names another
+/// lint or is not a level flag.
+fn flag_setting(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<bool> {
+    let (rest, allow) = match strip_flag(token, &ALLOW_FLAGS) {
+        Some(rest) => (rest, true),
+        None => (strip_flag(token, &ON_FLAGS)?, false),
+    };
+    let name = if rest.is_empty() { next? } else { rest };
+    covers(name, lint, full).then_some(allow)
+}
+
+/// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
+/// `None` when the token is not a cap.
+fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
+    if token == "--cap-lints" {
+        return Some(next == Some("allow"));
+    }
+    token
+        .strip_prefix("--cap-lints=")
+        .map(|value| value == "allow")
+}
+
+/// The last explicit setting of `lint`: whether it allows the lint, and the
+/// file or variable that carries it.
+fn lint_flag_level(flags: &[FlagOrigin], lint: &str) -> Option<(bool, String)> {
+    let full = format!("clippy::{lint}");
+    let mut out = None;
+    for (i, entry) in flags.iter().enumerate() {
+        let next = flags.get(i + 1).map(|entry| entry.token.as_str());
+        if let Some(allow) = flag_setting(&entry.token, next, lint, &full) {
+            out = Some((allow, entry.source.clone()));
+        }
+    }
+    out
+}
+
+/// The source of the last `--cap-lints allow`, when that is the last cap.
+fn cap_allow_source(flags: &[FlagOrigin]) -> Option<String> {
+    let mut allow = None;
+    for (i, entry) in flags.iter().enumerate() {
+        let next = flags.get(i + 1).map(|entry| entry.token.as_str());
+        if let Some(value) = cap_value(&entry.token, next) {
+            allow = value.then(|| entry.source.clone());
+        }
+    }
+    allow
+}
 
 /// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
 /// a string or as `{ level = ... }`.
@@ -1111,8 +1273,8 @@ pub(crate) fn manifest_level(
 }
 
 /// The workspace root manifest, when `dir`'s own manifest defers its table
-/// with `[lints] workspace = true`. `dir` is absolute: a relative `.` has no
-/// parent to walk to.
+/// with `[lints] workspace = true`. `dir` is canonical: a relative `.` has no
+/// parent to walk to, and a symlink has the wrong ones.
 fn member_workspace(
     dir: &Path,
     manifest: Option<&toml::Table>,
@@ -1142,50 +1304,89 @@ fn group_lowered(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>
     LOWERING_GROUPS.iter().any(|group| allowed(group)) || allowed("warnings")
 }
 
-/// Strict-table lint floor (L3): refuses lowered or missing enabled lints when
-/// `enforce` is set.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+/// `all` at warn or deny in the instance or workspace table enables the group
+/// members the table does not name itself.
+fn all_group_enabled(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
+    ["clippy", "rust"].iter().any(|tool| {
+        matches!(
+            manifest_level(manifest, tool, "all")
+                .or_else(|| manifest_level(workspace, tool, "all"))
+                .as_deref(),
+            Some("warn" | "deny")
+        )
+    })
+}
+
+struct FloorTables<'a> {
+    named: &'a BTreeSet<String>,
+    all_enabled: bool,
+    by_group: bool,
+    flags: &'a [FlagOrigin],
+    cap: Option<&'a str>,
+    manifest: Option<&'a toml::Table>,
+    workspace: Option<&'a toml::Table>,
+}
+
+fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
+    let level = manifest_level(tables.manifest, "clippy", lint)
+        .or_else(|| manifest_level(tables.workspace, "clippy", lint));
+    let enabled = matches!(level.as_deref(), Some("warn" | "deny"))
+        || (!tables.named.contains(lint) && tables.all_enabled);
+    let explicit = lint_flag_level(tables.flags, lint);
+    let source = tables.cap.or_else(|| {
+        explicit
+            .as_ref()
+            .and_then(|(allow, source)| allow.then_some(source.as_str()))
+    });
+    if enabled && !tables.by_group && source.is_none() {
+        return None;
+    }
+    Some(match source {
+        Some(source) => format!(
+            "gates.lint: clippy::{lint} is lowered by {source} below the tops-strict table \
+             for class {class} (PROTOCOL.md §2.3)"
+        ),
+        None => format!(
+            "gates.lint: clippy::{lint} is missing, allowed or capped below the tops-strict table \
+             for class {class} (PROTOCOL.md §2.3)"
+        ),
+    })
+}
+
 /// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
 /// to warn or deny that is missing, set to `allow`, or lowered by a group, a
-/// flag or `--cap-lints allow`, when `enforce` is set.
+/// flag or `--cap-lints allow`, when `enforce` is set. The flags are the ones
+/// cargo applies: `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` when either is set,
+/// else the `[build]`/`[target.*]` rustflags of every `.cargo` config from the
+/// home directory down to the instance.
 pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
     if cfg.enforce.is_none() {
         return Vec::new();
     }
-    let library_only = profiles::library_only(&cfg.crate_.class);
-    let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
-    let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
-    let today = crate::exemptions::today();
-    let exempt = crate::lint_ratchet::live_exemptions(cfg, &today);
-    let Ok(start) = std::path::absolute(dir) else {
+    let Ok(start) = instance_dir(dir) else {
         return vec![format!(
             "gates.lint: cannot resolve {} to read its [lints] table (PROTOCOL.md §2.3)",
             dir.display()
         )];
     };
+    let library_only = profiles::library_only(&cfg.crate_.class);
+    let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let exempt = crate::lint_ratchet::live_exemptions(cfg, &crate::exemptions::today());
     let mut read = Vec::new();
     let manifest = read_toml(&start, "Cargo.toml", &mut read);
     let workspace = member_workspace(&start, manifest.as_ref(), &mut read);
-    let mut flags = cargo_config_tokens(&start, &mut read);
-    if let Ok(raw) = std::env::var("RUSTFLAGS") {
-        flags.extend(flag_tokens(&raw));
-    }
-    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
-        flags.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
-    }
-    let capped = cap_lints_allow(&flags);
-    let by_group = group_lowered(manifest.as_ref(), workspace.as_ref())
-        || LOWERING_FLAG_GROUPS
-            .iter()
-            .any(|group| sets_level(&flags, ALLOW_FLAG, group));
-    let all_enabled = ["clippy", "rust"].iter().any(|tool| {
-        matches!(
-            manifest_level(manifest.as_ref(), tool, "all")
-                .or_else(|| manifest_level(workspace.as_ref(), tool, "all"))
-                .as_deref(),
-            Some("warn" | "deny")
-        )
-    });
+    let flags = merged_flags(&start);
+    let cap = cap_allow_source(&flags);
+    let tables = FloorTables {
+        named: &named,
+        all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
+        by_group: group_lowered(manifest.as_ref(), workspace.as_ref()),
+        flags: &flags,
+        cap: cap.as_deref(),
+        manifest: manifest.as_ref(),
+        workspace: workspace.as_ref(),
+    };
     required
         .iter()
         .filter(|lint| {
@@ -1193,29 +1394,8 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
                 .iter()
                 .any(|e| e.symbol.as_deref() == Some(lint.as_str()) && e.path == "**")
         })
-        .filter_map(|lint| {
-            let full = format!("clippy::{lint}");
-            let level = manifest_level(manifest.as_ref(), "clippy", lint)
-                .or_else(|| manifest_level(workspace.as_ref(), "clippy", lint));
-            let enabled = matches!(level.as_deref(), Some("warn" | "deny"))
-                || (!named.contains(lint) && all_enabled);
-            let lowered = !enabled || capped || by_group || sets_level(&flags, ALLOW_FLAG, &full);
-            lowered.then(|| {
-                format!(
-                    "gates.lint: {full} is missing, allowed or capped below the tops-strict table \
-                     for class {} (PROTOCOL.md §2.3)",
-                    cfg.crate_.class
-                )
-            })
-        })
+        .filter_map(|lint| lint_problem(lint, &tables, &cfg.crate_.class))
         .collect()
-}
-
-fn cap_lints_allow(tokens: &[String]) -> bool {
-    tokens.iter().enumerate().any(|(i, t)| {
-        t == "--cap-lints=allow"
-            || (*t == "--cap-lints" && tokens.get(i + 1).is_some_and(|next| next == "allow"))
-    })
 }
 
 #[cfg(test)]
@@ -1652,11 +1832,92 @@ mod tests {
 
     #[test]
     fn cap_lints_allow_needs_allow_level() {
-        assert!(cap_lints_allow(&seg("--cap-lints allow")));
-        assert!(cap_lints_allow(&seg("--cap-lints=allow")));
-        assert!(!cap_lints_allow(&seg("--cap-lints warn")));
-        assert!(!cap_lints_allow(&seg("--cap-lints allowish")));
-        assert!(!cap_lints_allow(&seg("--cap-lints")));
+        assert_eq!(cap_value("--cap-lints", Some("allow")), Some(true));
+        assert_eq!(cap_value("--cap-lints=allow", None), Some(true));
+        assert_eq!(cap_value("--cap-lints", Some("warn")), Some(false));
+        assert_eq!(cap_value("--cap-lints=allowish", None), Some(false));
+        assert_eq!(cap_value("--cap-lints", None), Some(false));
+        assert_eq!(cap_value("-A", Some("allow")), None);
+    }
+
+    fn origins(line: &str) -> Vec<FlagOrigin> {
+        line.split_whitespace()
+            .map(|token| FlagOrigin {
+                token: token.to_string(),
+                source: "RUSTFLAGS".to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_later_enable_overrides_an_earlier_allow_for_one_lint() {
+        let flags = origins("-A clippy::unwrap_used -W clippy::unwrap_used");
+        assert_eq!(
+            lint_flag_level(&flags, "unwrap_used"),
+            Some((false, "RUSTFLAGS".into()))
+        );
+        let allow_only = origins("-A clippy::unwrap_used");
+        assert_eq!(
+            lint_flag_level(&allow_only, "unwrap_used"),
+            Some((true, "RUSTFLAGS".into()))
+        );
+        assert_eq!(lint_flag_level(&allow_only, "panic"), None);
+    }
+
+    #[test]
+    fn a_group_allow_covers_the_table_lints() {
+        let flags = origins("-A clippy::all");
+        assert_eq!(
+            lint_flag_level(&flags, "unwrap_used"),
+            Some((true, "RUSTFLAGS".into()))
+        );
+        let joined = origins("--allow=warnings");
+        assert_eq!(
+            lint_flag_level(&joined, "unwrap_used"),
+            Some((true, "RUSTFLAGS".into()))
+        );
+        let short = origins("-Aclippy::unwrap_used");
+        assert_eq!(
+            lint_flag_level(&short, "unwrap_used"),
+            Some((true, "RUSTFLAGS".into()))
+        );
+    }
+
+    #[test]
+    fn a_cap_after_another_cap_decides() {
+        let flags = origins("--cap-lints allow --cap-lints warn");
+        assert_eq!(cap_allow_source(&flags), None);
+        let reverse = origins("--cap-lints warn --cap-lints=allow");
+        assert_eq!(cap_allow_source(&reverse), Some("RUSTFLAGS".into()));
+    }
+
+    #[test]
+    fn config_files_are_read_from_the_home_and_every_ancestor() {
+        let base = std::env::temp_dir().join(format!("tops-config-walk-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let home = base.join("home");
+        let root = base.join("ws");
+        let member = root.join("m");
+        for dir in [&home, &root.join(".cargo"), &member] {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        fs::create_dir_all(root.join(".cargo")).expect("root cargo");
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"-A\", \"clippy::unwrap_used\"]\n",
+        )
+        .expect("root");
+        fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname=\"m\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        let start = instance_dir(&member).expect("canonical member");
+        let files = cargo_config_files(&start);
+        let expected = fs::canonicalize(root.join(".cargo/config.toml")).expect("canonical config");
+        assert!(files.contains(&expected), "{files:?}");
+        assert_eq!(files.last(), Some(&expected), "nearest last");
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]

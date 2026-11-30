@@ -210,6 +210,143 @@ fn member_reads_the_workspace_root_table() {
     }
 }
 
+fn workspace_at(name: &str) -> (PathBuf, PathBuf) {
+    let base = scratch(name);
+    let ws = base.join("ws");
+    let member = ws.join("m");
+    fs::create_dir_all(member.join("src")).expect("member src");
+    fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"m\"]\n").expect("root");
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lints]\nworkspace = true\n",
+    )
+    .expect("member");
+    fs::write(member.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+    let yaml = include_str!("golden/init/library-core/rust-tops.yaml").replace("golden-crate", "m");
+    fs::write(member.join("rust-tops.yaml"), yaml).expect("yaml");
+    lints::write_strict_table(&member);
+    (base, member)
+}
+
+fn write_rustflags(dir: &Path, lint: &str) {
+    fs::create_dir_all(dir.join(".cargo")).expect(".cargo");
+    fs::write(
+        dir.join(".cargo/config.toml"),
+        format!("[build]\nrustflags = [\"-A\", \"{lint}\"]\n"),
+    )
+    .expect("config");
+}
+
+fn tops_at_env(
+    args: &[&str],
+    cwd: &Path,
+    path: &Path,
+    env: &[(&str, &str)],
+) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+    cmd.args(args).arg("--path").arg(path).current_dir(cwd);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
+    cmd.output().expect("cargo-tops")
+}
+
+#[test]
+fn an_ancestor_cargo_config_lowering_trips_check() {
+    for level in ["root", "grandparent"] {
+        let (base, member) = workspace_at("ancestor-config");
+        let dir = if level == "root" {
+            base.join("ws")
+        } else {
+            base.clone()
+        };
+        write_rustflags(&dir, "clippy::unwrap_used");
+        let out = tops_at(&["check"], &member, Path::new("."));
+        let said = text_of(&out);
+        assert_eq!(out.status.code(), Some(2), "{level}: {said}");
+        assert!(said.contains("unwrap_used"), "{level}: {said}");
+        assert!(
+            said.contains("config.toml"),
+            "{level} names the file: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_cargo_home_config_lowering_trips_check() {
+    let (base, member) = workspace_at("cargo-home-config");
+    let home = base.join("home");
+    fs::create_dir_all(&home).expect("cargo home");
+    fs::write(
+        home.join("config.toml"),
+        "[build]\nrustflags = [\"-A\", \"clippy::unwrap_used\"]\n",
+    )
+    .expect("home config");
+    let out = tops_at_env(
+        &["check"],
+        &member,
+        Path::new("."),
+        &[("CARGO_HOME", &home.to_string_lossy())],
+    );
+    let said = text_of(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("unwrap_used"), "{said}");
+    assert!(said.contains("config.toml"), "{said}");
+}
+
+#[test]
+fn a_clean_ancestor_cargo_config_passes() {
+    let (base, member) = workspace_at("clean-ancestor");
+    write_rustflags(&base.join("ws"), "unused_variables");
+    let out = tops_at(&["check"], &member, Path::new("."));
+    assert!(out.status.success(), "{}", text_of(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_member_path_gives_the_same_verdict() {
+    use std::os::unix::fs::symlink;
+    let (base, member) = workspace_at("member-link");
+    let link = base.join("link-out");
+    symlink(&member, &link).expect("symlink");
+    let forms = [(base.clone(), link.clone()), (link, PathBuf::from("."))];
+    for (cwd, path) in &forms {
+        let out = tops_at(&["check"], cwd, path);
+        assert!(
+            out.status.success(),
+            "clean cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+    }
+    let root = base.join("ws").join("Cargo.toml");
+    let root_manifest = fs::read_to_string(&root).expect("root manifest");
+    fs::write(
+        &root,
+        root_manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"allow\""),
+    )
+    .expect("allow");
+    for (cwd, path) in &forms {
+        let out = tops_at(&["check"], cwd, path);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "lowered cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+        assert!(
+            text_of(&out).contains("unwrap_used"),
+            "lowered cwd {} path {}: {}",
+            cwd.display(),
+            path.display(),
+            text_of(&out)
+        );
+    }
+}
+
 #[test]
 fn cargo_config_rustflags_allow_trips_check() {
     let dir = scratch("cfg-allow");
