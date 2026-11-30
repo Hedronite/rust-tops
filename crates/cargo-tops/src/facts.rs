@@ -1087,7 +1087,6 @@ const LOWERING_FLAG_GROUPS: [&str; 11] = [
 const PROJECT_CONFIGS: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
 const HOME_CONFIGS: [&str; 2] = ["config", "config.toml"];
 const ALLOW_FLAGS: [&str; 2] = ["--allow", "-A"];
-const ON_FLAGS: [&str; 5] = ["--warn", "-W", "--deny", "-D", "-F"];
 
 /// The instance directory made absolute and symlink-free, or the problem that
 /// says why it could not be.
@@ -1102,12 +1101,12 @@ fn home_config_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
 }
 
-/// The config files cargo reads for a build in `start`, lowest precedence
-/// first: the home directory's, then every ancestor from the filesystem root
-/// down to the instance. Cargo merges them, and for `rustflags` the arrays are
-/// joined with higher precedence later rather than replaced, so the last token
-/// that names a lint decides its level.
-/// <https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure>
+/// Every config file the floor reads: both names in the home directory and in
+/// every ancestor of the canonical instance. The floor is fail-closed and does
+/// not model cargo's precedence — a legacy `config` beats `config.toml` in one
+/// directory, and `[target.*]` beats `[build]` — so a lowering in any of them
+/// fails even where a nearer file or a later raising token would win in a real
+/// build. That closes every precedence case, found or not.
 fn cargo_config_files(start: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = home_config_dir()
         .into_iter()
@@ -1138,28 +1137,23 @@ struct FlagOrigin {
     source: String,
 }
 
-/// The environment flags, when either variable is set: cargo then ignores the
-/// config `rustflags` entirely.
-fn env_flags() -> Option<Vec<FlagOrigin>> {
+/// The flags from both environment variables. The floor reads them alongside
+/// the config files: a lowering there fails whether or not cargo would read it.
+fn env_flags() -> Vec<FlagOrigin> {
     let mut tokens = Vec::new();
-    let mut set = false;
     if let Ok(raw) = std::env::var("RUSTFLAGS") {
-        set = true;
         tokens.extend(flag_tokens(&raw));
     }
     if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
-        set = true;
         tokens.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
     }
-    set.then(|| {
-        tokens
-            .into_iter()
-            .map(|token| FlagOrigin {
-                token,
-                source: "RUSTFLAGS".to_string(),
-            })
-            .collect()
-    })
+    tokens
+        .into_iter()
+        .map(|token| FlagOrigin {
+            token,
+            source: "RUSTFLAGS".to_string(),
+        })
+        .collect()
 }
 
 fn config_flags(start: &Path) -> Vec<FlagOrigin> {
@@ -1177,9 +1171,12 @@ fn config_flags(start: &Path) -> Vec<FlagOrigin> {
         .collect()
 }
 
-/// The flags cargo applies to the build, in cargo's own precedence order.
-fn merged_flags(start: &Path) -> Vec<FlagOrigin> {
-    env_flags().unwrap_or_else(|| config_flags(start))
+/// Every lowering source the floor scans: the environment, then each config
+/// file. The order carries no meaning; a lowering anywhere fails.
+fn lowering_flags(start: &Path) -> Vec<FlagOrigin> {
+    let mut flags = env_flags();
+    flags.extend(config_flags(start));
+    flags
 }
 
 /// The value after a flag: `-A` and `-Afoo` for short forms, `--allow` and
@@ -1198,18 +1195,6 @@ fn covers(name: &str, lint: &str, full: &str) -> bool {
     name == lint || name == full || LOWERING_FLAG_GROUPS.contains(&name)
 }
 
-/// The level one flag token gives `lint`: `Some(true)` for an allow,
-/// `Some(false)` for warn, deny or forbid, `None` when the token names another
-/// lint or is not a level flag.
-fn flag_setting(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<bool> {
-    let (rest, allow) = match strip_flag(token, &ALLOW_FLAGS) {
-        Some(rest) => (rest, true),
-        None => (strip_flag(token, &ON_FLAGS)?, false),
-    };
-    let name = if rest.is_empty() { next? } else { rest };
-    covers(name, lint, full).then_some(allow)
-}
-
 /// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
 /// `None` when the token is not a cap.
 fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
@@ -1221,30 +1206,31 @@ fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
         .map(|value| value == "allow")
 }
 
-/// The last explicit setting of `lint`: whether it allows the lint, and the
-/// file or variable that carries it.
-fn lint_flag_level(flags: &[FlagOrigin], lint: &str) -> Option<(bool, String)> {
-    let full = format!("clippy::{lint}");
-    let mut out = None;
-    for (i, entry) in flags.iter().enumerate() {
-        let next = flags.get(i + 1).map(|entry| entry.token.as_str());
-        if let Some(allow) = flag_setting(&entry.token, next, lint, &full) {
-            out = Some((allow, entry.source.clone()));
-        }
+/// The lowering one token states for `lint`, when it does: an `-A`/`--allow`
+/// naming the lint or a group that contains it, or `--cap-lints allow`.
+fn lowering_token(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<String> {
+    if let Some(rest) = strip_flag(token, &ALLOW_FLAGS) {
+        let name = if rest.is_empty() { next? } else { rest };
+        return covers(name, lint, full).then(|| {
+            if rest.is_empty() {
+                format!("{token} {name}")
+            } else {
+                token.to_string()
+            }
+        });
     }
-    out
+    (cap_value(token, next) == Some(true)).then(|| token.to_string())
 }
 
-/// The source of the last `--cap-lints allow`, when that is the last cap.
-fn cap_allow_source(flags: &[FlagOrigin]) -> Option<String> {
-    let mut allow = None;
-    for (i, entry) in flags.iter().enumerate() {
+/// The first lowering of `lint` anywhere: the source and the token that states
+/// it. A raising token never cancels one, so this is a search across every
+/// source, not a precedence walk.
+fn lint_lowering(flags: &[FlagOrigin], lint: &str) -> Option<(String, String)> {
+    let full = format!("clippy::{lint}");
+    flags.iter().enumerate().find_map(|(i, entry)| {
         let next = flags.get(i + 1).map(|entry| entry.token.as_str());
-        if let Some(value) = cap_value(&entry.token, next) {
-            allow = value.then(|| entry.source.clone());
-        }
-    }
-    allow
+        lowering_token(&entry.token, next, lint, &full).map(|token| (entry.source.clone(), token))
+    })
 }
 
 /// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
@@ -1322,7 +1308,6 @@ struct FloorTables<'a> {
     all_enabled: bool,
     by_group: bool,
     flags: &'a [FlagOrigin],
-    cap: Option<&'a str>,
     manifest: Option<&'a toml::Table>,
     workspace: Option<&'a toml::Table>,
 }
@@ -1334,13 +1319,9 @@ fn lint_enabled(lint: &str, tables: &FloorTables<'_>) -> bool {
         || (!tables.named.contains(lint) && tables.all_enabled)
 }
 
-/// What lowers `lint`: a `--cap-lints allow` or the last flag that names it.
+/// What lowers `lint` and where: the file or variable and the token.
 fn lowering_source(lint: &str, tables: &FloorTables<'_>) -> Option<String> {
-    if let Some(cap) = tables.cap {
-        return Some(cap.to_string());
-    }
-    let (allow, source) = lint_flag_level(tables.flags, lint)?;
-    allow.then_some(source)
+    lint_lowering(tables.flags, lint).map(|(source, token)| format!("{source} (`{token}`)"))
 }
 
 fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
@@ -1387,14 +1368,12 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
     let mut read = Vec::new();
     let manifest = read_toml(&start, "Cargo.toml", &mut read);
     let workspace = member_workspace(&start, manifest.as_ref(), &mut read);
-    let flags = merged_flags(&start);
-    let cap = cap_allow_source(&flags);
+    let flags = lowering_flags(&start);
     let tables = FloorTables {
         named: &named,
         all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
         by_group: group_lowered(manifest.as_ref(), workspace.as_ref()),
         flags: &flags,
-        cap: cap.as_deref(),
         manifest: manifest.as_ref(),
         workspace: workspace.as_ref(),
     };
@@ -1861,47 +1840,32 @@ mod tests {
     }
 
     #[test]
-    fn a_later_enable_overrides_an_earlier_allow_for_one_lint() {
+    fn a_raising_token_never_cancels_a_lowering() {
         let flags = origins("-A clippy::unwrap_used -W clippy::unwrap_used");
-        assert_eq!(
-            lint_flag_level(&flags, "unwrap_used"),
-            Some((false, "RUSTFLAGS".into()))
-        );
-        let allow_only = origins("-A clippy::unwrap_used");
-        assert_eq!(
-            lint_flag_level(&allow_only, "unwrap_used"),
-            Some((true, "RUSTFLAGS".into()))
-        );
-        assert_eq!(lint_flag_level(&allow_only, "panic"), None);
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let raising = origins("-W clippy::unwrap_used -D clippy::unwrap_used");
+        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
     }
-
     #[test]
     fn a_group_allow_covers_the_table_lints() {
         let flags = origins("-A clippy::all");
-        assert_eq!(
-            lint_flag_level(&flags, "unwrap_used"),
-            Some((true, "RUSTFLAGS".into()))
-        );
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
         let joined = origins("--allow=warnings");
-        assert_eq!(
-            lint_flag_level(&joined, "unwrap_used"),
-            Some((true, "RUSTFLAGS".into()))
-        );
+        assert!(lint_lowering(&joined, "unwrap_used").is_some());
         let short = origins("-Aclippy::unwrap_used");
-        assert_eq!(
-            lint_flag_level(&short, "unwrap_used"),
-            Some((true, "RUSTFLAGS".into()))
-        );
+        assert!(lint_lowering(&short, "unwrap_used").is_some());
+        let other = origins("-A clippy::unwrap_used");
+        assert!(lint_lowering(&other, "panic").is_none());
     }
-
     #[test]
-    fn a_cap_after_another_cap_decides() {
+    fn a_cap_allow_lowers_every_lint() {
         let flags = origins("--cap-lints allow --cap-lints warn");
-        assert_eq!(cap_allow_source(&flags), None);
-        let reverse = origins("--cap-lints warn --cap-lints=allow");
-        assert_eq!(cap_allow_source(&reverse), Some("RUSTFLAGS".into()));
+        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let raising = origins("--cap-lints warn");
+        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
+        let joined = origins("--cap-lints=allow");
+        assert!(lint_lowering(&joined, "unwrap_used").is_some());
     }
-
     #[test]
     fn config_files_are_read_from_the_home_and_every_ancestor() {
         let base = std::env::temp_dir().join(format!("tops-config-walk-{}", std::process::id()));
@@ -1918,6 +1882,7 @@ mod tests {
             "[build]\nrustflags = [\"-A\", \"clippy::unwrap_used\"]\n",
         )
         .expect("root");
+        fs::write(root.join(".cargo/config"), "[net]\noffline = false\n").expect("legacy");
         fs::write(
             member.join("Cargo.toml"),
             "[package]\nname=\"m\"\nversion=\"0.0.0\"\n",
@@ -1925,9 +1890,10 @@ mod tests {
         .expect("toml");
         let start = instance_dir(&member).expect("canonical member");
         let files = cargo_config_files(&start);
-        let expected = fs::canonicalize(root.join(".cargo/config.toml")).expect("canonical config");
-        assert!(files.contains(&expected), "{files:?}");
-        assert_eq!(files.last(), Some(&expected), "nearest last");
+        let toml = fs::canonicalize(root.join(".cargo/config.toml")).expect("canonical config");
+        assert!(files.contains(&toml), "{files:?}");
+        let legacy = fs::canonicalize(root.join(".cargo/config")).expect("canonical legacy");
+        assert!(files.contains(&legacy), "both names are read: {files:?}");
         fs::remove_dir_all(&base).ok();
     }
 

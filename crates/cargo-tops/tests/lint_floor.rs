@@ -237,6 +237,16 @@ fn write_rustflags(dir: &Path, lint: &str) {
     .expect("config");
 }
 
+fn write_flag_at(dir: &Path, rel: &str, table: &str, flag: &str, lint: &str) {
+    let path = dir.join(rel);
+    fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+    fs::write(
+        &path,
+        format!("{table}\nrustflags = [\"{flag}\", \"{lint}\"]\n"),
+    )
+    .expect("config");
+}
+
 fn tops_at_env(
     args: &[&str],
     cwd: &Path,
@@ -270,6 +280,123 @@ fn the_group_added_lints_need_all_or_their_own_entry() {
     )
     .expect("all warn");
     let out = tops(&["check"], &supplied);
+    assert!(out.status.success(), "{}", text_of(&out));
+}
+
+#[test]
+fn a_legacy_config_lowering_fails_beside_a_toml_raising_token() {
+    for (legacy, toml) in [("-A", "-W"), ("-W", "-A")] {
+        let (base, member) = workspace_at("b14-two-files");
+        let ws = base.join("ws");
+        write_flag_at(
+            &ws,
+            ".cargo/config",
+            "[build]",
+            legacy,
+            "clippy::unwrap_used",
+        );
+        write_flag_at(
+            &ws,
+            ".cargo/config.toml",
+            "[build]",
+            toml,
+            "clippy::unwrap_used",
+        );
+        let out = tops_at(&["check"], &member, Path::new("."));
+        let said = text_of(&out);
+        assert_eq!(out.status.code(), Some(2), "{legacy}/{toml}: {said}");
+        assert!(said.contains("unwrap_used"), "{legacy}/{toml}: {said}");
+        assert!(said.contains("config"), "{legacy}/{toml}: {said}");
+    }
+}
+
+#[test]
+fn a_target_table_lowering_is_not_cancelled_by_a_build_raising_token() {
+    let (base, member) = workspace_at("b14-target-build");
+    let ws = base.join("ws");
+    write_flag_at(
+        &ws,
+        ".cargo/config.toml",
+        "[target.'cfg(all())']",
+        "-A",
+        "clippy::unwrap_used",
+    );
+    write_flag_at(
+        &member,
+        ".cargo/config.toml",
+        "[build]",
+        "-W",
+        "clippy::unwrap_used",
+    );
+    let out = tops_at(&["check"], &member, Path::new("."));
+    let said = text_of(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("unwrap_used"), "{said}");
+    assert!(said.contains("config.toml"), "{said}");
+}
+
+#[test]
+fn a_target_cfg_all_lowering_fails() {
+    let (base, member) = workspace_at("b14-target-only");
+    write_flag_at(
+        &base.join("ws"),
+        ".cargo/config.toml",
+        "[target.'cfg(all())']",
+        "-A",
+        "clippy::unwrap_used",
+    );
+    let out = tops_at(&["check"], &member, Path::new("."));
+    let said = text_of(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("unwrap_used"), "{said}");
+    assert!(said.contains("config.toml"), "{said}");
+}
+
+#[test]
+fn a_raising_env_token_does_not_cancel_an_allow() {
+    let (_base, member) = workspace_at("b14-env");
+    let out = tops_at_env(
+        &["check"],
+        &member,
+        Path::new("."),
+        &[("RUSTFLAGS", "-A clippy::unwrap_used -W clippy::unwrap_used")],
+    );
+    let said = text_of(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("unwrap_used"), "{said}");
+    assert!(said.contains("RUSTFLAGS"), "{said}");
+}
+
+#[test]
+fn only_raising_tokens_pass() {
+    let (base, member) = workspace_at("b14-raising");
+    write_flag_at(
+        &base.join("ws"),
+        ".cargo/config.toml",
+        "[build]",
+        "-W",
+        "clippy::unwrap_used",
+    );
+    let out = tops_at_env(
+        &["check"],
+        &member,
+        Path::new("."),
+        &[("RUSTFLAGS", "-D clippy::unwrap_used")],
+    );
+    assert!(out.status.success(), "{}", text_of(&out));
+}
+
+#[test]
+fn a_clean_tree_passes_with_an_empty_cargo_home() {
+    let (base, member) = workspace_at("b14-empty-home");
+    let home = base.join("empty-home");
+    fs::create_dir_all(&home).expect("home");
+    let out = tops_at_env(
+        &["check"],
+        &member,
+        Path::new("."),
+        &[("CARGO_HOME", &home.to_string_lossy())],
+    );
     assert!(out.status.success(), "{}", text_of(&out));
 }
 
