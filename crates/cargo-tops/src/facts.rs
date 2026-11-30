@@ -1056,9 +1056,11 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
-/// Lint groups whose `allow` lowers every lint the table names. A manifest
-/// key is the bare group name; a flag names the tool (`clippy::all`).
-const LOWERING_GROUPS: [&str; 9] = [
+/// Every lint group a manifest or a flag can name. A manifest key is the bare
+/// name; a flag names the tool (`clippy::pedantic`), which `group_member`
+/// strips.
+const GROUP_NAMES: [&str; 11] = [
+    "warnings",
     "all",
     "correctness",
     "suspicious",
@@ -1068,20 +1070,65 @@ const LOWERING_GROUPS: [&str; 9] = [
     "pedantic",
     "restriction",
     "nursery",
+    "cargo",
 ];
-const LOWERING_FLAG_GROUPS: [&str; 11] = [
-    "warnings",
-    "clippy::all",
-    "clippy::correctness",
-    "clippy::suspicious",
-    "clippy::style",
-    "clippy::complexity",
-    "clippy::perf",
-    "clippy::pedantic",
-    "clippy::restriction",
-    "clippy::nursery",
-    "clippy::cargo",
+
+/// Clippy's group membership for every lint the strict table turns on, and
+/// whether the lint is warn by default so `-A warnings` lowers it. A group
+/// lowers only the table lints it actually contains: `clippy::cargo` contains
+/// none of them, and `clippy::all` does not contain the pedantic or
+/// restriction rows. `every_table_lint_has_a_group_entry` keeps this in step
+/// with the table.
+const LINT_GROUPS: [(&str, &[&str], bool); 33] = [
+    ("ptr_arg", &["all", "style"], true),
+    ("too_many_arguments", &["all", "complexity"], true),
+    ("redundant_clone", &["all", "perf"], true),
+    ("needless_pass_by_value", &["pedantic"], false),
+    ("implicit_clone", &["pedantic"], false),
+    ("missing_errors_doc", &["pedantic"], false),
+    ("needless_collect", &["pedantic"], false),
+    ("missing_panics_doc", &["pedantic"], false),
+    ("missing_assert_message", &["pedantic"], false),
+    ("fn_params_excessive_bools", &["pedantic"], false),
+    ("struct_excessive_bools", &["pedantic"], false),
+    ("wildcard_imports", &["pedantic"], false),
+    ("cast_possible_truncation", &["pedantic"], false),
+    ("cast_sign_loss", &["pedantic"], false),
+    ("too_many_lines", &["pedantic"], false),
+    ("unwrap_used", &["restriction"], false),
+    ("expect_used", &["restriction"], false),
+    ("panic_in_result_fn", &["restriction"], false),
+    ("indexing_slicing", &["restriction"], false),
+    ("let_underscore_must_use", &["restriction"], false),
+    ("panic", &["restriction"], false),
+    ("allow_attributes", &["restriction"], false),
+    ("allow_attributes_without_reason", &["restriction"], false),
+    ("undocumented_unsafe_blocks", &["restriction"], false),
+    ("multiple_unsafe_ops_per_block", &["restriction"], false),
+    ("clone_on_ref_ptr", &["restriction"], false),
+    ("rc_buffer", &["restriction"], false),
+    ("exhaustive_enums", &["restriction"], false),
+    ("string_add", &["restriction"], false),
+    ("dbg_macro", &["restriction"], false),
+    ("todo", &["restriction"], false),
+    ("print_stdout", &["restriction"], false),
+    ("print_stderr", &["restriction"], false),
 ];
+
+/// Whether `group` (bare or `clippy::`-prefixed) contains `lint`. `warnings`
+/// is the warn-by-default set, which is `clippy::all` and not the groups the
+/// table names itself.
+fn group_member(group: &str, lint: &str) -> bool {
+    let group = group.strip_prefix("clippy::").unwrap_or(group);
+    match group {
+        "warnings" => LINT_GROUPS
+            .iter()
+            .any(|(name, _, warning)| *name == lint && *warning),
+        _ => LINT_GROUPS
+            .iter()
+            .any(|(name, groups, _)| *name == lint && groups.contains(&group)),
+    }
+}
 /// Cargo config files under a project directory and under `CARGO_HOME`, in
 /// the order cargo merges them: the legacy file first, `config.toml` after.
 const PROJECT_CONFIGS: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
@@ -1131,27 +1178,65 @@ fn config_file_flags(file: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One `rustflags` token and the file, or `RUSTFLAGS`, that carries it.
+/// One `rustflags` token and the file or variable that carries it.
 struct FlagOrigin {
     token: String,
     source: String,
 }
 
-/// The flags from both environment variables. The floor reads them alongside
-/// the config files: a lowering there fails whether or not cargo would read it.
+/// Cargo's rustflags variables: the two the compiler reads, the `[build]`
+/// override, and every per-target `[target.*]` override. The floor reads them
+/// all, fail-closed, and names the one that lowers.
+fn env_flag_var(key: &str) -> bool {
+    matches!(
+        key,
+        "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
+    ) || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS"))
+}
+
+/// Read order, so a message names the same variable every run: the compiler's
+/// two, then the build override, then the target overrides by name.
+fn env_rank(key: &str) -> u8 {
+    match key {
+        "RUSTFLAGS" => 0,
+        "CARGO_ENCODED_RUSTFLAGS" => 1,
+        "CARGO_BUILD_RUSTFLAGS" => 2,
+        _ => 3,
+    }
+}
+
 fn env_flags() -> Vec<FlagOrigin> {
-    let mut tokens = Vec::new();
-    if let Ok(raw) = std::env::var("RUSTFLAGS") {
-        tokens.extend(flag_tokens(&raw));
-    }
-    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
-        tokens.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
-    }
+    let vars = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(key, _)| env_flag_var(key))
+        .collect();
+    env_flags_from(vars)
+}
+
+fn env_flags_from(mut vars: Vec<(String, String)>) -> Vec<FlagOrigin> {
+    vars.sort_by(|a, b| {
+        env_rank(&a.0)
+            .cmp(&env_rank(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    vars.into_iter()
+        .flat_map(|(source, raw)| env_origins(&source, &raw))
+        .collect()
+}
+
+fn env_origins(source: &str, raw: &str) -> Vec<FlagOrigin> {
+    let tokens: Vec<String> = if source == "CARGO_ENCODED_RUSTFLAGS" {
+        cargo_encoded_flag_parts(raw)
+            .flat_map(flag_tokens)
+            .collect()
+    } else {
+        flag_tokens(raw)
+    };
     tokens
         .into_iter()
         .map(|token| FlagOrigin {
             token,
-            source: "RUSTFLAGS".to_string(),
+            source: source.to_string(),
         })
         .collect()
 }
@@ -1192,7 +1277,7 @@ fn strip_flag<'a>(token: &'a str, flags: &[&str]) -> Option<&'a str> {
 }
 
 fn covers(name: &str, lint: &str, full: &str) -> bool {
-    name == lint || name == full || LOWERING_FLAG_GROUPS.contains(&name)
+    name == lint || name == full || group_member(name, lint)
 }
 
 /// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
@@ -1280,14 +1365,21 @@ fn member_workspace(
         .find(|table| table.get("workspace").is_some())
 }
 
-fn group_lowered(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
-    let allowed = |group: &str| {
-        ["clippy", "rust"].iter().any(|tool| {
-            manifest_level(manifest, tool, group).as_deref() == Some("allow")
-                || manifest_level(workspace, tool, group).as_deref() == Some("allow")
-        })
-    };
-    LOWERING_GROUPS.iter().any(|group| allowed(group)) || allowed("warnings")
+/// Whether a manifest group at `allow` lowers `lint`. Only the groups that
+/// contain the lint count, so `all = "allow"` leaves the pedantic and
+/// restriction rows alone and `cargo = "allow"` lowers nothing.
+fn group_lowered(
+    lint: &str,
+    manifest: Option<&toml::Table>,
+    workspace: Option<&toml::Table>,
+) -> bool {
+    GROUP_NAMES.iter().any(|group| {
+        group_member(group, lint)
+            && ["clippy", "rust"].iter().any(|tool| {
+                manifest_level(manifest, tool, group).as_deref() == Some("allow")
+                    || manifest_level(workspace, tool, group).as_deref() == Some("allow")
+            })
+    })
 }
 
 /// `all` at warn or deny in the instance or workspace table enables the group
@@ -1306,7 +1398,6 @@ fn all_group_enabled(manifest: Option<&toml::Table>, workspace: Option<&toml::Ta
 struct FloorTables<'a> {
     named: &'a BTreeSet<String>,
     all_enabled: bool,
-    by_group: bool,
     flags: &'a [FlagOrigin],
     manifest: Option<&'a toml::Table>,
     workspace: Option<&'a toml::Table>,
@@ -1339,7 +1430,8 @@ fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
 
 fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
     let source = lowering_source(lint, tables);
-    if lint_enabled(lint, tables) && source.is_none() && !tables.by_group {
+    let grouped = group_lowered(lint, tables.manifest, tables.workspace);
+    if lint_enabled(lint, tables) && source.is_none() && !grouped {
         return None;
     }
     Some(problem_line(lint, source.as_deref(), class))
@@ -1375,7 +1467,6 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
     let tables = FloorTables {
         named: &named,
         all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
-        by_group: group_lowered(manifest.as_ref(), workspace.as_ref()),
         flags: &flags,
         manifest: manifest.as_ref(),
         workspace: workspace.as_ref(),
@@ -1851,10 +1942,12 @@ mod tests {
     }
     #[test]
     fn a_group_allow_covers_the_table_lints() {
-        let flags = origins("-A clippy::all");
-        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let all = origins("-A clippy::all");
+        assert!(lint_lowering(&all, "ptr_arg").is_some());
+        assert_eq!(lint_lowering(&all, "unwrap_used"), None);
         let joined = origins("--allow=warnings");
-        assert!(lint_lowering(&joined, "unwrap_used").is_some());
+        assert!(lint_lowering(&joined, "ptr_arg").is_some());
+        assert_eq!(lint_lowering(&joined, "unwrap_used"), None);
         let short = origins("-Aclippy::unwrap_used");
         assert!(lint_lowering(&short, "unwrap_used").is_some());
         let other = origins("-A clippy::unwrap_used");

@@ -16,6 +16,7 @@ use crate::coverage_floor::{self, CoverageLedger};
 use crate::crap_ratchet::{self, Score, EPSILON};
 use crate::exemptions;
 use crate::laws;
+use crate::lint_ratchet::{self, CountLedger, LINTS, SUPPRESSIONS};
 use crate::schema;
 use crate::scope::{crate_root, Scope};
 use crate::steps;
@@ -133,6 +134,12 @@ pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<Baseline
     if let Some(coverage) = &v2.coverage {
         check_coverage_form(raw, coverage)?;
     }
+    if let Some(lints) = &v2.lints {
+        check_lints_form(raw, lints)?;
+    }
+    if let Some(suppressions) = &v2.suppressions {
+        check_suppressions_form(raw, suppressions)?;
+    }
     Ok(v2)
 }
 
@@ -143,9 +150,97 @@ fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), Strin
                 return Err(format!("coverage.files key {key:?} contains a line number"));
             }
         }
-        check_object_layout(raw, "files", files, Some("coverage"))?;
+        let keys: Vec<String> = files.keys().cloned().collect();
+        check_object_layout(raw, "files", &keys, Some("coverage"))?;
     }
     Ok(())
+}
+
+/// `lints`: `<rel-file>::<lint>` keys, one per line, no zero counts.
+fn check_lints_form(raw: &str, lints: &BTreeMap<String, Value>) -> Result<(), String> {
+    for (key, count) in lints {
+        if !lint_key_ok(key) {
+            return Err(format!(
+                "lints key {key:?} must be <rel-file>::<lint>, no line numbers"
+            ));
+        }
+        if count.as_u64() == Some(0) {
+            return Err(format!("lints key {key:?} is 0; remove the entry instead"));
+        }
+    }
+    let keys: Vec<String> = lints.keys().cloned().collect();
+    check_object_layout(raw, "lints", &keys, None)
+}
+
+/// `suppressions`: the four census forms, one per line, no zero counts.
+fn check_suppressions_form(
+    raw: &str,
+    suppressions: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    for (key, count) in suppressions {
+        if !suppression_key_ok(key) {
+            return Err(format!(
+                "suppressions key {key:?} must be <rel-file>::allow(<lint>), \
+                 <rel-file>::expect(<lint>), <rel-file>::mutants::skip or \
+                 .cargo-crap.toml::exclude"
+            ));
+        }
+        if count.as_u64() == Some(0) {
+            return Err(format!(
+                "suppressions key {key:?} is 0; remove the entry instead"
+            ));
+        }
+    }
+    let keys: Vec<String> = suppressions.keys().cloned().collect();
+    check_object_layout(raw, "suppressions", &keys, None)
+}
+
+fn lint_key_ok(key: &str) -> bool {
+    let Some((file, lint)) = key.split_once("::") else {
+        return false;
+    };
+    file_ok(file) && lint_ok(lint)
+}
+
+fn suppression_key_ok(key: &str) -> bool {
+    let Some((file, rest)) = key.split_once("::") else {
+        return false;
+    };
+    if !file_ok(file) {
+        return false;
+    }
+    match rest {
+        "mutants::skip" => true,
+        "exclude" => file == ".cargo-crap.toml",
+        _ => ["allow(", "expect("].iter().any(|prefix| {
+            rest.strip_prefix(prefix)
+                .and_then(|r| r.strip_suffix(')'))
+                .is_some_and(lint_ok)
+        }),
+    }
+}
+
+fn file_ok(file: &str) -> bool {
+    !file.is_empty() && !file.contains(':') && !file.starts_with('/') && !file.contains("..")
+}
+
+/// A lint path: an optional `clippy::` tool prefix and a snake_case name.
+fn lint_ok(lint: &str) -> bool {
+    let name = lint.strip_prefix("clippy::").unwrap_or(lint);
+    !name.is_empty()
+        && name != "clippy"
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The counts in a ledger section; the schema has already refused anything
+/// that is not a positive integer.
+fn section_counts(section: &BTreeMap<String, Value>) -> BTreeMap<String, u64> {
+    section
+        .iter()
+        .filter_map(|(key, value)| value.as_u64().map(|count| (key.clone(), count)))
+        .collect()
 }
 
 fn has_file_line_number(key: &str) -> bool {
@@ -175,24 +270,24 @@ fn has_colon_digits(text: &str) -> bool {
 /// Checks that `functions` entries in `raw` appear one per line and in
 /// strictly sorted key order.
 fn check_functions_layout(raw: &str, expected: &BTreeMap<String, f64>) -> Result<(), String> {
-    check_object_layout(raw, "functions", expected, None)
+    let keys: Vec<String> = expected.keys().cloned().collect();
+    check_object_layout(raw, "functions", &keys, None)
 }
 
 fn check_object_layout(
     raw: &str,
     field: &str,
-    expected: &BTreeMap<String, f64>,
+    want: &[String],
     under: Option<&str>,
 ) -> Result<(), String> {
     let body = object_body(raw, field, under).ok_or_else(|| match under {
         Some(parent) => format!("could not locate {parent}.{field} object"),
         None => format!("could not locate top-level {field} object"),
     })?;
-    if !expected.is_empty() && !body.contains('\n') {
+    if !want.is_empty() && !body.contains('\n') {
         return Err(format!("non-empty {field} must place one entry per line"));
     }
     let seen = layout_keys(field, body)?;
-    let want: Vec<String> = expected.keys().cloned().collect();
     if seen != want {
         return Err(format!(
             "{field} keys must be sorted lexicographically, one entry per line"
@@ -505,6 +600,56 @@ fn artifact_report(dir: &Path) -> Result<(PathBuf, Value)> {
     Ok((report_dir, report))
 }
 
+/// The `lints` and `suppressions` sections together.
+type Sections = (BTreeMap<String, Value>, BTreeMap<String, Value>);
+
+/// The two ratchet sections from the last gate's static-lint artifacts. Both
+/// are always written, `{}` when the census is empty.
+fn init_static(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report: &Value,
+    report_dir: &Path,
+) -> Result<Sections, String> {
+    let (lints, suppressions) = read_static_artifacts(dir, cfg, report, report_dir)?;
+    Ok((json_counts(&lints), json_counts(&suppressions)))
+}
+
+fn json_counts(ledger: &CountLedger) -> BTreeMap<String, Value> {
+    ledger
+        .map
+        .iter()
+        .map(|(key, &count)| (key.clone(), Value::from(count)))
+        .collect()
+}
+
+/// The last gate's `lints.json` and `suppressions.json`. Refuses when
+/// static-lint does not count on this instance, did not run, or wrote no
+/// artifacts, so a ledger never records debt the gate did not measure.
+fn read_static_artifacts(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report: &Value,
+    report_dir: &Path,
+) -> Result<(CountLedger, CountLedger), String> {
+    if !lint_ratchet::use_cap_lints_warn(cfg, dir) {
+        return Err("static-lint does not count on this instance; keep enforce: ratchet (or a live advisory ledger) to adopt the lint ledger".into());
+    }
+    if !layer_ran(report, "static-lint") {
+        return Err(
+            "the last gate did not run the static-lint layer; run `cargo tops gate` first".into(),
+        );
+    }
+    let lints = lint_ratchet::read_ledger(&report_dir.join(LINTS)).map_err(|err| {
+        format!("static-lint wrote no {LINTS}; run `cargo tops gate` first ({err})")
+    })?;
+    let suppressions =
+        lint_ratchet::read_ledger(&report_dir.join(SUPPRESSIONS)).map_err(|err| {
+            format!("static-lint wrote no {SUPPRESSIONS}; run `cargo tops gate` first ({err})")
+        })?;
+    Ok((lints, suppressions))
+}
+
 fn run_init(dir: &Path, cfg: &TopsConfig) -> Result<ExitCode> {
     if cfg.enforce == Some(Enforce::Advisory) {
         eprintln!("error: `cargo tops baseline --init` is refused under enforce: advisory");
@@ -526,20 +671,37 @@ fn run_init(dir: &Path, cfg: &TopsConfig) -> Result<ExitCode> {
     let judged = judged_from_report(cfg, &report);
     let functions = init_functions(dir, cfg, &report_dir, judged)?;
     let coverage = init_coverage(dir, cfg, &report_dir, judged)?;
+    let (lints, suppressions) = match init_static(dir, cfg, &report, &report_dir) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return Ok(ExitCode::from(1));
+        }
+    };
     let count = functions.len();
     let v2 = BaselineV2 {
         version: 2,
         crate_name: cfg.crate_.name.clone(),
         functions,
         coverage,
-        lints: None,
-        suppressions: None,
+        lints: Some(lints),
+        suppressions: Some(suppressions),
         exemptions: None,
         regressions: None,
     };
-    write_v2(&out, &v2)?;
-    println!("wrote {} ({count} over-cap functions)", out.display());
+    init_write(&out, &v2, count)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn init_write(out: &Path, v2: &BaselineV2, count: usize) -> Result<()> {
+    write_v2(out, v2)?;
+    println!(
+        "wrote {} ({count} over-cap functions, {} lint counts, {} suppressions)",
+        out.display(),
+        v2.lints.as_ref().map_or(0, BTreeMap::len),
+        v2.suppressions.as_ref().map_or(0, BTreeMap::len),
+    );
+    Ok(())
 }
 
 fn gate_passed(report: &Value) -> bool {
@@ -617,6 +779,8 @@ struct RefreshReady {
     crap: Option<BTreeMap<String, f64>>,
     report_dir: PathBuf,
     coverage_judged: bool,
+    static_lint_judged: bool,
+    report: Value,
 }
 
 enum RefreshInput {
@@ -648,6 +812,8 @@ fn load_refresh_inputs(dir: &Path, cfg: &TopsConfig, out: &Path) -> Result<Refre
         crap,
         report_dir,
         coverage_judged: judged.coverage,
+        static_lint_judged: lint_ratchet::use_cap_lints_warn(cfg, dir),
+        report,
     })))
 }
 
@@ -696,22 +862,32 @@ fn write_refresh(
 ) -> Result<ExitCode> {
     let (rises, updated) = refresh_functions(&ready.existing.functions, ready.crap.as_ref(), cfg);
     let cov = refresh_coverage(dir, cfg, &ready)?;
-    if !rises.is_empty() || !cov.problems.is_empty() {
-        for msg in rises.iter().chain(cov.problems.iter()) {
+    let lint = refresh_lints(dir, cfg, &ready)?;
+    if !rises.is_empty() || !cov.problems.is_empty() || !lint.problems.is_empty() {
+        for msg in rises
+            .iter()
+            .chain(cov.problems.iter())
+            .chain(lint.problems.iter())
+        {
             eprintln!("error: baseline refresh refused: {msg}");
         }
         return Ok(ExitCode::from(1));
     }
     let count = updated.len();
-    write_v2(
-        out,
-        &BaselineV2 {
-            functions: updated,
-            coverage: cov.next,
-            ..ready.existing
-        },
-    )?;
-    println!("wrote {} ({count} over-cap functions)", out.display());
+    let v2 = BaselineV2 {
+        functions: updated,
+        coverage: cov.next,
+        lints: lint.lints,
+        suppressions: lint.suppressions,
+        ..ready.existing
+    };
+    write_v2(out, &v2)?;
+    println!(
+        "wrote {} ({count} over-cap functions, {} lint counts, {} suppressions)",
+        out.display(),
+        v2.lints.as_ref().map_or(0, BTreeMap::len),
+        v2.suppressions.as_ref().map_or(0, BTreeMap::len),
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -751,6 +927,64 @@ fn refresh_coverage(dir: &Path, cfg: &TopsConfig, ready: &RefreshReady) -> Resul
 struct CovRefresh {
     problems: Vec<String>,
     next: Option<CoverageLedger>,
+}
+
+/// The two ratchet sections after a refresh: shared keys keep the lower count,
+/// keys the census no longer reports are removed, and an absent section is
+/// adopted whole.
+struct LintRefresh {
+    problems: Vec<String>,
+    lints: Option<BTreeMap<String, Value>>,
+    suppressions: Option<BTreeMap<String, Value>>,
+}
+
+fn refresh_lints(dir: &Path, cfg: &TopsConfig, ready: &RefreshReady) -> Result<LintRefresh> {
+    if !ready.static_lint_judged {
+        return Ok(LintRefresh {
+            problems: Vec::new(),
+            lints: ready.existing.lints.clone(),
+            suppressions: ready.existing.suppressions.clone(),
+        });
+    }
+    let (lints, suppressions) = read_static_artifacts(dir, cfg, &ready.report, &ready.report_dir)
+        .map_err(|err| anyhow!(err))?;
+    let (mut problems, next_lints) = next_section("lints", ready.existing.lints.as_ref(), &lints);
+    let (suppression_problems, next_suppressions) = next_section(
+        "suppressions",
+        ready.existing.suppressions.as_ref(),
+        &suppressions,
+    );
+    problems.extend(suppression_problems);
+    Ok(LintRefresh {
+        problems,
+        lints: next_lints,
+        suppressions: next_suppressions,
+    })
+}
+
+fn next_section(
+    what: &str,
+    old: Option<&BTreeMap<String, Value>>,
+    current: &CountLedger,
+) -> (Vec<String>, Option<BTreeMap<String, Value>>) {
+    let Some(old) = old else {
+        return (Vec::new(), Some(json_counts(current)));
+    };
+    let old = section_counts(old);
+    let mut problems = Vec::new();
+    let mut next = BTreeMap::new();
+    for (key, &count) in &current.map {
+        match old.get(key).copied() {
+            Some(was) if count > was => {
+                problems.push(format!("{what}: {key} rose from {was} to {count}"));
+            }
+            Some(was) => {
+                next.insert(key.clone(), Value::from(count.min(was)));
+            }
+            None => problems.push(format!("{what}: {key} is {count} and not in baseline")),
+        }
+    }
+    (problems, Some(next))
 }
 
 fn coverage_refresh(
@@ -848,6 +1082,11 @@ fn run_check(dir: &Path, cfg: &TopsConfig, base: Option<&str>) -> Result<ExitCod
     };
     let mut offenders = compare_functions(&cur, &old);
     offenders.extend(compare_coverage(&cur, &old));
+    let sections = compare_sections(&cur, &old);
+    offenders.extend(sections.offenders);
+    for note in sections.notes {
+        println!("{note}");
+    }
     if offenders.is_empty() {
         println!(
             "ok: {} ({} entries checked against {base_ref})",
@@ -942,6 +1181,66 @@ fn compare_functions(cur: &BaselineV2, old: &BaselineV2) -> Vec<String> {
         }
     }
     offenders
+}
+
+#[derive(Default)]
+struct SectionDiff {
+    offenders: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn compare_sections(cur: &BaselineV2, old: &BaselineV2) -> SectionDiff {
+    let mut diff = SectionDiff::default();
+    compare_section(
+        "lints",
+        cur.lints.as_ref(),
+        old.lints.as_ref(),
+        cur.regressions.as_deref(),
+        &mut diff,
+    );
+    compare_section(
+        "suppressions",
+        cur.suppressions.as_ref(),
+        old.suppressions.as_ref(),
+        cur.regressions.as_deref(),
+        &mut diff,
+    );
+    diff
+}
+
+/// A rise or a new key needs an exact `regressions` record; an adopted section
+/// cannot be deleted; the first adoption of a section the base lacks is
+/// accepted, and said so.
+fn compare_section(
+    what: &str,
+    cur: Option<&BTreeMap<String, Value>>,
+    old: Option<&BTreeMap<String, Value>>,
+    records: Option<&[Regression]>,
+    diff: &mut SectionDiff,
+) {
+    match (cur, old) {
+        (None, Some(_)) => diff.offenders.push(format!(
+            "{what}: the adopted section was deleted; an adopted section stays"
+        )),
+        (Some(_), None) => diff
+            .notes
+            .push(format!("ok: {what} is adopted for the first time")),
+        (Some(cur), Some(old)) => {
+            let cur = section_counts(cur);
+            let old = section_counts(old);
+            for (key, &count) in &cur {
+                let was = old.get(key).copied();
+                let grew = was.is_none_or(|was| count > was);
+                if grew && !has_regression(records, what, key, was.map(|v| v as f64), count as f64)
+                {
+                    let from = was.map_or_else(|| "absent".to_string(), |v| v.to_string());
+                    diff.offenders
+                        .push(format!("{what} {key} ({from} -> {count})"));
+                }
+            }
+        }
+        (None, None) => {}
+    }
 }
 
 fn compare_coverage(cur: &BaselineV2, old: &BaselineV2) -> Vec<String> {
@@ -1214,9 +1513,9 @@ mod tests {
         assert!(
             parse_and_validate(r#"{"version":1,"crate":"demo","functions":{}}"#, &cfg).is_err()
         );
-        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\"k\": 1},\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": 1\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
         assert!(parse_and_validate(esc, &cfg).is_ok());
-        let bad_lint = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\"k\": \"oops\"},\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let bad_lint = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": \"oops\"\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
         assert!(parse_and_validate(bad_lint, &cfg).is_err());
         let bad_entry =
             "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    123\n  }\n}\n";
@@ -1284,7 +1583,7 @@ mod tests {
         }
         assert!(super::has_colon_digits(":5") && super::has_colon_digits("f:5"));
         assert!(!super::has_colon_digits("Type::5"));
-        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\": 1,\n    \"src/fake.rs::clippy::f\": 9\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"regressions\": [\n    {\n      \"kind\": \"lints\",\n      \"key\": \"src/a.rs::clippy::todo\",\n      \"from\": 1,\n      \"to\": 2,\n      \"reason\": \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\",\n      \"owner\": \"o\",\n      \"date\": \"2026-01-01\"\n    }\n  ],\n  \"lints\": {\n    \"src/fake.rs::clippy::f\": 9\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
         assert!(parse_and_validate(nested_fake, &cfg_for("demo")).is_ok());
         assert!(super::gate_passed(
             &json!({"ok": true, "exit_code": 0, "dry_run": false})

@@ -125,7 +125,10 @@ fn enable_gate_layers(doc: &mut Value) {
     if let Some(layers) = doc.pointer_mut("/layers").and_then(Value::as_array_mut) {
         for layer in layers {
             let on = layer.get("id").and_then(Value::as_str).is_some_and(|id| {
-                matches!(id, "coverage" | "crap" | "security-advisory" | "property")
+                matches!(
+                    id,
+                    "static-lint" | "coverage" | "crap" | "security-advisory" | "property"
+                )
             });
             if let Some(map) = layer.as_object_mut() {
                 map.insert("enabled".into(), json!(on));
@@ -261,6 +264,50 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn disable_static_lint(f: &Fixture) {
+    edit_yaml(f, |doc| {
+        if let Some(layers) = doc.pointer_mut("/layers").and_then(Value::as_array_mut) {
+            for layer in layers {
+                if layer.get("id").and_then(Value::as_str) == Some("static-lint") {
+                    if let Some(map) = layer.as_object_mut() {
+                        map.insert("enabled".into(), json!(false));
+                    }
+                }
+            }
+        }
+    });
+}
+fn ledger_path(f: &Fixture) -> PathBuf {
+    f.repo.join("rust-tops-baseline.json")
+}
+fn ledger_doc(f: &Fixture) -> Value {
+    serde_json::from_str(&fs::read_to_string(ledger_path(f)).expect("read ledger")).expect("json")
+}
+fn write_ledger(f: &Fixture, value: &Value) {
+    write_json(&ledger_path(f), value);
+}
+fn section_get<'a>(doc: &'a Value, name: &str, key: &str) -> Option<&'a Value> {
+    doc.get(name)
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(key))
+}
+fn section_mut<'a>(doc: &'a mut Value, name: &str) -> &'a mut serde_json::Map<String, Value> {
+    doc.get_mut(name)
+        .and_then(Value::as_object_mut)
+        .expect("section object")
+}
+fn put(doc: &mut Value, name: &str, value: Value) {
+    doc.as_object_mut()
+        .expect("object")
+        .insert(name.to_string(), value);
+}
+fn base_ledger() -> Value {
+    json!({"version": 2, "crate": "demo", "functions": {}})
+}
+fn commit(f: &Fixture, msg: &str) {
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-q", "-m", msg]);
+}
 fn disable_crap(f: &Fixture) {
     edit_yaml(f, |doc| {
         if let Some(layers) = doc.pointer_mut("/layers").and_then(Value::as_array_mut) {
@@ -676,6 +723,7 @@ fn layer_verdict(f: &Fixture, id: &str) -> Option<String> {
 fn a_corrupt_ledger_does_not_fail_when_nothing_is_judged() {
     let f = fixture_with_class("corrupt-none", "workspace-root", Layout::Single);
     disable_crap(&f);
+    disable_static_lint(&f);
     write_reports(&f, 100, &[("./src/a.rs", "ok", 1.0)]);
     fs::write(f.repo.join("rust-tops-baseline.json"), "{").expect("write");
     let (out, text) = tops(&f, &["gate"]);
@@ -1012,4 +1060,280 @@ fn refresh_refuses_a_coverage_drop_or_new_below_floor_file() {
     assert!(text.contains("src/new.rs"), "{text}");
     let after = fs::read_to_string(f.repo.join("rust-tops-baseline.json")).expect("v2");
     assert_eq!(before, after, "file untouched");
+}
+
+#[test]
+fn init_writes_both_ratchet_sections_even_when_empty() {
+    let f = fixture("g2-init-sections", Layout::Single);
+    write_reports(&f, 100, &[]);
+    assert_eq!(
+        tops(&f, &["gate"]).0.status.code(),
+        Some(1),
+        "no baseline yet"
+    );
+    let (out, text) = tops(&f, &["baseline", "--init"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let doc = ledger_doc(&f);
+    assert_eq!(doc.get("lints"), Some(&json!({})), "{doc}");
+    let suppressions = doc
+        .get("suppressions")
+        .and_then(Value::as_object)
+        .expect("an adopted suppressions section");
+    assert!(
+        suppressions
+            .keys()
+            .all(|key| key == ".cargo-crap.toml::exclude"),
+        "only the kit's own excludes are recorded: {doc}"
+    );
+}
+
+#[test]
+fn init_refuses_when_static_lint_did_not_run() {
+    let f = fixture("g2-init-nolint", Layout::Single);
+    write_reports(&f, 100, &[]);
+    disable_static_lint(&f);
+    tops(&f, &["gate"]);
+    let (out, text) = tops(&f, &["baseline", "--init"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("static-lint"), "{text}");
+    assert!(!ledger_path(&f).exists(), "no ledger is written");
+}
+
+#[test]
+fn init_refuses_when_the_artifacts_are_missing() {
+    let f = fixture("g2-init-noart", Layout::Single);
+    write_reports(&f, 100, &[]);
+    tops(&f, &["gate"]);
+    fs::remove_file(f.repo.join("target/rust-tops/lints.json")).expect("remove lints");
+    let (out, text) = tops(&f, &["baseline", "--init"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("lints.json"), "{text}");
+    assert!(!ledger_path(&f).exists(), "no ledger is written");
+}
+
+#[test]
+fn refresh_adopts_absent_sections_lowers_counts_and_removes_stale_keys() {
+    let f = fixture("g2-refresh", Layout::Single);
+    write_reports(&f, 100, &[]);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    fs::write(f.repo.join("src/a.rs"), "#![allow(clippy::todo)]\n").expect("a");
+    commit(&f, "one suppression");
+    write_ledger(&f, &base_ledger());
+    let (gate, gate_text) = tops(&f, &["gate"]);
+    assert_eq!(gate.status.code(), Some(0), "{gate_text}");
+    let (out, text) = tops(&f, &["baseline"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let doc = ledger_doc(&f);
+    assert_eq!(
+        section_get(&doc, "suppressions", "src/a.rs::allow(clippy::todo)"),
+        Some(&json!(1)),
+        "{doc}"
+    );
+    assert_eq!(doc.get("lints"), Some(&json!({})), "{doc}");
+
+    let mut doc = ledger_doc(&f);
+    section_mut(&mut doc, "suppressions").insert("src/a.rs::allow(clippy::todo)".into(), json!(3));
+    section_mut(&mut doc, "suppressions")
+        .insert("src/gone.rs::allow(clippy::panic)".into(), json!(2));
+    write_ledger(&f, &doc);
+    let (gate, gate_text) = tops(&f, &["gate"]);
+    assert_eq!(gate.status.code(), Some(0), "{gate_text}");
+    let (out, text) = tops(&f, &["baseline"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let doc = ledger_doc(&f);
+    assert_eq!(
+        section_get(&doc, "suppressions", "src/a.rs::allow(clippy::todo)"),
+        Some(&json!(1)),
+        "lowered to the census: {doc}"
+    );
+    assert!(
+        section_get(&doc, "suppressions", "src/gone.rs::allow(clippy::panic)").is_none(),
+        "the stale key is removed: {doc}"
+    );
+}
+
+#[test]
+fn refresh_refuses_a_rise_and_keeps_the_file_byte_identical() {
+    let f = fixture("g2-refresh-rise", Layout::Single);
+    write_reports(&f, 100, &[]);
+    write_ledger(&f, &base_ledger());
+    assert_eq!(tops(&f, &["gate"]).0.status.code(), Some(0));
+    assert_eq!(tops(&f, &["baseline"]).0.status.code(), Some(0));
+    let before = fs::read_to_string(ledger_path(&f)).expect("ledger");
+    write_json(
+        &f.repo.join("target/rust-tops/suppressions.json"),
+        &json!({"src/new.rs::allow(clippy::panic)": 2}),
+    );
+    let (out, text) = tops(&f, &["baseline"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("not in baseline"), "{text}");
+    let after = fs::read_to_string(ledger_path(&f)).expect("ledger");
+    assert_eq!(before, after, "the ledger stays byte-identical");
+}
+
+#[test]
+fn check_rejects_a_deleted_adopted_section() {
+    let f = fixture("g2-check-del", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "suppressions",
+        json!({"src/a.rs::allow(clippy::todo)": 1}),
+    );
+    write_ledger(&f, &doc);
+    commit(&f, "adopt suppressions");
+    write_ledger(&f, &base_ledger());
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("deleted"), "{text}");
+}
+
+#[test]
+fn check_accepts_the_first_adoption_and_says_so() {
+    let f = fixture("g2-check-adopt", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    write_ledger(&f, &base_ledger());
+    commit(&f, "pre-2.4 ledger");
+    let mut doc = base_ledger();
+    put(&mut doc, "lints", json!({}));
+    put(
+        &mut doc,
+        "suppressions",
+        json!({"src/a.rs::allow(clippy::todo)": 1}),
+    );
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("adopted for the first time"), "{text}");
+}
+
+fn rise_records() -> Value {
+    json!([
+        {
+            "kind": "suppressions",
+            "key": "src/a.rs::allow(clippy::todo)",
+            "from": 1,
+            "to": 2,
+            "reason": "one more suppression while the helper lands",
+            "owner": "demo",
+            "date": "2026-01-01"
+        },
+        {
+            "kind": "suppressions",
+            "key": "src/b.rs::allow(clippy::panic)",
+            "from": null,
+            "to": 1,
+            "reason": "new module's single suppression",
+            "owner": "demo",
+            "date": "2026-01-01"
+        }
+    ])
+}
+
+#[test]
+fn check_rejects_a_rise_or_a_new_key_unless_a_record_covers_it() {
+    let f = fixture("g2-check-rise", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "suppressions",
+        json!({"src/a.rs::allow(clippy::todo)": 1}),
+    );
+    write_ledger(&f, &doc);
+    commit(&f, "adopt one suppression");
+    let mut doc = ledger_doc(&f);
+    section_mut(&mut doc, "suppressions").insert("src/a.rs::allow(clippy::todo)".into(), json!(2));
+    section_mut(&mut doc, "suppressions").insert("src/b.rs::allow(clippy::panic)".into(), json!(1));
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("src/a.rs::allow(clippy::todo) (1 -> 2)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("src/b.rs::allow(clippy::panic) (absent -> 1)"),
+        "{text}"
+    );
+
+    put(&mut doc, "regressions", rise_records());
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+#[test]
+fn check_rejects_non_canonical_layout_zero_counts_and_unknown_keys() {
+    let f = fixture("g2-check-form", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    write_ledger(&f, &base_ledger());
+    commit(&f, "empty ledger");
+
+    let mut doc = base_ledger();
+    put(&mut doc, "lints", json!({"not-a-key": 1}));
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("<rel-file>::<lint>"), "{text}");
+
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "suppressions",
+        json!({"src/a.rs::deny(clippy::todo)": 1}),
+    );
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("allow(<lint>)"), "{text}");
+
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "suppressions",
+        json!({"src/a.rs::allow(clippy::todo)": 0}),
+    );
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("suppressions") || text.contains("0"),
+        "{text}"
+    );
+
+    let raw = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {},\n  \"lints\": {\"src/a.rs::clippy::todo\": 1}\n}\n";
+    fs::write(ledger_path(&f), raw).expect("ledger");
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("one entry per line"), "{text}");
+}
+
+#[test]
+fn kit_ledger_adopts_both_sections_and_keeps_its_crap_entries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let raw = fs::read_to_string(root.join("rust-tops-baseline.json")).expect("kit ledger");
+    let doc: Value = serde_json::from_str(&raw).expect("json");
+    let functions = doc
+        .get("functions")
+        .and_then(Value::as_object)
+        .expect("functions");
+    assert_eq!(functions.len(), 27, "the kit's CRAP entries stay at 27");
+    assert!(
+        functions
+            .values()
+            .all(|value| value.as_f64().is_some_and(|score| score > 6.0)),
+        "every CRAP entry stays over the cap"
+    );
+    let lints = doc
+        .get("lints")
+        .and_then(Value::as_object)
+        .expect("an adopted lints section");
+    assert!(lints.values().all(|v| v.as_u64().is_some_and(|c| c >= 1)));
+    let suppressions = doc
+        .get("suppressions")
+        .and_then(Value::as_object)
+        .expect("an adopted suppressions section");
+    assert!(!suppressions.is_empty(), "the kit's census is recorded");
 }
