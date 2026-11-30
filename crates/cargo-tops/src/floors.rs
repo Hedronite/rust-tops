@@ -829,7 +829,7 @@ mod tests {
         let baseline_path = baseline::path(&dir, &cfg(None, None));
         fs::write(
             &baseline_path,
-            serde_json::to_string_pretty(&v2).expect("json"),
+            crate::baseline::canonical_bytes(&v2).expect("json"),
         )
         .expect("baseline");
         let report = dir.join("target/rust-tops");
@@ -894,7 +894,7 @@ mod tests {
         };
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            serde_json::to_string_pretty(&v2_supp).expect("json"),
+            crate::baseline::canonical_bytes(&v2_supp).expect("json"),
         )
         .expect("baseline");
         let report = dir.join("target/rust-tops");
@@ -937,7 +937,7 @@ mod tests {
         };
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            serde_json::to_string_pretty(&v2_two).expect("json"),
+            crate::baseline::canonical_bytes(&v2_two).expect("json"),
         )
         .expect("baseline");
         let report = dir.join("target/rust-tops");

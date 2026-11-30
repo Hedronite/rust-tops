@@ -283,8 +283,76 @@ fn ledger_path(f: &Fixture) -> PathBuf {
 fn ledger_doc(f: &Fixture) -> Value {
     serde_json::from_str(&fs::read_to_string(ledger_path(f)).expect("read ledger")).expect("json")
 }
+/// The field order and layout the tool's own writer emits.
+const LEDGER_ORDER: [&str; 8] = [
+    "version",
+    "crate",
+    "functions",
+    "coverage",
+    "lints",
+    "suppressions",
+    "exemptions",
+    "regressions",
+];
+
+const RECORD_ORDER: [&str; 7] = ["kind", "key", "from", "to", "reason", "owner", "date"];
+
+/// A number prints as the tool writes it: `10` for a whole value, `1.5` else.
+fn number_text(inner: &Value) -> String {
+    match inner.as_f64() {
+        Some(number) => number.to_string(),
+        None => serde_json::to_string(inner).expect("json"),
+    }
+}
+
+fn records_block(value: &Value) -> String {
+    let mut out = String::from("[");
+    for (index, record) in value.as_array().expect("records").iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("\n  {");
+        let obj = record.as_object().expect("record");
+        let mut first = true;
+        for name in RECORD_ORDER {
+            let Some(inner) = obj.get(name) else {
+                continue;
+            };
+            out.push_str(if first { "\n" } else { ",\n" });
+            first = false;
+            out.push_str(&format!("    \"{name}\": {}", number_text(inner)));
+        }
+        out.push_str("\n  }");
+    }
+    out.push_str("\n]");
+    out
+}
+
+fn canonical_text(value: &Value) -> String {
+    let obj = value.as_object().expect("ledger object");
+    let mut fields: Vec<String> = Vec::new();
+    for name in LEDGER_ORDER {
+        let Some(inner) = obj.get(name) else {
+            continue;
+        };
+        let block = match name {
+            "regressions" => records_block(inner),
+            _ => serde_json::to_string_pretty(inner).expect("json"),
+        };
+        fields.push(format!("  \"{name}\": {}", block.replace('\n', "\n  ")));
+    }
+    format!("{{\n{}\n}}\n", fields.join(",\n"))
+}
+
+fn write_ledger_at(path: &Path, value: &Value) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("ledger dir");
+    }
+    fs::write(path, canonical_text(value)).expect("ledger");
+}
+
 fn write_ledger(f: &Fixture, value: &Value) {
-    write_json(&ledger_path(f), value);
+    fs::write(ledger_path(f), canonical_text(value)).expect("ledger");
 }
 fn section_get<'a>(doc: &'a Value, name: &str, key: &str) -> Option<&'a Value> {
     doc.get(name)
@@ -397,7 +465,7 @@ fn refresh_lowers_and_removes_after_pass() {
     let v2_path = f.repo.join("rust-tops-baseline.json");
     let seeded: Value =
         serde_json::from_str(&fs::read_to_string(&v2_path).expect("v2")).expect("json");
-    write_json(&v2_path, &seeded);
+    write_ledger_at(&v2_path, &seeded);
 
     write_reports(
         &f,
@@ -452,7 +520,7 @@ fn check_rejects_under_cap_and_line_numbers() {
     let f = fixture("check-form", Layout::Single);
     git(&f.repo, &["init", "-q", "-b", "main"]);
     let v2_path = f.repo.join("rust-tops-baseline.json");
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 10.0}}),
     );
@@ -464,7 +532,7 @@ fn check_rejects_under_cap_and_line_numbers() {
         "clean"
     );
 
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::at": 6.0}}),
     );
@@ -474,7 +542,7 @@ fn check_rejects_under_cap_and_line_numbers() {
         "at cap"
     );
 
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs:9::alpha": 10.0}}),
     );
@@ -489,7 +557,7 @@ fn check_rejects_under_cap_and_line_numbers() {
 fn check_rejects_capless_workspace_root_with_nonempty_functions() {
     let ws = fixture_with_class("check-ws", "workspace-root", Layout::Single);
     git(&ws.repo, &["init", "-q", "-b", "main"]);
-    write_json(
+    write_ledger_at(
         &ws.repo.join("rust-tops-baseline.json"),
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::any": 10.0}}),
     );
@@ -505,7 +573,7 @@ fn check_catches_moved_ledger_bypass() {
     let f = fixture("check-moved", Layout::Single);
     git(&f.repo, &["init", "-q", "-b", "main"]);
     let v2_path = f.repo.join("rust-tops-baseline.json");
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 10.0}}),
     );
@@ -532,14 +600,14 @@ fn check_requires_exact_regression_records() {
     let f = fixture("check-reg", Layout::Single);
     git(&f.repo, &["init", "-q", "-b", "main"]);
     let v2_path = f.repo.join("rust-tops-baseline.json");
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 10.0}}),
     );
     git(&f.repo, &["add", "-A"]);
     git(&f.repo, &["commit", "-q", "-m", "base"]);
 
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({
             "version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 12.0},
@@ -552,7 +620,7 @@ fn check_requires_exact_regression_records() {
         "stale from rejected"
     );
 
-    write_json(
+    write_ledger_at(
         &v2_path,
         &json!({
             "version": 2, "crate": "demo",
@@ -573,7 +641,7 @@ fn check_fails_closed_on_unparseable_base_config() {
     let good_yaml = fs::read_to_string(f.repo.join("rust-tops.yaml")).expect("read good yaml");
     git(&f.repo, &["init", "-q", "-b", "main"]);
     fs::write(f.repo.join("rust-tops.yaml"), "[not valid yaml").expect("bad yaml");
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &json!({"version": 2, "crate": "demo", "functions": {}}),
     );
@@ -645,7 +713,7 @@ fn check_accepts_first_ledger_when_base_has_no_ledger_or_yaml() {
     git(&f.repo, &["commit", "-q", "-m", "initial"]);
 
     fs::write(f.repo.join("rust-tops.yaml"), good_yaml).expect("restore yaml");
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 10.0}}),
     );
@@ -779,7 +847,7 @@ fn coverage_only_refresh_raises_coverage_and_keeps_functions() {
         "functions",
         Some(json!({"src/a.rs::kept": 9.0})),
     );
-    write_json(&f.repo.join("rust-tops-baseline.json"), &doc);
+    write_ledger_at(&f.repo.join("rust-tops-baseline.json"), &doc);
     write_reports(&f, 90, &[("./src/a.rs", "stale", 20.0)]);
     assert_eq!(tops(&f, &["gate"]).0.status.code(), Some(0), "listed");
     plant_stale_crap(&f, "stale", 20.0);
@@ -867,7 +935,7 @@ fn rt_l12_drop_fails_and_refresh_raises_toward_the_floor() {
 fn git_seeded(name: &str, ledger: &Value) -> Fixture {
     let f = fixture(name, Layout::Single);
     git(&f.repo, &["init", "-q", "-b", "main"]);
-    write_json(&f.repo.join("rust-tops-baseline.json"), ledger);
+    write_ledger_at(&f.repo.join("rust-tops-baseline.json"), ledger);
     git(&f.repo, &["add", "-A"]);
     git(&f.repo, &["commit", "-q", "-m", "base"]);
     f
@@ -895,7 +963,7 @@ fn check_rejects_coverage_at_or_above_the_floor() {
         Some(0),
         "clean"
     );
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &cov_ledger(&json!({"crate_line": 95.0}), None),
     );
@@ -910,7 +978,7 @@ fn check_rejects_coverage_at_or_above_the_floor() {
 fn check_rejects_coverage_drops_without_a_record() {
     let f = git_seeded("check-cov-drop", &cov_ledger(&below_floor_cov(), None));
     let dropped = json!({"crate_line": 70.0, "crate_region": 80.0, "files": {"src/a.rs": 60.0, "src/b.rs": 50.0}});
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &cov_ledger(&dropped, None),
     );
@@ -931,7 +999,7 @@ fn check_accepts_exact_coverage_regressions_and_rejects_wrong_kind() {
         {"kind": "coverage.files", "key": "src/a.rs", "from": 70.0, "to": 60.0, "reason": "r", "owner": "o", "date": "2026-11-27"},
         {"kind": "coverage.files", "key": "src/b.rs", "from": null, "to": 50.0, "reason": "r", "owner": "o", "date": "2026-11-27"}
     ]);
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &cov_ledger(&dropped, Some(recs)),
     );
@@ -941,7 +1009,7 @@ fn check_accepts_exact_coverage_regressions_and_rejects_wrong_kind() {
         "matched"
     );
     let wrong = json!([{"kind": "functions", "key": "crate_line", "from": 80.0, "to": 70.0, "reason": "r", "owner": "o", "date": "2026-11-27"}]);
-    write_json(
+    write_ledger_at(
         &f.repo.join("rust-tops-baseline.json"),
         &cov_ledger(&dropped, Some(wrong)),
     );
@@ -956,7 +1024,7 @@ fn check_accepts_exact_coverage_regressions_and_rejects_wrong_kind() {
 fn check_rejects_coverage_when_floor_unset() {
     let ws = fixture_with_class("check-cov-unset", "workspace-root", Layout::Single);
     git(&ws.repo, &["init", "-q", "-b", "main"]);
-    write_json(
+    write_ledger_at(
         &ws.repo.join("rust-tops-baseline.json"),
         &cov_ledger(&json!({"crate_line": 80.0}), None),
     );
@@ -1489,4 +1557,127 @@ fn a_refresh_refusal_exits_one_and_names_a_dry_run() {
     let (out, text) = tops(&f, &["baseline"]);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("lints.json"), "{text}");
+}
+
+fn layout_only_cases(good: &str) -> Vec<(&'static str, String)> {
+    let reordered_top = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"suppressions\": {\n    \"src/a.rs::allow(clippy::todo)\": 1,\n    \"src/b.rs::expect(dead_code)\": 2\n  },\n  \"functions\": {}\n}\n";
+    let reordered_section = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {},\n  \"suppressions\": {\n    \"src/b.rs::expect(dead_code)\": 2,\n    \"src/a.rs::allow(clippy::todo)\": 1\n  }\n}\n";
+    vec![
+        (
+            "tab indentation",
+            good.replace("  \"crate\"", "\t\"crate\""),
+        ),
+        ("blank line", good.replacen("{\n", "{\n\n", 1)),
+        (
+            "missing final newline",
+            good.trim_end_matches('\n').to_string(),
+        ),
+        ("extra final newline", format!("{good}\n")),
+        ("crlf", good.replace('\n', "\r\n")),
+        ("byte-order mark", format!("\u{feff}{good}")),
+        ("reordered top-level keys", reordered_top.to_string()),
+        ("reordered section keys", reordered_section.to_string()),
+        ("compact separators", good.replace(",\n", ",")),
+    ]
+}
+
+#[test]
+fn check_rejects_a_layout_only_a_byte_comparison_catches() {
+    let f = fixture("g2-check-bytes", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "suppressions",
+        json!({
+            "src/a.rs::allow(clippy::todo)": 1,
+            "src/b.rs::expect(dead_code)": 2
+        }),
+    );
+    write_ledger(&f, &doc);
+    commit(&f, "canonical ledger");
+    let good = fs::read_to_string(ledger_path(&f)).expect("ledger");
+    let (code, text) = check_raw(&f, &good);
+    assert_eq!(code, Some(0), "the control passes: {text}");
+    for (name, raw) in layout_only_cases(&good) {
+        let (code, text) = check_raw(&f, &raw);
+        assert_eq!(code, Some(1), "{name} passed: {text}");
+        assert!(
+            text.contains("canonical")
+                || text.contains("sorted")
+                || text.contains("LF")
+                || text.contains("one space")
+                || text.contains("not valid JSON")
+                || text.contains("one value per line"),
+            "{name}: {text}"
+        );
+    }
+}
+
+fn unicode_fixture(name: &str) -> Fixture {
+    let f = fixture(name, Layout::Single);
+    fs::create_dir_all(f.repo.join("src")).expect("src");
+    fs::write(f.repo.join("src/é.rs"), "pub fn ok() {}\n").expect("unicode source");
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let mut doc = base_ledger();
+    put(
+        &mut doc,
+        "lints",
+        json!({"src/e.rs::clippy::unwrap_used": 1}),
+    );
+    write_ledger(&f, &doc);
+    commit(&f, "ascii key only");
+    f
+}
+
+#[test]
+fn a_unicode_path_is_a_key_like_any_other() {
+    let f = unicode_fixture("g2-check-unicode");
+    let mut doc = ledger_doc(&f);
+    section_mut(&mut doc, "lints").insert("src/é.rs::clippy::unwrap_used".into(), json!(1));
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "a new key, judged: {text}");
+    assert!(
+        text.contains("src/é.rs::clippy::unwrap_used (absent -> 1)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_unicode_key_round_trips_through_a_record() {
+    let f = unicode_fixture("g2-check-unicode-record");
+    let mut doc = ledger_doc(&f);
+    section_mut(&mut doc, "lints").insert("src/é.rs::clippy::unwrap_used".into(), json!(1));
+    put(
+        &mut doc,
+        "regressions",
+        json!([{
+            "kind": "lints",
+            "key": "src/é.rs::clippy::unwrap_used",
+            "from": null,
+            "to": 1,
+            "reason": "the non-ASCII module's one suppression",
+            "owner": "demo",
+            "date": "2026-01-01"
+        }]),
+    );
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "covered by a record: {text}");
+}
+
+#[test]
+fn a_case_different_path_is_a_different_key() {
+    let f = unicode_fixture("g2-check-case");
+    let mut doc = ledger_doc(&f);
+    section_mut(&mut doc, "lints").insert("src/E.rs::clippy::unwrap_used".into(), json!(1));
+    write_ledger(&f, &doc);
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a case-different path is a different key: {text}"
+    );
+    assert!(text.contains("src/E.rs::clippy::unwrap_used"), "{text}");
 }

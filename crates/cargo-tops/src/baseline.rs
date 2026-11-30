@@ -37,7 +37,9 @@ pub(crate) enum Mode {
 pub(crate) struct Regression {
     pub kind: String,
     pub key: String,
+    #[serde(serialize_with = "serialize_opt_number")]
     pub from: Option<f64>,
+    #[serde(serialize_with = "serialize_number")]
     pub to: f64,
     pub reason: String,
     pub owner: String,
@@ -83,6 +85,29 @@ pub(crate) fn command(
 }
 
 /// Loads and validates a v2 ledger.
+/// A count prints as an integer when it is whole, so a hand-written `1` and the
+/// writer's byte agree; a CRAP score keeps its fraction.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the branch only runs for a whole finite float"
+)]
+fn serialize_number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    match value.is_finite() && value.fract() == 0.0 {
+        true => serializer.serialize_i64(value.trunc() as i64),
+        false => serializer.serialize_f64(*value),
+    }
+}
+
+fn serialize_opt_number<S: serde::Serializer>(
+    value: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(number) => serialize_number(number, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 pub(crate) fn read_v2(ledger: &Path, cfg: &TopsConfig) -> Result<BaselineV2, String> {
     let raw = fs::read_to_string(ledger)
         .map_err(|err| format!("baseline {}: {err}", ledger.display()))?;
@@ -153,6 +178,73 @@ fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), Strin
 }
 
 /// `lints`: `<rel-file>::<lint>` keys, one per line, no zero counts.
+/// The exact bytes `--init` and refresh write: the ledger struct through the
+/// one serializer, two-space pretty, one trailing newline.
+pub(crate) fn canonical_bytes(v2: &BaselineV2) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(v2).map_err(|err| err.to_string())?;
+    Ok(format!("{text}\n"))
+}
+
+/// Byte equality with the canonical form. The per-line checks above give the
+/// precise rule for a bad key or line; this catch-all sees what they cannot:
+/// tab or mixed indentation, a blank line, a missing or extra final newline,
+/// a byte-order mark and a different field order.
+fn check_canonical_bytes(raw: &str, v2: &BaselineV2) -> Result<(), String> {
+    let want = canonical_bytes(v2)?;
+    if raw == want {
+        return Ok(());
+    }
+    let sha = blob_sha(&want).unwrap_or_else(|| "unavailable (git)".to_string());
+    Err(format!(
+        "the ledger is not in canonical form: {}; the canonical form is {} bytes, blob sha {sha}",
+        first_difference(raw, &want),
+        want.len()
+    ))
+}
+
+/// The first line that differs, 1-based, with both texts.
+fn first_difference(raw: &str, want: &str) -> String {
+    let found: Vec<&str> = raw.lines().collect();
+    let expected: Vec<&str> = want.lines().collect();
+    for (index, (got, want)) in found.iter().zip(expected.iter()).enumerate() {
+        if got != want {
+            return format!("line {}: found {got:?}, expected {want:?}", index + 1);
+        }
+    }
+    match found.len().cmp(&expected.len()) {
+        std::cmp::Ordering::Less => format!(
+            "line {}: the file ends early; expected {:?}",
+            found.len() + 1,
+            expected.get(found.len()).copied().unwrap_or("")
+        ),
+        std::cmp::Ordering::Greater => format!(
+            "line {}: unexpected trailing text {:?}",
+            expected.len() + 1,
+            found.get(expected.len()).copied().unwrap_or("")
+        ),
+        std::cmp::Ordering::Equal => "the final newline differs".to_string(),
+    }
+}
+
+/// The canonical text's git blob sha, so a failure is reproducible with
+/// `git hash-object --stdin`; `None` when git is not on PATH.
+fn blob_sha(text: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(text.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// Line endings and the two scalar lines, in canonical form.
 fn check_scalar_lines(raw: &str, v2: &BaselineV2) -> Result<(), String> {
     if raw.contains('\r') {
@@ -525,8 +617,8 @@ fn write_v2(out: &Path, v2: &BaselineV2) -> Result<()> {
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let text = serde_json::to_string_pretty(v2)?;
-    fs::write(out, format!("{text}\n")).with_context(|| format!("write {}", out.display()))
+    let text = canonical_bytes(v2).map_err(|err| anyhow!(err))?;
+    fs::write(out, text).with_context(|| format!("write {}", out.display()))
 }
 
 fn read_report(report_dir: &Path) -> Result<Value> {
@@ -1135,7 +1227,9 @@ fn next_functions(
 fn validate_local_v2(cur_path: &Path, cfg: &TopsConfig) -> Result<Option<BaselineV2>> {
     let cur_raw = fs::read_to_string(cur_path)
         .map_err(|err| anyhow!("read {}: {err}", cur_path.display()))?;
-    let cur = match parse_and_validate(&cur_raw, cfg) {
+    let cur = match parse_and_validate(&cur_raw, cfg)
+        .and_then(|v2| check_canonical_bytes(&cur_raw, &v2).map(|()| v2))
+    {
         Ok(v2) => v2,
         Err(err) => {
             eprintln!("error: baseline {}: {err}", cur_path.display());
@@ -1581,6 +1675,34 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_count_prints_as_an_integer() {
+        let rec = super::Regression {
+            kind: "lints".into(),
+            key: "k".into(),
+            from: Some(2.0),
+            to: 3.0,
+            reason: "r".into(),
+            owner: "o".into(),
+            date: "2026-01-01".into(),
+        };
+        let text = serde_json::to_string(&rec).expect("json");
+        assert!(
+            text.contains("\"from\":2") && text.contains("\"to\":3"),
+            "{text}"
+        );
+        let frac = super::Regression {
+            from: None,
+            to: 2.5,
+            ..rec
+        };
+        let text = serde_json::to_string(&frac).expect("json");
+        assert!(
+            text.contains("\"from\":null") && text.contains("\"to\":2.5"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn the_two_scalar_lines_are_canonical() {
         for raw in [
             "{\n  \"version\": 2,\n  \"crate\":\"demo\",\n  \"functions\": {}\n}\n",
@@ -1743,9 +1865,9 @@ mod tests {
         assert!(
             parse_and_validate(r#"{"version":1,"crate":"demo","functions":{}}"#, &cfg).is_err()
         );
-        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": 1\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let esc = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  },\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": 1\n  }\n}\n";
         assert!(parse_and_validate(esc, &cfg).is_ok());
-        let bad_lint = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": \"oops\"\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let bad_lint = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  },\n  \"lints\": {\n    \"src/a.rs::clippy::todo\": \"oops\"\n  }\n}\n";
         assert!(parse_and_validate(bad_lint, &cfg).is_err());
         let bad_entry =
             "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    123\n  }\n}\n";
@@ -1813,7 +1935,7 @@ mod tests {
         }
         assert!(super::has_colon_digits(":5") && super::has_colon_digits("f:5"));
         assert!(!super::has_colon_digits("Type::5"));
-        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"regressions\": [\n    {\n      \"kind\": \"lints\",\n      \"key\": \"src/a.rs::clippy::todo\",\n      \"from\": 1,\n      \"to\": 2,\n      \"reason\": \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\",\n      \"owner\": \"o\",\n      \"date\": \"2026-01-01\"\n    }\n  ],\n  \"lints\": {\n    \"src/fake.rs::clippy::f\": 9\n  },\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  }\n}\n";
+        let nested_fake = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    \"src/a.rs::a\": 8.0\n  },\n  \"lints\": {\n    \"src/fake.rs::clippy::f\": 9\n  },\n  \"regressions\": [\n    {\n      \"kind\": \"lints\",\n      \"key\": \"src/a.rs::clippy::todo\",\n      \"from\": 1,\n      \"to\": 2,\n      \"reason\": \"fake \\\"functions\\\": {\\\"src/x.rs::bad\\\": 9.0} {\",\n      \"owner\": \"o\",\n      \"date\": \"2026-01-01\"\n    }\n  ]\n}\n";
         assert!(parse_and_validate(nested_fake, &cfg_for("demo")).is_ok());
         assert!(super::gate_passed(
             &json!({"ok": true, "exit_code": 0, "dry_run": false})
