@@ -224,11 +224,22 @@ fn check_canonical_bytes(raw: &str, v2: &BaselineV2) -> Result<(), String> {
 fn first_difference(raw: &str, want: &str) -> String {
     let found: Vec<&str> = raw.lines().collect();
     let expected: Vec<&str> = want.lines().collect();
-    for (index, (got, want)) in found.iter().zip(expected.iter()).enumerate() {
-        if got != want {
-            return format!("line {}: found {got:?}, expected {want:?}", index + 1);
+    let pair = found
+        .iter()
+        .zip(expected.iter())
+        .enumerate()
+        .find(|(_, (got, want))| got != want);
+    match pair {
+        Some((index, (got, want))) => {
+            format!("line {}: found {got:?}, expected {want:?}", index + 1)
         }
+        None => tail_difference(&found, &expected),
     }
+}
+
+/// The shapes a line mismatch cannot see: an early end, trailing text, or the
+/// final newline.
+fn tail_difference(found: &[&str], expected: &[&str]) -> String {
     match found.len().cmp(&expected.len()) {
         std::cmp::Ordering::Less => format!(
             "line {}: the file ends early; expected {:?}",
