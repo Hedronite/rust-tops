@@ -1347,10 +1347,11 @@ fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<Str
 
 /// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
 /// to warn or deny that is missing, set to `allow`, or lowered by a group, a
-/// flag or `--cap-lints allow`, when `enforce` is set. The flags are the ones
-/// cargo applies: `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` when either is set,
-/// else the `[build]`/`[target.*]` rustflags of every `.cargo` config from the
-/// home directory down to the instance.
+/// flag or `--cap-lints allow`, when `enforce` is set. The floor is
+/// fail-closed: it reads `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, and the
+/// `[build]`/`[target.*]` rustflags of both `.cargo` config names from the home
+/// directory down to the instance, and a lowering in any of them fails rather
+/// than model cargo's precedence (LR-L10).
 pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
     if cfg.enforce.is_none() {
         return Vec::new();
