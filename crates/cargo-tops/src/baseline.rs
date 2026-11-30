@@ -1434,6 +1434,77 @@ mod tests {
     }
 
     #[test]
+    fn the_key_forms_name_their_shape() {
+        assert!(super::lint_key_ok("src/a.rs::clippy::unwrap_used"));
+        assert!(super::lint_key_ok("src/a.rs::dead_code"));
+        assert!(!super::lint_key_ok("::clippy::todo"), "no file");
+        assert!(!super::lint_key_ok("src/a.rs::Bad-Lint"), "not snake_case");
+        assert!(!super::lint_key_ok("not-a-key"));
+        assert!(super::suppression_key_ok("src/a.rs::allow(clippy::todo)"));
+        assert!(super::suppression_key_ok("src/a.rs::expect(dead_code)"));
+        assert!(super::suppression_key_ok("src/a.rs::mutants::skip"));
+        assert!(super::suppression_key_ok(".cargo-crap.toml::exclude"));
+        assert!(!super::suppression_key_ok("src/a.rs::deny(clippy::todo)"));
+        assert!(!super::suppression_key_ok("src/a.rs::exclude"));
+        assert!(!super::suppression_key_ok("src/a.rs::allow()"));
+        assert!(super::file_ok("src/a.rs"));
+        assert!(!super::file_ok(""));
+        assert!(!super::file_ok("/abs.rs"));
+        assert!(!super::file_ok("a:b"));
+        assert!(!super::file_ok("src/../a.rs"));
+        assert!(super::lint_ok("clippy::unwrap_used"));
+        assert!(super::lint_ok("dead_code"));
+        assert!(!super::lint_ok(""));
+        assert!(!super::lint_ok("clippy"));
+        assert!(!super::lint_ok("clippy::clippy::x"));
+    }
+
+    #[test]
+    fn a_section_refuses_a_rise() {
+        let old = BTreeMap::from([("src/a.rs::clippy::todo".to_string(), json!(1))]);
+        let risen = super::CountLedger {
+            map: BTreeMap::from([
+                ("src/a.rs::clippy::todo".to_string(), 2),
+                ("src/b.rs::clippy::panic".to_string(), 1),
+            ]),
+        };
+        let (problems, next) = super::next_section("lints", Some(&old), &risen);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(
+            next.and_then(|map| map.get("src/a.rs::clippy::todo").cloned()),
+            None,
+            "a rise is refused, so nothing is written for it"
+        );
+        let lowered = super::CountLedger {
+            map: BTreeMap::from([("src/a.rs::clippy::todo".to_string(), 0)]),
+        };
+        let higher = BTreeMap::from([("src/a.rs::clippy::todo".to_string(), json!(3))]);
+        let (problems, next) = super::next_section("lints", Some(&higher), &lowered);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            next.and_then(|map| map.get("src/a.rs::clippy::todo").cloned()),
+            Some(json!(0)),
+            "a lower census count is written"
+        );
+        let flat = super::CountLedger {
+            map: BTreeMap::from([("src/a.rs::clippy::todo".to_string(), 1)]),
+        };
+        let (problems, _) = super::next_section("lints", Some(&old), &flat);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn compare_counts_ignores_an_unchanged_entry() {
+        let mut diff = super::SectionDiff::default();
+        let section = BTreeMap::from([("src/a.rs::clippy::todo".to_string(), json!(2))]);
+        super::compare_counts("lints", &section, &section, None, &mut diff);
+        assert!(diff.offenders.is_empty(), "{:?}", diff.offenders);
+        let bigger = BTreeMap::from([("src/a.rs::clippy::todo".to_string(), json!(3))]);
+        super::compare_counts("lints", &bigger, &section, None, &mut diff);
+        assert_eq!(diff.offenders.len(), 1, "{:?}", diff.offenders);
+    }
+
+    #[test]
     fn validates_form_line_numbers_sorting_and_single_line() {
         let cfg = cfg_for("demo");
         let good = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {\n    \"src/a.rs::alpha\": 10.0,\n    \"src/b.rs::Type::method\": 12.5\n  }\n}\n";

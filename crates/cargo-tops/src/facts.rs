@@ -1197,7 +1197,6 @@ fn env_flag_var(key: &str) -> bool {
 fn env_flags() -> Vec<FlagOrigin> {
     let vars = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(key, _)| env_flag_var(key))
         .collect();
     env_flags_from(vars)
 }
@@ -1206,6 +1205,7 @@ fn env_flags() -> Vec<FlagOrigin> {
 /// variable every time; each variable's own tokens stay in order, so a
 /// separate `-A` and its lint stay adjacent.
 fn env_flags_from(mut vars: Vec<(String, String)>) -> Vec<FlagOrigin> {
+    vars.retain(|(name, _)| env_flag_var(name));
     vars.sort();
     vars.into_iter()
         .flat_map(|(source, raw)| env_origins(&source, &raw))
@@ -1941,6 +1941,102 @@ mod tests {
         let other = origins("-A clippy::unwrap_used");
         assert!(lint_lowering(&other, "panic").is_none());
     }
+    #[test]
+    fn a_group_covers_only_its_own_lints() {
+        assert!(!group_member("cargo", "unwrap_used"));
+        assert!(!group_member("pedantic", "unwrap_used"));
+        assert!(group_member("pedantic", "needless_pass_by_value"));
+        assert!(group_member("restriction", "unwrap_used"));
+        assert!(!group_member("nursery", "unwrap_used"));
+        assert!(group_member("all", "ptr_arg"));
+        assert!(!group_member("all", "unwrap_used"));
+        assert!(group_member("warnings", "ptr_arg"));
+        assert!(!group_member("warnings", "unwrap_used"));
+        let cargo = origins("-A clippy::cargo");
+        assert_eq!(lint_lowering(&cargo, "unwrap_used"), None);
+        let pedantic = origins("-A clippy::pedantic");
+        assert_eq!(lint_lowering(&pedantic, "unwrap_used"), None);
+        assert!(lint_lowering(&pedantic, "needless_pass_by_value").is_some());
+    }
+
+    #[test]
+    fn an_encoded_only_lowering_names_its_variable() {
+        let vars = vec![(
+            "CARGO_ENCODED_RUSTFLAGS".to_string(),
+            "-A\u{1f}clippy::unwrap_used".to_string(),
+        )];
+        let flags = env_flags_from(vars);
+        let (source, token) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        assert_eq!(source, "CARGO_ENCODED_RUSTFLAGS");
+        assert_eq!(token, "-A clippy::unwrap_used");
+    }
+
+    #[test]
+    fn build_and_target_variables_lower_like_rustflags() {
+        assert!(env_flag_var("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"));
+        assert!(!env_flag_var(
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTDOCFLAGS"
+        ));
+        assert!(!env_flag_var("RUSTDOCFLAGS"));
+        let vars = vec![
+            (
+                "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "CARGO_BUILD_RUSTFLAGS".to_string(),
+                "-D clippy::unwrap_used".to_string(),
+            ),
+        ];
+        let flags = env_flags_from(vars);
+        let (source, _) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        assert_eq!(source, "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS");
+        let build_only = env_flags_from(vec![(
+            "CARGO_BUILD_RUSTFLAGS".to_string(),
+            "-A clippy::unwrap_used".to_string(),
+        )]);
+        assert!(lint_lowering(&build_only, "unwrap_used").is_some());
+    }
+
+    #[test]
+    fn only_cargo_rustflags_variables_are_read() {
+        assert!(!env_flag_var("CARGO_TARGET_FOO"));
+        assert!(!env_flag_var("OTHER_RUSTFLAGS"));
+        let vars = vec![
+            (
+                "CARGO_TARGET_FOO".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "RUSTDOCFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "OTHER_RUSTFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+        ];
+        assert!(
+            lint_lowering(&env_flags_from(vars), "unwrap_used").is_none(),
+            "a variable cargo does not read lowers nothing"
+        );
+    }
+
+    #[test]
+    fn every_table_lint_has_a_group_entry() {
+        for library_only in [true, false] {
+            for lint in crate::strict_lints::enabled_clippy_lints(
+                crate::profiles::TOPS_STRICT,
+                library_only,
+            ) {
+                assert!(
+                    LINT_GROUPS.iter().any(|(name, ..)| *name == lint),
+                    "{lint} needs a LINT_GROUPS entry"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cap_allow_lowers_every_lint() {
         let flags = origins("--cap-lints allow --cap-lints warn");
