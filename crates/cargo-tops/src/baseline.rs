@@ -107,6 +107,9 @@ pub(crate) fn scores_from(v2: &BaselineV2) -> Vec<Score> {
 /// Parses JSON, validates against `baseline.schema.json`, checks crate match,
 /// forbids line numbers, and checks canonical one-entry-per-line sorted keys.
 pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<BaselineV2, String> {
+    if raw.contains('\r') {
+        return Err("line endings must be LF, not CRLF".into());
+    }
     let doc: Value = serde_json::from_str(raw).map_err(|err| format!("not valid JSON: {err}"))?;
     let schema_doc: Value = serde_json::from_str(BASELINE_SCHEMA_JSON)
         .map_err(|err| format!("bundled baseline.schema.json: {err}"))?;
@@ -318,6 +321,9 @@ fn check_object_layout(
     if !want.is_empty() && !body.contains('\n') {
         return Err(format!("non-empty {field} must place one entry per line"));
     }
+    if want.is_empty() && !body.is_empty() {
+        return Err(format!("an empty {field} is `{{}}`, with nothing inside"));
+    }
     let seen = layout_keys(field, body)?;
     if seen != want {
         return Err(format!(
@@ -354,11 +360,21 @@ fn parse_named_entry_line(field: &str, trimmed: &str) -> Result<String, String> 
     };
     let key: String = serde_json::from_str(raw_key)
         .map_err(|err| format!("invalid {field} key {raw_key}: {err}"))?;
-    let _: f64 = serde_json::from_str(raw_val.trim()).map_err(|_| {
+    let value: Value = serde_json::from_str(raw_val.trim()).map_err(|_| {
         format!(
             "{field} entry must have one value per line (found extra content on line: {trimmed})"
         )
     })?;
+    let canonical = format!(
+        "{}: {}",
+        serde_json::to_string(&key).map_err(|err| err.to_string())?,
+        serde_json::to_string(&value).map_err(|err| err.to_string())?
+    );
+    if trimmed != canonical {
+        return Err(format!(
+            "{field} entry must be `{canonical}`, with one space after the colon: {trimmed}"
+        ));
+    }
     Ok(key)
 }
 
@@ -1539,6 +1555,23 @@ mod tests {
         assert!(!super::lint_ok(""));
         assert!(!super::lint_ok("clippy"));
         assert!(!super::lint_ok("clippy::clippy::x"));
+    }
+
+    #[test]
+    fn a_section_line_and_the_line_endings_are_canonical() {
+        let cfg = cfg_for("demo");
+        let compact = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {},\n  \"lints\": {\n    \"src/a.rs::clippy::todo\":1\n  }\n}\n";
+        let err = parse_and_validate(compact, &cfg).expect_err("compact value");
+        assert!(err.contains("one space after the colon"), "{err}");
+        let spaced = compact.replace("\":1", "\":  1");
+        let err = parse_and_validate(&spaced, &cfg).expect_err("double space");
+        assert!(err.contains("one space after the colon"), "{err}");
+        let crlf = compact.replace('\n', "\r\n");
+        let err = parse_and_validate(&crlf, &cfg).expect_err("crlf");
+        assert!(err.contains("LF"), "{err}");
+        let spread = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": { }\n}\n";
+        let err = parse_and_validate(spread, &cfg).expect_err("spread empty");
+        assert!(err.contains("`{}`"), "{err}");
     }
 
     #[test]
