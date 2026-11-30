@@ -107,9 +107,6 @@ pub(crate) fn scores_from(v2: &BaselineV2) -> Vec<Score> {
 /// Parses JSON, validates against `baseline.schema.json`, checks crate match,
 /// forbids line numbers, and checks canonical one-entry-per-line sorted keys.
 pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<BaselineV2, String> {
-    if raw.contains('\r') {
-        return Err("line endings must be LF, not CRLF".into());
-    }
     let doc: Value = serde_json::from_str(raw).map_err(|err| format!("not valid JSON: {err}"))?;
     let schema_doc: Value = serde_json::from_str(BASELINE_SCHEMA_JSON)
         .map_err(|err| format!("bundled baseline.schema.json: {err}"))?;
@@ -156,8 +153,11 @@ fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), Strin
 }
 
 /// `lints`: `<rel-file>::<lint>` keys, one per line, no zero counts.
-/// The two scalar lines, with their canonical spacing.
+/// Line endings and the two scalar lines, in canonical form.
 fn check_scalar_lines(raw: &str, v2: &BaselineV2) -> Result<(), String> {
+    if raw.contains('\r') {
+        return Err("line endings must be LF, not CRLF".into());
+    }
     let crate_line = format!(
         "  \"crate\": {}",
         serde_json::to_string(&v2.crate_name).map_err(|err| err.to_string())?
@@ -321,14 +321,20 @@ fn check_object_layout(
     if !want.is_empty() && !body.contains('\n') {
         return Err(format!("non-empty {field} must place one entry per line"));
     }
-    if want.is_empty() && !body.is_empty() {
-        return Err(format!("an empty {field} is `{{}}`, with nothing inside"));
-    }
+    check_empty_section(field, want, body)?;
     let seen = layout_keys(field, body)?;
     if seen != want {
         return Err(format!(
             "{field} keys must be sorted lexicographically, one entry per line"
         ));
+    }
+    Ok(())
+}
+
+/// An empty section is `{}`, with nothing inside.
+fn check_empty_section(field: &str, want: &[String], body: &str) -> Result<(), String> {
+    if want.is_empty() && !body.is_empty() {
+        return Err(format!("an empty {field} is `{{}}`, with nothing inside"));
     }
     Ok(())
 }
