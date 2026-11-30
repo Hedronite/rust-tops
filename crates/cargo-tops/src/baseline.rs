@@ -655,36 +655,52 @@ fn read_static_artifacts(
     Ok((lints, suppressions))
 }
 
-fn run_init(dir: &Path, cfg: &TopsConfig) -> Result<ExitCode> {
+/// Why `--init` must not write, if it must not.
+fn init_refuse(cfg: &TopsConfig, out: &Path) -> Option<String> {
     if cfg.enforce == Some(Enforce::Advisory) {
-        eprintln!("error: `cargo tops baseline --init` is refused under enforce: advisory");
-        return Ok(ExitCode::from(1));
+        return Some("`cargo tops baseline --init` is refused under enforce: advisory".into());
     }
-    let out = path(dir, cfg);
-    if out.exists() {
-        eprintln!(
-            "error: baseline {} already exists; run `cargo tops baseline` to refresh",
+    out.exists().then(|| {
+        format!(
+            "baseline {} already exists; run `cargo tops baseline` to refresh",
             out.display()
-        );
-        return Ok(ExitCode::from(1));
-    }
-    let (report_dir, report) = artifact_report(dir)?;
-    if let Err(msg) = init_precheck(&report) {
+        )
+    })
+}
+
+fn run_init(dir: &Path, cfg: &TopsConfig) -> Result<ExitCode> {
+    let out = path(dir, cfg);
+    if let Some(msg) = init_refuse(cfg, &out) {
         eprintln!("error: {msg}");
         return Ok(ExitCode::from(1));
     }
-    let judged = judged_from_report(cfg, &report);
-    let functions = init_functions(dir, cfg, &report_dir, judged)?;
-    let coverage = init_coverage(dir, cfg, &report_dir, judged)?;
-    let (lints, suppressions) = match init_static(dir, cfg, &report, &report_dir) {
-        Ok(pair) => pair,
+    let (report_dir, report) = artifact_report(dir)?;
+    match init_build(dir, cfg, &report_dir, &report) {
+        Ok(v2) => {
+            init_write(&out, &v2, v2.functions.len())?;
+            Ok(ExitCode::SUCCESS)
+        }
         Err(msg) => {
             eprintln!("error: {msg}");
-            return Ok(ExitCode::from(1));
+            Ok(ExitCode::from(1))
         }
-    };
-    let count = functions.len();
-    let v2 = BaselineV2 {
+    }
+}
+
+/// The ledger `--init` writes, from the last gate's report and artifacts.
+fn init_build(
+    dir: &Path,
+    cfg: &TopsConfig,
+    report_dir: &Path,
+    report: &Value,
+) -> Result<BaselineV2, String> {
+    init_precheck(report)?;
+    let judged = judged_from_report(cfg, report);
+    let functions =
+        init_functions(dir, cfg, report_dir, judged).map_err(|err| format!("{err:#}"))?;
+    let coverage = init_coverage(dir, cfg, report_dir, judged).map_err(|err| format!("{err:#}"))?;
+    let (lints, suppressions) = init_static(dir, cfg, report, report_dir)?;
+    Ok(BaselineV2 {
         version: 2,
         crate_name: cfg.crate_.name.clone(),
         functions,
@@ -693,9 +709,7 @@ fn run_init(dir: &Path, cfg: &TopsConfig) -> Result<ExitCode> {
         suppressions: Some(suppressions),
         exemptions: None,
         regressions: None,
-    };
-    init_write(&out, &v2, count)?;
-    Ok(ExitCode::SUCCESS)
+    })
 }
 
 fn init_write(out: &Path, v2: &BaselineV2, count: usize) -> Result<()> {
