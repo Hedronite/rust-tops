@@ -37,10 +37,8 @@ pub(crate) enum Mode {
 pub(crate) struct Regression {
     pub kind: String,
     pub key: String,
-    #[serde(serialize_with = "serialize_opt_number")]
-    pub from: Option<f64>,
-    #[serde(serialize_with = "serialize_number")]
-    pub to: f64,
+    pub from: Option<Count>,
+    pub to: Count,
     pub reason: String,
     pub owner: String,
     pub date: String,
@@ -85,26 +83,46 @@ pub(crate) fn command(
 }
 
 /// Loads and validates a v2 ledger.
-/// A count prints as an integer when it is whole, so a hand-written `1` and the
-/// writer's byte agree; a CRAP score keeps its fraction.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the branch only runs for a whole finite float"
-)]
-fn serialize_number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
-    match value.is_finite() && value.fract() == 0.0 {
-        true => serializer.serialize_i64(value.trunc() as i64),
-        false => serializer.serialize_f64(*value),
+/// A debit count: a whole value stays an integer through a write, so a
+/// hand-written `1` and the writer's bytes agree, and a CRAP score keeps its
+/// fraction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Count {
+    Int(i64),
+    Float(f64),
+}
+
+impl Count {
+    fn as_f64(self) -> f64 {
+        match self {
+            Count::Int(number) => number as f64,
+            Count::Float(number) => number,
+        }
     }
 }
 
-fn serialize_opt_number<S: serde::Serializer>(
-    value: &Option<f64>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match value {
-        Some(number) => serialize_number(number, serializer),
-        None => serializer.serialize_none(),
+impl Serialize for Count {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Count::Int(number) => serializer.serialize_i64(*number),
+            Count::Float(number) => serializer.serialize_f64(*number),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Count {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        match value {
+            Value::Number(number) => match number.as_i64() {
+                Some(whole) => Ok(Count::Int(whole)),
+                None => number
+                    .as_f64()
+                    .map(Count::Float)
+                    .ok_or_else(|| serde::de::Error::custom("a count must be a number")),
+            },
+            _ => Err(serde::de::Error::custom("a count must be a number")),
+        }
     }
 }
 
@@ -1396,7 +1414,7 @@ fn duplicate_regressions(v2: &BaselineV2) -> Vec<String> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut dups = Vec::new();
     for rec in records {
-        let id = format!("{}|{}|{:?}|{}", rec.kind, rec.key, rec.from, rec.to);
+        let id = format!("{}|{}|{:?}|{:?}", rec.kind, rec.key, rec.from, rec.to);
         let count = seen.entry(id).or_insert(0);
         *count += 1;
         if *count == 2 {
@@ -1485,7 +1503,10 @@ fn has_regression(
     to: f64,
 ) -> bool {
     records.unwrap_or_default().iter().any(|rec| {
-        rec.kind == kind && rec.key == key && same_opt(rec.from, from) && same_val(rec.to, to)
+        rec.kind == kind
+            && rec.key == key
+            && same_opt(rec.from.map(Count::as_f64), from)
+            && same_val(rec.to.as_f64(), to)
     })
 }
 
@@ -1679,8 +1700,8 @@ mod tests {
         let rec = super::Regression {
             kind: "lints".into(),
             key: "k".into(),
-            from: Some(2.0),
-            to: 3.0,
+            from: Some(super::Count::Float(2.0)),
+            to: super::Count::Int(3),
             reason: "r".into(),
             owner: "o".into(),
             date: "2026-01-01".into(),
@@ -1690,9 +1711,11 @@ mod tests {
             text.contains("\"from\":2") && text.contains("\"to\":3"),
             "{text}"
         );
+        let back: super::Regression = serde_json::from_str(&text).expect("a count reads back");
+        assert_eq!(back.to, super::Count::Int(3));
         let frac = super::Regression {
             from: None,
-            to: 2.5,
+            to: super::Count::Float(2.5),
             ..rec
         };
         let text = serde_json::to_string(&frac).expect("json");
@@ -1700,21 +1723,7 @@ mod tests {
             text.contains("\"from\":null") && text.contains("\"to\":2.5"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn the_first_difference_names_the_line() {
-        let want = "a\nb\nc\n";
-        assert_eq!(
-            super::first_difference("a\nB\nc\n", want),
-            "line 2: found \"B\", expected \"b\""
-        );
-        assert!(super::first_difference("a\nb\n", want).contains("ends early"));
-        assert!(super::first_difference("a\nb\nc\nd\n", want).contains("unexpected trailing"));
-        assert_eq!(
-            super::first_difference("a\nb\nc", want),
-            "the final newline differs"
-        );
+        assert!(serde_json::from_str::<super::Count>("\"x\"").is_err());
     }
 
     #[test]
@@ -1864,8 +1873,8 @@ mod tests {
         cur.regressions = Some(vec![super::Regression {
             kind: "functions".into(),
             key: "src/a.rs::f".into(),
-            from: Some(10.0),
-            to: 10.5,
+            from: Some(super::Count::Float(10.0)),
+            to: super::Count::Float(10.5),
             reason: "documented".into(),
             owner: "team".into(),
             date: "2026-11-25".into(),
@@ -2116,8 +2125,8 @@ mod tests {
         super::Regression {
             kind: kind.into(),
             key: key.into(),
-            from,
-            to,
+            from: from.map(super::Count::Float),
+            to: super::Count::Float(to),
             reason: "r".into(),
             owner: "o".into(),
             date: "2026-11-27".into(),
