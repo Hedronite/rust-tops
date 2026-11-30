@@ -134,12 +134,7 @@ pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<Baseline
     if let Some(coverage) = &v2.coverage {
         check_coverage_form(raw, coverage)?;
     }
-    if let Some(lints) = &v2.lints {
-        check_lints_form(raw, lints)?;
-    }
-    if let Some(suppressions) = &v2.suppressions {
-        check_suppressions_form(raw, suppressions)?;
-    }
+    check_section_forms(raw, &v2)?;
     Ok(v2)
 }
 
@@ -157,6 +152,16 @@ fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), Strin
 }
 
 /// `lints`: `<rel-file>::<lint>` keys, one per line, no zero counts.
+fn check_section_forms(raw: &str, v2: &BaselineV2) -> Result<(), String> {
+    if let Some(lints) = &v2.lints {
+        check_lints_form(raw, lints)?;
+    }
+    if let Some(suppressions) = &v2.suppressions {
+        check_suppressions_form(raw, suppressions)?;
+    }
+    Ok(())
+}
+
 fn check_lints_form(raw: &str, lints: &BTreeMap<String, Value>) -> Result<(), String> {
     for (key, count) in lints {
         if !lint_key_ok(key) {
@@ -1183,6 +1188,27 @@ fn compare_functions(cur: &BaselineV2, old: &BaselineV2) -> Vec<String> {
     offenders
 }
 
+/// A rise or a new key, unless an exact record covers it.
+fn compare_counts(
+    what: &str,
+    cur: &BTreeMap<String, Value>,
+    old: &BTreeMap<String, Value>,
+    records: Option<&[Regression]>,
+    diff: &mut SectionDiff,
+) {
+    let cur = section_counts(cur);
+    let old = section_counts(old);
+    for (key, &count) in &cur {
+        let was = old.get(key).copied();
+        let grew = was.is_none_or(|was| count > was);
+        if grew && !has_regression(records, what, key, was.map(|v| v as f64), count as f64) {
+            let from = was.map_or_else(|| "absent".to_string(), |v| v.to_string());
+            diff.offenders
+                .push(format!("{what} {key} ({from} -> {count})"));
+        }
+    }
+}
+
 #[derive(Default)]
 struct SectionDiff {
     offenders: Vec<String>,
@@ -1225,20 +1251,7 @@ fn compare_section(
         (Some(_), None) => diff
             .notes
             .push(format!("ok: {what} is adopted for the first time")),
-        (Some(cur), Some(old)) => {
-            let cur = section_counts(cur);
-            let old = section_counts(old);
-            for (key, &count) in &cur {
-                let was = old.get(key).copied();
-                let grew = was.is_none_or(|was| count > was);
-                if grew && !has_regression(records, what, key, was.map(|v| v as f64), count as f64)
-                {
-                    let from = was.map_or_else(|| "absent".to_string(), |v| v.to_string());
-                    diff.offenders
-                        .push(format!("{what} {key} ({from} -> {count})"));
-                }
-            }
-        }
+        (Some(cur), Some(old)) => compare_counts(what, cur, old, records, diff),
         (None, None) => {}
     }
 }
