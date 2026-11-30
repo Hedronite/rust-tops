@@ -1351,43 +1351,62 @@ fn kit_ledger_adopts_both_sections_and_keeps_its_crap_entries() {
     assert!(!suppressions.is_empty(), "the kit's census is recorded");
 }
 
+fn suppressed(section: &str, entry: &str) -> String {
+    ledger_with_section(section, entry)
+}
+
 fn non_canonical_ledgers() -> Vec<(&'static str, String)> {
     vec![
         (
             "line number",
-            ledger_with_section("lints", "    \"src/lib.rs#L1::clippy::wrap_used\": 1,"),
+            suppressed("lints", "    \"src/lib.rs#L1::clippy::wrap_used\": 1,"),
         ),
         (
             "trailing space",
-            ledger_with_section("lints", "    \"src/lib.rs ::clippy::unwrap_used\": 1,"),
+            suppressed("lints", "    \"src/lib.rs ::clippy::unwrap_used\": 1,"),
         ),
         (
             "dot slash",
-            ledger_with_section("lints", "    \"./src/lib.rs::clippy::unwrap_used\": 1,"),
+            suppressed("lints", "    \"./src/lib.rs::clippy::unwrap_used\": 1,"),
         ),
         (
             "backslash",
-            ledger_with_section("lints", "    \"src\\\\lib.rs::clippy::unwrap_used\": 1,"),
+            suppressed("lints", "    \"src\\\\lib.rs::clippy::unwrap_used\": 1,"),
         ),
         (
             "crap file mutants",
-            ledger_with_section(
+            suppressed(
                 "suppressions",
                 "    \".cargo-crap.toml::mutants::skip\": 1,",
             ),
         ),
         (
             "compact value",
-            ledger_with_section("lints", "    \"src/lib.rs::clippy::unwrap_used\":1,"),
+            suppressed("lints", "    \"src/lib.rs::clippy::unwrap_used\":1,"),
         ),
         (
             "double space",
-            ledger_with_section("lints", "    \"src/lib.rs::clippy::unwrap_used\":  1,"),
+            suppressed("lints", "    \"src/lib.rs::clippy::unwrap_used\":  1,"),
         ),
         (
             "crlf",
-            ledger_with_section("lints", "    \"src/lib.rs::clippy::unwrap_used\": 1,")
+            suppressed("lints", "    \"src/lib.rs::clippy::unwrap_used\": 1,")
                 .replace('\n', "\r\n"),
+        ),
+    ]
+}
+
+fn non_canonical_scalars() -> Vec<(&'static str, String)> {
+    let entry = "    \"src/lib.rs::clippy::unwrap_used\": 1,";
+    vec![
+        (
+            "compact crate",
+            ledger_with_section("lints", entry)
+                .replace("\"crate\": \"demo\"", "\"crate\":\"demo\""),
+        ),
+        (
+            "compact version",
+            ledger_with_section("lints", entry).replace("\"version\": 2", "\"version\":2"),
         ),
     ]
 }
@@ -1398,7 +1417,10 @@ fn check_rejects_every_non_canonical_key_and_line_form() {
     git(&f.repo, &["init", "-q", "-b", "main"]);
     write_ledger(&f, &base_ledger());
     commit(&f, "empty ledger");
-    for (name, raw) in non_canonical_ledgers() {
+    for (name, raw) in non_canonical_ledgers()
+        .into_iter()
+        .chain(non_canonical_scalars())
+    {
         let (code, text) = check_raw(&f, &raw);
         assert_eq!(code, Some(1), "{name} passed: {text}");
     }

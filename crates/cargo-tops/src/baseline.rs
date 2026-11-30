@@ -231,17 +231,17 @@ fn suppression_key_ok(key: &str) -> bool {
     if file == ".cargo-crap.toml" {
         return rest == "exclude";
     }
-    if !path_ok(file) || !file.ends_with(".rs") {
+    if !(path_ok(file) && file.ends_with(".rs")) {
         return false;
     }
-    match rest {
-        "mutants::skip" => true,
-        _ => ["allow(", "expect("].iter().any(|prefix| {
-            rest.strip_prefix(prefix)
-                .and_then(|r| r.strip_suffix(')'))
-                .is_some_and(lint_ok)
-        }),
-    }
+    rest == "mutants::skip" || lint_argument(rest).is_some_and(lint_ok)
+}
+
+/// The lint inside `allow(<lint>)` or `expect(<lint>)`.
+fn lint_argument(rest: &str) -> Option<&str> {
+    ["allow(", "expect("]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix)?.strip_suffix(')'))
 }
 
 /// A normalized forward-slash relative path: no backslash, colon, `#L` line
@@ -1517,6 +1517,7 @@ mod tests {
         assert!(!super::suppression_key_ok("src/a.rs::deny(clippy::todo)"));
         assert!(!super::suppression_key_ok("src/a.rs::exclude"));
         assert!(!super::suppression_key_ok("src/a.rs::allow()"));
+        assert!(!super::suppression_key_ok("src/a.txt::allow(clippy::todo)"));
         assert!(super::path_ok("src/a.rs"));
         assert!(!super::path_ok(""));
         assert!(!super::path_ok("/abs.rs"));
