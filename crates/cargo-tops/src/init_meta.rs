@@ -1473,6 +1473,41 @@ mod tests {
     }
 
     #[test]
+    fn a_member_that_owns_lint_tables_does_not_defer() {
+        let root =
+            std::env::temp_dir().join(format!("cargo-tops-merge-own-{}", std::process::id()));
+        workspace_fixture(
+            &root,
+            "\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\n",
+            &format!("{}[lints.clippy]\ntodo = \"warn\"\n", member_manifest()),
+        );
+        let member = root.join("m");
+        let report = super::merge_strict_lints(&member, "library-core").expect("merge");
+        assert!(
+            !report.workspace,
+            "an owner keeps its own table: {report:?}"
+        );
+        assert_eq!(
+            report.target.as_deref(),
+            Some(member.join("Cargo.toml").as_path()),
+            "{report:?}"
+        );
+        let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
+        assert!(
+            member_text.contains("indexing_slicing = \"warn\""),
+            "{member_text}"
+        );
+        assert!(!member_text.contains("workspace = true"), "{member_text}");
+        let root_text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
+        assert!(!root_text.contains("indexing_slicing"), "{root_text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_member_with_a_lints_table_gains_the_workspace_key() {
         let text = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints]\n";
         let updated = super::add_workspace_key(text);
