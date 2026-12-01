@@ -259,27 +259,47 @@ fn apply(
     notes: &mut Vec<String>,
 ) -> Result<usize> {
     match plan {
-        Placement::Own { prefix } => {
-            let added = merge_into(document, prefix, rows)?;
-            if *prefix == "workspace." && document.get("package").is_some() {
-                ensure_deferral(document)?;
-            }
-            Ok(added)
-        }
-        Placement::Member { defer } => match defer {
-            true => {
-                ensure_deferral(document)?;
-                Ok(0)
-            }
-            false => merge_into(document, "", rows),
-        },
+        Placement::Own { prefix } => own_table(document, prefix, rows),
+        Placement::Member { defer: true } => deferring_member(document),
+        Placement::Member { defer: false } => merge_into(document, "", rows),
         Placement::Tell { line } => {
-            notes.push(format!(
-                "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
-            ));
+            notes.push(tell_line(line));
             Ok(0)
         }
     }
+}
+
+/// The crate owns the table: a root that is also a package takes it and
+/// defers to it, and a package owns its own.
+fn own_table(
+    document: &mut toml_edit::DocumentMut,
+    prefix: &str,
+    rows: &[strict_lints::TableRow],
+) -> Result<usize> {
+    let added = merge_into(document, prefix, rows)?;
+    merge_own_deferral(document, prefix)?;
+    Ok(added)
+}
+
+/// A root that is also a package takes its own table and defers to it.
+fn merge_own_deferral(document: &mut toml_edit::DocumentMut, prefix: &str) -> Result<()> {
+    let package = document.get("package").is_some();
+    match prefix == "workspace." && package {
+        true => ensure_deferral(document),
+        false => Ok(()),
+    }
+}
+
+/// A member of a root with the table adds the one line cargo needs.
+fn deferring_member(document: &mut toml_edit::DocumentMut) -> Result<usize> {
+    ensure_deferral(document)?;
+    Ok(0)
+}
+
+fn tell_line(line: &str) -> String {
+    format!(
+        "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
+    )
 }
 
 fn gained_note(manifest: &Path, added: usize, plan: &Placement) -> String {
@@ -429,29 +449,34 @@ fn table_for<'a>(
     prefix: &str,
     tool: &str,
 ) -> Result<&'a mut toml_edit::Table> {
-    let scope = match prefix.is_empty() {
-        true => document.as_table_mut(),
-        false => {
-            if !document.as_table().contains_key("workspace") {
-                document["workspace"] = toml_edit::Item::Table(toml_edit::Table::new());
-            }
-            document["workspace"]
-                .as_table_mut()
-                .ok_or_else(|| anyhow!("refusing to merge: `workspace` is not a table"))?
-        }
-    };
-    if !scope.contains_key("lints") {
-        scope["lints"] = toml_edit::Item::Table(toml_edit::Table::new());
+    let scope = scope_table(document, prefix)?;
+    let lints = child_table(scope, "lints", "`lints`")?;
+    child_table(lints, tool, &format!("`lints.{tool}`"))
+}
+
+/// The table a row's path starts from: the document, or its `[workspace]`.
+fn scope_table<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    prefix: &str,
+) -> Result<&'a mut toml_edit::Table> {
+    match prefix.is_empty() {
+        true => Ok(document.as_table_mut()),
+        false => child_table(document.as_table_mut(), "workspace", "`workspace`"),
     }
-    let lints = scope["lints"]
+}
+
+/// The named table, made when it is absent. A value that is not a table is
+/// refused: there is nowhere to put a row.
+fn child_table<'a>(
+    table: &'a mut toml_edit::Table,
+    key: &str,
+    what: &str,
+) -> Result<&'a mut toml_edit::Table> {
+    table
+        .entry(key)
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_mut()
-        .ok_or_else(|| anyhow!("refusing to merge: `lints` is not a table"))?;
-    if !lints.contains_key(tool) {
-        lints[tool] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    lints[tool]
-        .as_table_mut()
-        .ok_or_else(|| anyhow!("refusing to merge: `lints.{tool}` is not a table"))
+        .ok_or_else(|| anyhow!("refusing to merge: {what} is not a table"))
 }
 
 /// The value of a row's `key = value` line, as TOML.
