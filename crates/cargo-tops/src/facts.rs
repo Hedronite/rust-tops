@@ -2009,6 +2009,27 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_pedantic_group_is_not_a_quiet_run() {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-h52-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints.clippy]\npedantic = \"warn\"\n",
+        )
+        .expect("manifest");
+        let cfg = cfg();
+        let ctx = Ctx {
+            dir: &dir,
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: false, .. } = no_pedantic_group(&ctx) else {
+            panic!("a manifest `[lints.clippy] pedantic = \"warn\"` is a pedantic run");
+        };
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn a_manifest_deny_of_warnings_is_a_second_deny_site() {
         let dir = std::env::temp_dir().join(format!("cargo-tops-h53-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
