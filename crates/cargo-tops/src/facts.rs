@@ -1928,6 +1928,24 @@ mod tests {
     }
 
     #[test]
+    fn a_group_rank_belongs_to_the_lint_asked_for() {
+        let manifest: toml::Table =
+            "[lints.clippy]\nall = \"warn\"\npedantic = { level = \"warn\", priority = -1 }\n"
+                .parse()
+                .expect("table");
+        let tables = FloorTables {
+            flags: &[],
+            manifest: Some(&manifest),
+            workspace: None,
+        };
+        // `unwrap_used` is a restriction lint: `all` and `pedantic` do not
+        // contain it, so no group covers it.
+        assert_eq!(group_rank(&tables, "clippy", "unwrap_used"), None);
+        // `ptr_arg` is in `all`.
+        assert_eq!(group_rank(&tables, "clippy", "ptr_arg"), Some(1));
+    }
+
+    #[test]
     fn a_manifest_deny_of_warnings_is_a_second_deny_site() {
         let dir = std::env::temp_dir().join(format!("cargo-tops-h53-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
