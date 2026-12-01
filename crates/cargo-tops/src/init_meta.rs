@@ -216,17 +216,28 @@ impl MergeReport {
                 )),
             }
         }
-        for key in &self.below {
-            notes.push(format!(
-                "note: {key} is set below the strict table; the floor will fail it, and the table's level is what this row should carry"
-            ));
-        }
-        if let Some(line) = &self.wanted_line {
-            notes.push(format!(
-                "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
-            ));
-        }
+        notes.extend(self.listed());
         notes
+    }
+}
+
+impl MergeReport {
+    /// One line for each key the manifest sets below the table, and the line a
+    /// member of a root without the table should add.
+    fn listed(&self) -> Vec<String> {
+        self.below
+            .iter()
+            .map(|key| {
+                format!(
+                    "note: {key} is set below the strict table; the floor will fail it, and the table's level is what this row should carry"
+                )
+            })
+            .chain(self.wanted_line.iter().map(|line| {
+                format!(
+                    "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
+                )
+            }))
+            .collect()
     }
 }
 
@@ -275,18 +286,10 @@ fn target_of(
     let (target, prefix) = match (own_root, root) {
         (Some(own_root), _) => (own_root, "workspace."),
         (None, Some(root)) if defers(own) => (root.clone(), "workspace."),
-        (None, Some(root)) => match (root_manifest_has_lints(root)?, can_defer(own)) {
-            (true, true) => {
-                let added = defer_to_root(&manifest, root, rust, clippy)?;
-                return Ok(MergeReport {
-                    target: Some(root.clone()),
-                    added,
-                    workspace: true,
-                    ..MergeReport::default()
-                });
-            }
-            (true, false) => (manifest, ""),
-            (false, _) => {
+        (None, Some(root)) => match root_manifest_has_lints(root)? {
+            true if can_defer(own) => return defer_to_root(&manifest, root, rust, clippy),
+            true => (manifest, ""),
+            false => {
                 return Ok(MergeReport {
                     wanted_line: Some("[lints] workspace = true".to_string()),
                     ..MergeReport::default()
@@ -312,7 +315,7 @@ fn defer_to_root(
     root: &Path,
     rust: &[strict_lints::TableRow],
     clippy: &[strict_lints::TableRow],
-) -> Result<usize> {
+) -> Result<MergeReport> {
     let text =
         fs::read_to_string(manifest).with_context(|| format!("read {}", manifest.display()))?;
     let updated = match text.contains("[lints]") {
@@ -325,7 +328,13 @@ fn defer_to_root(
     if updated != text {
         fs::write(manifest, &updated).with_context(|| format!("write {}", manifest.display()))?;
     }
-    merge_into(root, "workspace.", rust, clippy).map(|report| report.added)
+    let added = merge_into(root, "workspace.", rust, clippy)?.added;
+    Ok(MergeReport {
+        target: Some(root.to_path_buf()),
+        added,
+        workspace: true,
+        ..MergeReport::default()
+    })
 }
 
 /// Adds `workspace = true` to an existing `[lints]` table that lacks it.
@@ -502,22 +511,23 @@ fn append_table(
 
 /// The keys a table body sets, and their level text.
 fn table_levels(body: &[String]) -> BTreeMap<String, String> {
-    let mut levels = BTreeMap::new();
-    for line in body {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((key, rest)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let level = match rest.trim().starts_with('{') {
-            true => inline_level(rest.trim()),
-            false => rest.trim().trim_matches('"').to_string(),
-        };
-        levels.insert(key.trim().to_string(), level);
+    body.iter().filter_map(|line| key_level(line)).collect()
+}
+
+/// One `key = level` line of a table body, or `None` for a blank line and a
+/// comment.
+fn key_level(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
     }
-    levels
+    let (key, rest) = trimmed.split_once('=')?;
+    let value = rest.trim();
+    let level = match value.starts_with('{') {
+        true => inline_level(value),
+        false => value.trim_matches('"').to_string(),
+    };
+    Some((key.trim().to_string(), level))
 }
 
 /// The `level` of an inline table value.

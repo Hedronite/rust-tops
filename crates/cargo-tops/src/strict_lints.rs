@@ -433,6 +433,15 @@ mod tests {
         );
         assert_eq!(table_row("", ClassLints::Library), None);
         assert_eq!(table_row("   # a comment", ClassLints::Library), None);
+        assert_eq!(
+            table_row("# unwrap_used = \"allow\"", ClassLints::Library),
+            None,
+            "a commented-out row is not a row"
+        );
+        assert_eq!(
+            table_row("#[lib] unwrap_used = \"warn\"", ClassLints::Application),
+            None
+        );
         assert_eq!(table_row("no equals sign", ClassLints::Library), None);
     }
 
