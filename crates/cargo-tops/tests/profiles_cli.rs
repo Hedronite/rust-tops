@@ -2,8 +2,6 @@
 //! `cargo tops check` refuses a class with no profile and a schema-invalid
 //! instance. Every test drives the built `cargo-tops` binary.
 #![expect(clippy::panic, reason = "this crate already violates the strict table")]
-#[path = "support/lints.rs"]
-mod lints;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -38,14 +36,16 @@ fn cargo_tops(args: &[&str], path: &Path) -> (Output, String) {
 }
 
 fn init(class: &str, repo: &Path) -> Value {
-    let (out, text) = cargo_tops(&["init", "--class", class, "--name", "fixture"], repo);
-    assert!(out.status.success(), "init {class}: {text}");
+    // `init` writes the strict table itself, so the crate exists before it runs.
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    fs::write(repo.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
     fs::write(
         repo.join("Cargo.toml"),
         "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     )
     .expect("write manifest");
-    lints::write_strict_table(repo);
+    let (out, text) = cargo_tops(&["init", "--class", class, "--name", "fixture"], repo);
+    assert!(out.status.success(), "init {class}: {text}");
     read_yaml(repo)
 }
 
@@ -65,7 +65,6 @@ fn write_yaml(repo: &Path, doc: &Value) {
 }
 
 fn check(repo: &Path) -> (Output, String) {
-    lints::write_strict_table(repo);
     cargo_tops(&["check"], repo)
 }
 

@@ -115,6 +115,105 @@ fn manifest_allow_trips_check_exit_2() {
 }
 
 #[test]
+fn a_root_package_without_the_defer_line_fails() {
+    // A package that is also a workspace root inherits `[workspace.lints]`
+    // only through its own `[lints] workspace = true`.
+    let base = scratch("root-package-no-defer");
+    fs::create_dir_all(base.join("src")).expect("src");
+    fs::write(base.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+    fs::write(
+        base.join("Cargo.toml"),
+        "[package]\nname = \"root\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .expect("manifest");
+    lints::write_strict_table(&base);
+    let manifest = fs::read_to_string(base.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        base.join("Cargo.toml"),
+        manifest.replace("[lints.", "[workspace.lints."),
+    )
+    .expect("workspace table");
+    let yaml =
+        include_str!("golden/init/library-core/rust-tops.yaml").replace("golden-crate", "root");
+    fs::write(base.join("rust-tops.yaml"), yaml).expect("yaml");
+    let out = tops(&["check"], &base);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("gates.lint"), "{}", text_of(&out));
+}
+
+#[test]
+fn an_unknown_level_is_not_a_pass() {
+    let dir = scratch("unknown-level");
+    write_clean_repo(&dir, "ratchet", "");
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"sometimes\""),
+    )
+    .expect("unknown level");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
+}
+
+#[test]
+fn a_manifest_group_below_a_row_it_contains_fails() {
+    for (table, line, lint) in [
+        (
+            "[lints.clippy]",
+            "pedantic = { level = \"allow\", priority = 1 }",
+            "missing_panics_doc",
+        ),
+        (
+            "[lints.clippy]",
+            "restriction = { level = \"allow\", priority = 5 }",
+            "unwrap_used",
+        ),
+        ("[lints.rust]", "warnings = \"allow\"", "unwrap_used"),
+        (
+            "[lints.clippy]",
+            "pedantic = \"allow\"",
+            "cast_possible_truncation",
+        ),
+        (
+            "[lints.clippy]",
+            "restriction = { level = \"allow\", priority = -1 }",
+            "expect_used",
+        ),
+    ] {
+        let dir = scratch("group-lowered");
+        write_clean_repo(&dir, "ratchet", "");
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+        let header = format!("{table}\n");
+        assert!(manifest.contains(&header), "{table}: {manifest}");
+        fs::write(
+            dir.join("Cargo.toml"),
+            manifest.replace(&header, &format!("{header}{line}\n")),
+        )
+        .expect("group lowering");
+        let out = tops(&["check"], &dir);
+        assert_eq!(out.status.code(), Some(2), "{line}: {}", text_of(&out));
+        assert!(text_of(&out).contains(lint), "{line}: {}", text_of(&out));
+    }
+}
+
+#[test]
+fn a_warn_row_below_a_deny_row_fails() {
+    let dir = scratch("deny-row-warn");
+    write_clean_repo(&dir, "ratchet", "");
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    assert!(manifest.contains("expect_used = \"deny\""), "{manifest}");
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("expect_used = \"deny\"", "expect_used = \"warn\""),
+    )
+    .expect("warn");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("expect_used"), "{}", text_of(&out));
+}
+
+#[test]
 fn manifest_warn_satisfies_the_floor_for_that_lint_only() {
     let dir = scratch("warn");
     write_clean_repo(&dir, "ratchet", "[lints.clippy]\nunwrap_used = \"warn\"\n");

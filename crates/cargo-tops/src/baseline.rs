@@ -150,7 +150,30 @@ pub(crate) fn scores_from(v2: &BaselineV2) -> Vec<Score> {
 /// Parses JSON, validates against `baseline.schema.json`, checks crate match,
 /// forbids line numbers, and checks canonical one-entry-per-line sorted keys.
 pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<BaselineV2, String> {
-    let doc: Value = serde_json::from_str(raw).map_err(|err| format!("not valid JSON: {err}"))?;
+    let v2 = parse_structure(raw, cfg)?;
+    check_forms(raw, &v2)?;
+    Ok(v2)
+}
+
+/// `--check`'s read: the form rule first, with the canonical first difference
+/// appended, so every layout rejection names the line and the sha.
+fn check_ledger(raw: &str, cfg: &TopsConfig) -> Result<BaselineV2, String> {
+    let v2 = parse_structure(raw, cfg)?;
+    let canonical = check_canonical_bytes(raw, &v2);
+    match check_forms(raw, &v2) {
+        Err(err) => Err(match canonical {
+            Err(note) => format!("{err}\n  canonical form: {note}"),
+            Ok(()) => err,
+        }),
+        Ok(()) => canonical.map(|()| v2),
+    }
+}
+
+/// JSON, the schema, the serde shape and the crate name: everything that must
+/// hold before a form or a byte can be judged.
+fn parse_structure(raw: &str, cfg: &TopsConfig) -> Result<BaselineV2, String> {
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let doc: Value = serde_json::from_str(body).map_err(|err| format!("not valid JSON: {err}"))?;
     let schema_doc: Value = serde_json::from_str(BASELINE_SCHEMA_JSON)
         .map_err(|err| format!("bundled baseline.schema.json: {err}"))?;
     let errors = schema::validate(&schema_doc, &doc);
@@ -168,6 +191,12 @@ pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<Baseline
             v2.crate_name, cfg.crate_.name
         ));
     }
+    Ok(v2)
+}
+
+/// The per-line rules: the layout of every object, the key forms, the two
+/// scalar lines and the line endings.
+fn check_forms(raw: &str, v2: &BaselineV2) -> Result<(), String> {
     for key in v2.functions.keys() {
         if has_line_number(key) {
             return Err(format!("key {key:?} contains a line number"));
@@ -177,9 +206,9 @@ pub(crate) fn parse_and_validate(raw: &str, cfg: &TopsConfig) -> Result<Baseline
     if let Some(coverage) = &v2.coverage {
         check_coverage_form(raw, coverage)?;
     }
-    check_scalar_lines(raw, &v2)?;
-    check_section_forms(raw, &v2)?;
-    Ok(v2)
+    check_scalar_lines(raw, v2)?;
+    check_section_forms(raw, v2)?;
+    Ok(())
 }
 
 fn check_coverage_form(raw: &str, coverage: &CoverageLedger) -> Result<(), String> {
@@ -222,8 +251,8 @@ fn check_canonical_bytes(raw: &str, v2: &BaselineV2) -> Result<(), String> {
 
 /// The first line that differs, 1-based, with both texts.
 fn first_difference(raw: &str, want: &str) -> String {
-    let found: Vec<&str> = raw.lines().collect();
-    let expected: Vec<&str> = want.lines().collect();
+    let found: Vec<&str> = raw.split('\n').collect();
+    let expected: Vec<&str> = want.split('\n').collect();
     let pair = found
         .iter()
         .zip(expected.iter())
@@ -251,7 +280,7 @@ fn tail_difference(found: &[&str], expected: &[&str]) -> String {
             expected.len() + 1,
             found.get(expected.len()).copied().unwrap_or("")
         ),
-        std::cmp::Ordering::Equal => "the final newline differs".to_string(),
+        std::cmp::Ordering::Equal => "the lines match and the final newline differs".to_string(),
     }
 }
 
@@ -1256,9 +1285,7 @@ fn next_functions(
 fn validate_local_v2(cur_path: &Path, cfg: &TopsConfig) -> Result<Option<BaselineV2>> {
     let cur_raw = fs::read_to_string(cur_path)
         .map_err(|err| anyhow!("read {}: {err}", cur_path.display()))?;
-    let cur = match parse_and_validate(&cur_raw, cfg)
-        .and_then(|v2| check_canonical_bytes(&cur_raw, &v2).map(|()| v2))
-    {
+    let cur = match check_ledger(&cur_raw, cfg) {
         Ok(v2) => v2,
         Err(err) => {
             eprintln!("error: baseline {}: {err}", cur_path.display());
@@ -1745,16 +1772,24 @@ mod tests {
             "line 2: found \"B\", expected \"b\""
         );
         assert!(
-            super::first_difference("a\nb\n", want).contains("ends early"),
-            "an early end"
+            super::first_difference("a\nb\n", want).contains("line 3:"),
+            "a short file differs on the line the other one has"
         );
         assert!(
-            super::first_difference("a\nb\nc\nd\n", want).contains("unexpected trailing"),
-            "trailing text"
+            super::first_difference("a\nb\nc\nd\n", want).contains("line 4:"),
+            "trailing text differs on its first line"
         );
-        assert_eq!(
-            super::first_difference("a\nb\nc", want),
-            "the final newline differs"
+        assert!(
+            super::first_difference("a\nb\nc\n\n", want).contains("unexpected trailing"),
+            "a line past the end is trailing text"
+        );
+        assert!(
+            super::first_difference("a\nb\nc", want).contains("ends early"),
+            "a missing final newline ends the file early"
+        );
+        assert!(
+            super::first_difference(&format!("{want}\n"), want).contains("unexpected"),
+            "an extra final newline is trailing text"
         );
     }
 
