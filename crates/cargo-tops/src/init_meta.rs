@@ -1450,6 +1450,14 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_manifest_that_does_not_parse_is_refused() {
+        let manifest = Path::new("Cargo.toml");
+        let refused = refuse_invalid(manifest, "not toml [");
+        assert!(refused.is_err(), "a merge that would not parse is refused");
+        assert!(refuse_invalid(manifest, "[package]\nname = \"m\"\n").is_ok());
+    }
+
+    #[test]
     fn the_notes_name_what_changed_and_nothing_else() {
         let (dir, report) = merged("notes", &package("m"));
         let gained: Vec<&String> = report
