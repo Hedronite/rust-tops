@@ -157,6 +157,47 @@ fn an_unknown_level_is_not_a_pass() {
 }
 
 #[test]
+fn a_manifest_group_below_a_row_it_contains_fails() {
+    for (table, line, lint) in [
+        (
+            "[lints.clippy]",
+            "pedantic = { level = \"allow\", priority = 1 }",
+            "missing_panics_doc",
+        ),
+        (
+            "[lints.clippy]",
+            "restriction = { level = \"allow\", priority = 5 }",
+            "unwrap_used",
+        ),
+        ("[lints.rust]", "warnings = \"allow\"", "unwrap_used"),
+        (
+            "[lints.clippy]",
+            "pedantic = \"allow\"",
+            "cast_possible_truncation",
+        ),
+        (
+            "[lints.clippy]",
+            "restriction = { level = \"allow\", priority = -1 }",
+            "expect_used",
+        ),
+    ] {
+        let dir = scratch("group-lowered");
+        write_clean_repo(&dir, "ratchet", "");
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+        let header = format!("{table}\n");
+        assert!(manifest.contains(&header), "{table}: {manifest}");
+        fs::write(
+            dir.join("Cargo.toml"),
+            manifest.replace(&header, &format!("{header}{line}\n")),
+        )
+        .expect("group lowering");
+        let out = tops(&["check"], &dir);
+        assert_eq!(out.status.code(), Some(2), "{line}: {}", text_of(&out));
+        assert!(text_of(&out).contains(lint), "{line}: {}", text_of(&out));
+    }
+}
+
+#[test]
 fn a_warn_row_below_a_deny_row_fails() {
     let dir = scratch("deny-row-warn");
     write_clean_repo(&dir, "ratchet", "");

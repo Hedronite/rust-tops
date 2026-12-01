@@ -488,34 +488,6 @@ fn read_toml(dir: &Path, rel: &str, read: &mut Vec<String>) -> Option<toml::Tabl
     read_text(dir, rel, read)?.parse::<toml::Table>().ok()
 }
 
-/// `[lints.<tool>]` or `[workspace.lints.<tool>]` sets one of `names` to one
-/// of `levels`, as a string or as `{ level = ... }`.
-pub(crate) fn manifest_lint(
-    manifest: &toml::Table,
-    workspace_lints: Option<&toml::Table>,
-    tool: &str,
-    names: &[&str],
-    levels: &[&str],
-) -> bool {
-    let tables = [
-        manifest.get("lints").and_then(toml::Value::as_table),
-        workspace_lints,
-    ]
-    .into_iter()
-    .flatten();
-    tables.filter_map(|lints| lints.get(tool)).any(|lints| {
-        names
-            .iter()
-            .filter_map(|name| lints.get(name))
-            .any(|value| {
-                let level = value
-                    .as_str()
-                    .or_else(|| value.get("level").and_then(toml::Value::as_str));
-                level.is_some_and(|level| levels.contains(&level))
-            })
-    })
-}
-
 /// Every `rustflags` value in a Cargo config, as flag tokens.
 fn rustflags_tokens(table: &toml::Table) -> Vec<String> {
     #[expect(
@@ -777,13 +749,10 @@ fn no_pedantic_group(ctx: &Ctx) -> Choice {
                 .any(|lint| lint.as_str().is_some_and(|s| GROUPS.contains(&s)))
         });
     if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
-        group |= manifest_lint(
-            &manifest,
-            None,
-            "clippy",
-            &["pedantic", "restriction"],
-            &["warn", "deny", "forbid"],
-        );
+        group |= ["pedantic", "restriction"].iter().any(|name| {
+            applied_level(ctx.dir, &manifest, "clippy", name, &mut read)
+                .is_some_and(|level| matches!(level.as_str(), "warn" | "deny" | "forbid"))
+        });
     }
     let flags = cargo_config_tokens(ctx.dir, &mut read);
     group |= GROUPS.iter().any(|g| sets_level(&flags, ENABLE, g));
@@ -1033,7 +1002,8 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     let mut read = Vec::new();
     let mut extra = false;
     if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
-        extra |= manifest_lint(&manifest, None, "rust", &["warnings"], &["deny", "forbid"]);
+        extra |= applied_level(ctx.dir, &manifest, "rust", "warnings", &mut read)
+            .is_some_and(|level| matches!(level.as_str(), "deny" | "forbid"));
     }
     extra |= sets_level(&cargo_config_tokens(ctx.dir, &mut read), DENY, "warnings");
     match &ctx.workflows {
@@ -1677,12 +1647,31 @@ pub(crate) fn manifest_level(
 /// The level a `[lints]` table gives `name` in `tool`, as a string or as
 /// `{ level = ... }`. `workspace_table` hands out the `[lints]` table itself,
 /// so this reader serves both a manifest's own table and a workspace's.
-fn table_level(lints: Option<&toml::Table>, tool: &str, name: &str) -> Option<String> {
-    let value = lints?.get(tool)?.get(name)?;
+pub(crate) fn table_level(lints: Option<&toml::Table>, tool: &str, name: &str) -> Option<String> {
+    level_of(lints?.get(tool)?.get(name)?)
+}
+
+/// A manifest entry's level: a bare string, or the  of an inline table
+/// like .
+pub(crate) fn level_of(value: &toml::Value) -> Option<String> {
     value
         .as_str()
         .or_else(|| value.get("level").and_then(toml::Value::as_str))
         .map(str::to_string)
+}
+
+/// The level a manifest gives `tool`'s `name`: its own `[lints]` table, or
+/// the `[workspace.lints]` table that applies to it.
+pub(crate) fn applied_level(
+    dir: &Path,
+    manifest: &toml::Table,
+    tool: &str,
+    name: &str,
+    read: &mut Vec<String>,
+) -> Option<String> {
+    let workspace = workspace_table(dir, Some(manifest), read);
+    manifest_level(Some(manifest), tool, name)
+        .or_else(|| table_level(workspace.as_ref(), tool, name))
 }
 
 /// Whether this manifest defers its lints to the workspace: the one line
@@ -1699,7 +1688,7 @@ fn defers(manifest: &toml::Table) -> bool {
 /// root's own table (it has no package to contradict, and its members inherit
 /// it), or the table of the root a package defers to with
 /// `[lints] workspace = true`.
-fn workspace_table(
+pub(crate) fn workspace_table(
     dir: &Path,
     manifest: Option<&toml::Table>,
     read: &mut Vec<String>,
@@ -1748,32 +1737,68 @@ struct FloorTables<'a> {
     workspace: Option<&'a toml::Table>,
 }
 
-/// The level the manifest gives `name` in `tool`'s table, from its own table
-/// or, when it defers, the workspace root's.
+/// The level the manifest itself gives `name` in `tool`: its own table, or
+/// the workspace table that applies to it. Groups are read separately, so a
+/// row can be named, covered, or failed by one.
 fn manifest_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
-    let own = manifest_level(tables.manifest, tool, name)
-        .or_else(|| table_level(tables.workspace, tool, name));
-    if let Some(level) = own {
-        // An entry of the lint's own beats every group: `all = "warn"` with
-        // `unwrap_used = "allow"` is an allow.
-        return Some(level_rank(&level));
-    }
-    group_rank(tables, tool, name)
+    manifest_level(tables.manifest, tool, name)
+        .or_else(|| table_level(tables.workspace, tool, name))
+        .map(|level| level_rank(&level))
 }
 
-/// The rank the enabled group that contains `name` gives it, when the lint has
-/// no entry of its own. `all` does not contain the pedantic, restriction or
-/// nursery rows, so enabling it leaves them missing (PROTOCOL.md §2.3).
-fn group_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
-    let (_, groups, _) = LINT_GROUPS.iter().find(|(lint, _, _)| *lint == name)?;
+/// One group entry in a `[lints]` table: the tool table it sits in, its name,
+/// the rank it is set at, and the text that names it.
+#[derive(Debug)]
+struct GroupRow {
+    tool: &'static str,
+    group: &'static str,
+    rank: u8,
+    source: String,
+}
+
+/// Every group a `[lints]` table sets, own and inherited. The floor fails a
+/// row whose lint sits in a group set below the row, whatever that group's
+/// priority: cargo's ordering is not modelled, for the same reason the
+/// rustflags floor fails on a lowering anywhere (PROTOCOL.md §2.3).
+fn manifest_groups(tables: &FloorTables<'_>) -> Vec<GroupRow> {
+    let own = tables
+        .manifest
+        .and_then(|manifest| manifest.get("lints"))
+        .and_then(toml::Value::as_table);
+    let mut groups = Vec::new();
+    for (lints, prefix) in [(own, ""), (tables.workspace, "workspace.")] {
+        let Some(lints) = lints else { continue };
+        for tool in ["rust", "clippy"] {
+            let Some(entries) = lints.get(tool).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for (name, value) in entries {
+                let Some(group) = GROUP_NAMES.iter().find(|group| *group == name) else {
+                    continue;
+                };
+                let Some(level) = level_of(value) else {
+                    continue;
+                };
+                groups.push(GroupRow {
+                    tool,
+                    group,
+                    rank: level_rank(&level),
+                    source: format!("`[{prefix}lints.{tool}] {group} = \"{level}\"`"),
+                });
+            }
+        }
+    }
     groups
-        .iter()
-        .filter_map(|group| {
-            manifest_level(tables.manifest, tool, group)
-                .or_else(|| table_level(tables.workspace, tool, group))
-        })
-        .map(|level| level_rank(&level))
-        .max()
+}
+
+/// Whether a group setting covers a row. A clippy group lowers the rows its
+/// pinned listing contains; a rustc group and `warnings` are not enumerated
+/// here and can silence any lint, so they cover every row (fail closed).
+fn group_covers(entry: &GroupRow, row_tool: &str, lint: &str) -> bool {
+    if entry.tool != "clippy" || entry.group == "warnings" {
+        return true;
+    }
+    row_tool == "clippy" && group_member(entry.group, lint)
 }
 
 /// What lowers `lint` and where: the file or variable and the token.
@@ -1799,17 +1824,32 @@ fn problem_line(tool: &str, lint: &str, source: Option<&str>, class: &str) -> St
 }
 
 /// One row of the table against the manifest: a row at a rank above what the
-/// manifest sets, or lowered by a flag, is a problem.
+/// manifest sets, lowered by a flag, or lowered by a group it sits in, is a
+/// problem.
 fn row_problem(
     tool: &str,
     lint: &str,
     want: &str,
     tables: &FloorTables<'_>,
+    groups: &[GroupRow],
     class: &str,
 ) -> Option<String> {
-    let source = lowering_source(lint, tables);
-    let present = manifest_rank(tables, tool, lint);
-    if source.is_none() && present.is_some_and(|rank| rank >= level_rank(want)) {
+    let want_rank = level_rank(want);
+    let group_source = groups
+        .iter()
+        .find(|entry| entry.rank < want_rank && group_covers(entry, tool, lint))
+        .map(|entry| entry.source.clone());
+    let source = lowering_source(lint, tables).or(group_source);
+    let covered = groups
+        .iter()
+        .filter(|entry| group_covers(entry, tool, lint))
+        .map(|entry| entry.rank)
+        .max();
+    let best = manifest_rank(tables, tool, lint)
+        .into_iter()
+        .chain(covered)
+        .max();
+    if source.is_none() && best.is_some_and(|rank| rank >= want_rank) {
         return None;
     }
     Some(problem_line(tool, lint, source.as_deref(), class))
@@ -1845,7 +1885,6 @@ fn required_rows(
             key: lint.to_string(),
             line: format!("{lint} = \"{all_level}\""),
             level: all_level.clone(),
-            value: toml_edit::Value::from(all_level.as_str()),
             lib_only: false,
         });
     }
@@ -1887,6 +1926,7 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
         manifest: manifest.as_ref(),
         workspace: workspace.as_ref(),
     };
+    let groups = manifest_groups(&tables);
     required
         .iter()
         .filter(|row| !exempted(&exempt, &row.key))
@@ -1896,6 +1936,7 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
                 &row.key,
                 &row.level,
                 &tables,
+                &groups,
                 &cfg.crate_.class,
             )
         })
@@ -1943,21 +1984,28 @@ mod tests {
     }
 
     #[test]
-    fn a_group_rank_belongs_to_the_lint_asked_for() {
-        let manifest: toml::Table =
-            "[lints.clippy]\nall = \"warn\"\npedantic = { level = \"warn\", priority = -1 }\n"
-                .parse()
-                .expect("table");
-        let tables = FloorTables {
-            flags: &[],
-            manifest: Some(&manifest),
-            workspace: None,
+    fn a_group_covers_only_the_rows_its_listing_holds() {
+        let all = GroupRow {
+            tool: "clippy",
+            group: "all",
+            rank: 1,
+            source: String::new(),
         };
-        // `unwrap_used` is a restriction lint: `all` and `pedantic` do not
-        // contain it, so no group covers it.
-        assert_eq!(group_rank(&tables, "clippy", "unwrap_used"), None);
+        // `unwrap_used` is a restriction lint: `all` does not contain it.
+        assert!(!group_covers(&all, "clippy", "unwrap_used"));
         // `ptr_arg` is in `all`.
-        assert_eq!(group_rank(&tables, "clippy", "ptr_arg"), Some(1));
+        assert!(group_covers(&all, "clippy", "ptr_arg"));
+        // A clippy group does not cover a rust row.
+        assert!(!group_covers(&all, "rust", "unsafe_op_in_unsafe_fn"));
+        // A rustc group can silence any lint, so it covers every row.
+        let warnings = GroupRow {
+            tool: "rust",
+            group: "warnings",
+            rank: 0,
+            source: String::new(),
+        };
+        assert!(group_covers(&warnings, "clippy", "unwrap_used"));
+        assert!(group_covers(&warnings, "rust", "missing_docs"));
     }
 
     #[test]
@@ -2315,53 +2363,47 @@ mod tests {
     }
 
     #[test]
-    fn manifest_lints_from_an_inline_table() {
-        let manifest: toml::Table = "[lints.clippy]\npedantic = \"allow\"\n"
-            .parse()
-            .expect("toml");
-        assert!(!manifest_lint(
-            &manifest,
-            None,
-            "clippy",
-            &["pedantic"],
-            &["warn", "deny", "forbid"]
-        ));
+    fn a_level_is_read_from_the_table_that_applies() {
+        let manifest: toml::Table =
+            "[package]\nname = \"m\"\nversion = \"0.0.0\"\n\n[workspace.lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\n[lints.rust]\nwarnings = \"deny\"\n"
+                .parse()
+                .expect("toml");
+        let mut read = Vec::new();
+        // A package's own `[workspace.lints]` does not apply to itself.
+        assert_eq!(
+            applied_level(Path::new("."), &manifest, "clippy", "pedantic", &mut read),
+            None
+        );
+        assert_eq!(
+            applied_level(Path::new("."), &manifest, "rust", "warnings", &mut read).as_deref(),
+            Some("deny")
+        );
     }
 
     #[test]
-    fn manifest_lints_as_strings_and_tables() {
+    fn a_group_entry_is_read_with_its_tool_and_rank() {
         let manifest: toml::Table =
-            "[workspace.lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\n[lints.rust]\nwarnings = \"deny\"\n"
+            "[lints.clippy]\npedantic = { level = \"allow\", priority = 1 }\n[lints.rust]\nwarnings = \"allow\"\n"
                 .parse()
                 .expect("toml");
-        // A package's own `[workspace.lints]` does not apply to itself.
-        assert!(!manifest_lint(
-            &manifest,
-            None,
-            "clippy",
-            &["pedantic"],
-            &["warn", "deny", "forbid"]
-        ));
-        let workspace_lints = manifest
-            .get("workspace")
-            .and_then(toml::Value::as_table)
-            .and_then(|workspace| workspace.get("lints"))
-            .and_then(toml::Value::as_table)
-            .expect("workspace lints");
-        assert!(manifest_lint(
-            &manifest,
-            Some(workspace_lints),
-            "clippy",
-            &["pedantic"],
-            &["warn", "deny", "forbid"]
-        ));
-        assert!(manifest_lint(
-            &manifest,
-            None,
-            "rust",
-            &["warnings"],
-            &["deny", "forbid"]
-        ));
+        let tables = FloorTables {
+            flags: &[],
+            manifest: Some(&manifest),
+            workspace: None,
+        };
+        let groups = manifest_groups(&tables);
+        assert!(
+            groups.iter().any(|entry| entry.group == "pedantic"
+                && entry.tool == "clippy"
+                && entry.rank == 0),
+            "{groups:?}"
+        );
+        assert!(
+            groups
+                .iter()
+                .any(|entry| entry.group == "warnings" && entry.tool == "rust"),
+            "{groups:?}"
+        );
     }
 
     #[test]

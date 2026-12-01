@@ -164,6 +164,134 @@ fn expect_text(golden: &Path, actual: &str) {
     expect_bytes(golden, actual.as_bytes());
 }
 
+/// Every file under `dir` with its bytes, paths relative and sorted: the
+/// snapshot that a refused `init` must leave unchanged.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let entries = match fs::read_dir(at) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        for entry in entries {
+            let entry = entry.expect("dir entry");
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("under root")
+                    .display()
+                    .to_string();
+                out.push((rel, fs::read(&path).expect("read")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// `cargo metadata --no-deps` in `dir`: whether cargo accepts the manifest.
+fn cargo_accepts(dir: &Path) -> bool {
+    Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(dir)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+#[test]
+fn a_second_init_on_a_deferring_member_changes_nothing() {
+    let ws = scratch("reinit-ws");
+    fs::create_dir_all(ws.join("m/src")).expect("mkdir");
+    fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"m\"]\n").expect("root");
+    fs::write(
+        ws.join("m/Cargo.toml"),
+        "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("member");
+    fs::write(ws.join("m/src/lib.rs"), "// fixture\n").expect("lib");
+    let (ok, stdout, stderr) = tops(&["init", "--class", "workspace-root"], &ws);
+    assert!(ok, "init at the root: {stdout}{stderr}");
+    let (ok, stdout, stderr) = tops(&["init", "--class", "binary-cli"], &ws.join("m"));
+    assert!(ok, "init at the member: {stdout}{stderr}");
+    let member = ws.join("m/Cargo.toml");
+    let first = fs::read(&member).expect("read member");
+    assert!(
+        String::from_utf8_lossy(&first).contains("workspace = true"),
+        "the member defers: {}",
+        String::from_utf8_lossy(&first)
+    );
+    assert!(cargo_accepts(&ws.join("m")), "cargo accepts the member");
+    let (ok, stdout, stderr) = tops(&["init", "--class", "binary-cli", "--force"], &ws.join("m"));
+    assert!(ok, "second init at the member: {stdout}{stderr}");
+    assert!(
+        !stdout.contains("gained"),
+        "a member that defers gains nothing: {stdout}"
+    );
+    assert_eq!(
+        fs::read(&member).expect("read member"),
+        first,
+        "byte-identical"
+    );
+    assert!(
+        cargo_accepts(&ws.join("m")),
+        "cargo still accepts the member"
+    );
+}
+
+#[test]
+fn a_refused_merge_leaves_the_directory_as_it_was() {
+    let dir = scratch("refused");
+    write_crate(
+        &dir,
+        "lints = { rust = { unsafe_code = \"forbid\" } }\n[package]\nname = \"k\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    let before = snapshot(&dir);
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    assert!(
+        !ok,
+        "a merge into an inline `lints` is refused: {stdout}{stderr}"
+    );
+    assert!(!stderr.is_empty(), "the refusal says why");
+    assert_eq!(snapshot(&dir), before, "nothing is written");
+    assert!(!dir.join("rust-tops.yaml").exists(), "no protocol files");
+}
+
+#[test]
+fn a_manifest_that_starts_with_a_bom_keeps_it() {
+    let dir = scratch("bom");
+    write_crate(
+        &dir,
+        "\u{feff}[package]\nname = \"k\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    assert!(ok, "init over a BOM: {stdout}{stderr}");
+    let text = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    assert!(text.starts_with('\u{feff}'), "the BOM is kept");
+    assert!(text.contains("unwrap_used"), "the table landed");
+    assert!(cargo_accepts(&dir), "cargo accepts the merged manifest");
+}
+
+#[test]
+fn a_manifest_with_both_line_endings_is_not_rewritten_to_crlf() {
+    let dir = scratch("mixed-endings");
+    write_crate(
+        &dir,
+        "[package]\r\nname = \"k\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    );
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    assert!(ok, "init over mixed endings: {stdout}{stderr}");
+    let text = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    assert!(
+        !text.contains("\r\n"),
+        "a mixed file is written with LF, not rewritten to CRLF"
+    );
+    assert!(text.contains("name = \"k\""), "{text}");
+}
+
 #[test]
 fn init_output_matches_main_bytes() {
     for class in CLASSES {

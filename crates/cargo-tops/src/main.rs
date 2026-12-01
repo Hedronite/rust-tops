@@ -463,43 +463,43 @@ fn init(args: &InitArgs) -> Result<()> {
         &plan.settings,
     )?);
 
+    // The strict-table merge and every file's contents are computed and
+    // validated first: a manifest that cannot be merged into, or a template
+    // that cannot be rendered, leaves the directory exactly as it was.
+    let merge = init_meta::plan_merge(dir, class)?;
+    let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
+    let mut files: Vec<(&str, String)> = vec![
+        ("rust-tops.yaml", yaml.clone()),
+        ("rust-tops.lock", profiles::LOCK_TEMPLATE.to_string()),
+    ];
+    if plan.write_toolchain {
+        files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
+    }
+    files.extend([
+        ("AGENTS.md", profiles::AGENTS_MD.to_string()),
+        ("RUST-TOPS.md", profiles::adoption_record(&yaml)),
+        ("clippy.toml", profiles::clippy_toml(class)?),
+        (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
+        (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
+        (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
+        ("deny.toml", profiles::DENY_TOML.to_string()),
+        (
+            ".github/workflows/rust-tops.yml",
+            profiles::workflow_yml(class),
+        ),
+    ]);
+    if laws {
+        files.push((laws::PACK, profiles::LAWS_BEND.to_string()));
+        files.push((laws::LOCK, profiles::BEND_LOCK.to_string()));
+    }
     // The directory named on the command line may sit behind a link; the
     // directories below it may not, and `write_file` makes those.
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    write_file(dir, "rust-tops.yaml", &yaml, force)?;
-    write_file(dir, "rust-tops.lock", profiles::LOCK_TEMPLATE, force)?;
-    if plan.write_toolchain {
-        write_file(
-            dir,
-            "rust-toolchain.toml",
-            &profiles::rust_toolchain_toml(msrv),
-            force,
-        )?;
+    for (rel, contents) in &files {
+        write_file(dir, rel, contents, force)?;
     }
-    write_file(dir, "AGENTS.md", profiles::AGENTS_MD, force)?;
-    write_file(
-        dir,
-        "RUST-TOPS.md",
-        &profiles::adoption_record(&yaml),
-        force,
-    )?;
-    write_file(dir, "clippy.toml", &profiles::clippy_toml(class)?, force)?;
-    write_file(dir, ".config/nextest.toml", profiles::NEXTEST_TOML, force)?;
-    write_file(dir, ".cargo/mutants.toml", profiles::MUTANTS_TOML, force)?;
-    write_file(dir, ".cargo-crap.toml", profiles::CARGO_CRAP_TOML, force)?;
-    write_file(dir, "deny.toml", profiles::DENY_TOML, force)?;
-    write_file(
-        dir,
-        ".github/workflows/rust-tops.yml",
-        &profiles::workflow_yml(class),
-        force,
-    )?;
-    if laws {
-        write_file(dir, laws::PACK, profiles::LAWS_BEND, force)?;
-        write_file(dir, laws::LOCK, profiles::BEND_LOCK, force)?;
-        if write_file(dir, laws::FETCH, profiles::FETCH_BEND_SH, force)? {
-            make_executable(&dir.join(laws::FETCH))?;
-        }
+    if laws && write_file(dir, laws::FETCH, profiles::FETCH_BEND_SH, force)? {
+        make_executable(&dir.join(laws::FETCH))?;
     }
     if skills {
         skills::emit(dir, force)?;
@@ -507,23 +507,21 @@ fn init(args: &InitArgs) -> Result<()> {
             "note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README"
         );
     }
+    let merge_notes = merge.report().notes.clone();
+    init_meta::write_merge(merge)?;
     print_init_notes(&plan, &yaml);
-    print_merge_notes(dir, class, &yaml)?;
+    for note in &merge_notes {
+        println!("{note}");
+    }
+    for note in init_meta::floor_notes(dir, &cfg) {
+        println!("{note}");
+    }
 
     println!(
         "initialized rust-tops for {crate_name} ({class}) in {}",
         dir.display()
     );
     println!("next: cargo tops check && cargo tops gate");
-    Ok(())
-}
-
-/// The strict-table merge and its notes, kept out of `init`'s own length.
-fn print_merge_notes(dir: &Path, class: &str, yaml: &str) -> Result<()> {
-    let cfg = parse_config(Path::new("rust-tops.yaml"), yaml)?;
-    for note in init_meta::merge_strict_lints(dir, class, &cfg)?.notes {
-        println!("{note}");
-    }
     Ok(())
 }
 

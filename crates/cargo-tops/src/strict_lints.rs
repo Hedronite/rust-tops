@@ -1,11 +1,14 @@
 //! The strict-table check. Every `clippy.toml` key names an enabled lint,
 //! and every `// expect:` marker has to match a diagnostic on that line.
-#![allow(dead_code, reason = "called from the unit tests")]
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 
 /// One compiler diagnostic: 1-based line and lint code (`clippy::todo`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Diag {
     pub line: usize,
     pub lint: String,
@@ -41,8 +44,6 @@ pub(crate) struct TableRow {
     pub key: String,
     pub line: String,
     pub level: String,
-    /// The row's value, decor-free, for a manifest edit.
-    pub value: toml_edit::Value,
     pub lib_only: bool,
 }
 
@@ -65,6 +66,7 @@ pub(crate) fn table_rows(table: &str, class: ClassLints) -> Vec<TableRow> {
 /// Lints the `[lints.clippy]` table turns on for a class, `[lib]` rows
 /// included only for a library. `all` at warn, deny or forbid also enables the
 /// threshold lints the kit configures.
+#[cfg(test)]
 pub(crate) fn enabled_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
     let mut enabled: BTreeSet<String> = table_rows_in(table)
         .into_iter()
@@ -84,6 +86,7 @@ pub(crate) fn enabled_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<S
 
 /// The lint names the table sets itself at warn, deny or forbid, without the
 /// group members `enabled_clippy_lints` adds for `all`.
+#[cfg(test)]
 pub(crate) fn named_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
     table_rows_in(table)
         .into_iter()
@@ -95,6 +98,7 @@ pub(crate) fn named_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<Str
 }
 
 /// Whether a level turns a lint on rather than off.
+#[cfg(test)]
 fn raised(level: &str) -> bool {
     matches!(level, "warn" | "deny" | "forbid")
 }
@@ -113,14 +117,12 @@ fn table_rows_in(table: &str) -> Vec<TableRow> {
             continue;
         };
         rows.extend(entries.iter().filter_map(|(key, item)| {
-            let value = item.as_value()?;
-            let bare = bare_value(value);
+            let bare = bare_value(item.as_value()?);
             Some(TableRow {
                 tool,
                 key: key.to_string(),
                 line: format!("{key} = {bare}"),
                 level: item_level(item)?,
-                value: value.clone(),
                 lib_only: marked_lib(item),
             })
         }));
@@ -153,54 +155,8 @@ fn marked_lib(item: &toml_edit::Item) -> bool {
         .is_some_and(|suffix| suffix.contains("[lib]"))
 }
 
-/// The raw lines of the `[lints.clippy]` table.
-fn clippy_section(table: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut in_clippy = false;
-    for raw in table.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_clippy = line == "[lints.clippy]";
-            continue;
-        }
-        if in_clippy {
-            lines.push(raw);
-        }
-    }
-    lines
-}
-
-/// One table row as `(lint, enabled)`, or `None` for a blank, comment or
-/// binary-only row.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
-    let line = raw.trim();
-    if skip_row(line, library_only) {
-        return None;
-    }
-    let (name, rest) = line.split_once('=')?;
-    let level = rest.split('"').nth(1).unwrap_or("");
-    Some((name.trim().to_string(), matches!(level, "warn" | "deny")))
-}
-
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-fn skip_row(line: &str, library_only: bool) -> bool {
-    if line.trim().is_empty() {
-        return true;
-    }
-    if line.starts_with('#') {
-        return true;
-    }
-    !library_only && line.contains("[lib]")
-}
-
 /// Keys in a `clippy.toml` body. Comments and blank lines are skipped.
+#[cfg(test)]
 pub(crate) fn clippy_toml_keys(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|raw| {
@@ -214,6 +170,7 @@ pub(crate) fn clippy_toml_keys(text: &str) -> Vec<String> {
 }
 
 /// The lint a `clippy.toml` key configures, when it has one.
+#[cfg(test)]
 pub(crate) fn key_lint_name(key: &str) -> Option<&'static str> {
     Some(match key {
         "allow-expect-in-tests" => "expect_used",
@@ -234,6 +191,7 @@ pub(crate) fn key_lint_name(key: &str) -> Option<&'static str> {
     reason = "already in this crate when the strict table was turned on"
 )]
 /// Keys that do not name an enabled lint for this class.
+#[cfg(test)]
 pub(crate) fn unexplained_keys(table: &str, clippy_toml: &str, library_only: bool) -> Vec<String> {
     let class = match library_only {
         true => ClassLints::Library,
@@ -250,6 +208,7 @@ pub(crate) fn unexplained_keys(table: &str, clippy_toml: &str, library_only: boo
 }
 
 /// `// expect: clippy::lint` markers, keyed by 1-based line.
+#[cfg(test)]
 pub(crate) fn expect_markers(source: &str) -> BTreeMap<usize, BTreeSet<String>> {
     let mut expected: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     for (index, line) in source.lines().enumerate() {
@@ -274,6 +233,7 @@ pub(crate) fn expect_markers(source: &str) -> BTreeMap<usize, BTreeSet<String>> 
 }
 
 /// Every marker fires on its line, and nothing unmarked fires.
+#[cfg(test)]
 pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<String>> {
     let expected = expect_markers(source);
     let mut fired: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
@@ -309,6 +269,7 @@ pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<Stri
 
 /// One `kind = "lint"` rule from `rules.toml`: its ID and the lint it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct LintRule {
     pub id: String,
     pub check: String,
@@ -317,6 +278,7 @@ pub(crate) struct LintRule {
 /// The `kind = "lint"` rules in a `rules.toml` body.
 /// Probe and judgment rules are skipped. A lint rule with no `id` or no
 /// `check` is an error, since nothing could prove it.
+#[cfg(test)]
 pub(crate) fn lint_rules(catalog: &str) -> Result<Vec<LintRule>, String> {
     let value: toml::Table = toml::from_str(catalog).map_err(|err| format!("rules.toml: {err}"))?;
     let rules = value
@@ -345,6 +307,7 @@ pub(crate) fn lint_rules(catalog: &str) -> Result<Vec<LintRule>, String> {
 }
 
 /// Lint rules whose `check` has no `// expect: <check>` marker in the probe.
+#[cfg(test)]
 pub(crate) fn missing_probe_lines(rules: &[LintRule], probe: &str) -> Vec<String> {
     let marked: BTreeSet<String> = expect_markers(probe).into_values().flatten().collect();
     rules
@@ -360,6 +323,7 @@ pub(crate) fn missing_probe_lines(rules: &[LintRule], probe: &str) -> Vec<String
 }
 
 /// A lint name as the compiler prints it in a diagnostic: underscores.
+#[cfg(test)]
 fn normalize_lint(name: &str) -> String {
     name.replace('-', "_")
 }
@@ -367,6 +331,7 @@ fn normalize_lint(name: &str) -> String {
 /// Lint names rustc rejected with `E0602` (unknown lint) in
 /// `cargo clippy --message-format=json` output. Run clippy with
 /// `-W <check>` for each lint rule, and a name clippy does not know shows up here.
+#[cfg(test)]
 pub(crate) fn rejected_lints(output: &str) -> BTreeSet<String> {
     output
         .lines()
@@ -383,6 +348,7 @@ pub(crate) fn rejected_lints(output: &str) -> BTreeSet<String> {
 }
 
 /// Lint rules whose `check` clippy rejected as an unknown lint.
+#[cfg(test)]
 pub(crate) fn unknown_lints(rules: &[LintRule], rejected: &BTreeSet<String>) -> Vec<String> {
     rules
         .iter()
@@ -441,28 +407,6 @@ mod tests {
             "a [lib] row is not an application's"
         );
         assert!(application.contains("unwrap_used"));
-    }
-
-    #[test]
-    fn a_clippy_section_is_the_lines_under_its_header() {
-        let table = "[lints.rust]\nunsafe_code = \"forbid\"\n\n[lints.clippy]\nunwrap_used = \"warn\"\n# note\n\n[lints.clippy.extra]\n";
-        let lines = clippy_section(table);
-        assert!(lines.contains(&"unwrap_used = \"warn\""), "{lines:?}");
-        assert!(lines.contains(&"# note"), "{lines:?}");
-        assert!(
-            !lines.iter().any(|line| line.contains("unsafe_code")),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn skip_row_skips_blank_comments_and_lib_rows() {
-        assert!(skip_row("", true));
-        assert!(skip_row("   ", true));
-        assert!(skip_row("# a comment", false));
-        assert!(!skip_row("unwrap_used = \"warn\"", true));
-        assert!(skip_row("expect_used = \"deny\" # [lib] only", false));
-        assert!(!skip_row("expect_used = \"deny\" # [lib] only", true));
     }
 
     #[test]

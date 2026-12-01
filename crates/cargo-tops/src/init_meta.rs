@@ -181,7 +181,7 @@ pub(crate) fn lock_rustc(raw: &str) -> Option<String> {
 }
 
 /// What the strict-table merge did, for `init` to print.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MergeReport {
     /// The crate has no manifest to carry a table.
     pub(crate) bare: bool,
@@ -199,14 +199,33 @@ pub(crate) struct MergeReport {
 /// line endings survive. The merged text is re-parsed before it is written; a
 /// manifest that would not parse, or a table that cannot be merged into, is
 /// refused with nothing written.
-pub(crate) fn merge_strict_lints(dir: &Path, class: &str, cfg: &TopsConfig) -> Result<MergeReport> {
+/// The merge, computed and validated but not written: `init` knows every byte
+/// it will write before it writes any of them.
+pub(crate) struct PlannedMerge {
+    report: MergeReport,
+    write: Option<(PathBuf, String)>,
+}
+
+impl PlannedMerge {
+    /// What the merge has to say before the floor is asked.
+    pub(crate) fn report(&self) -> &MergeReport {
+        &self.report
+    }
+}
+
+/// Computes the merge and re-parses the result, so a manifest that cannot be
+/// merged into is refused here, before the first file of `init` is written.
+pub(crate) fn plan_merge(dir: &Path, class: &str) -> Result<PlannedMerge> {
     let manifest = dir.join("Cargo.toml");
     if !manifest.is_file() {
-        return Ok(MergeReport {
-            bare: true,
-            notes: vec![
-                "note: no Cargo.toml here, so the strict lint table has nowhere to go; add it to the crate manifest when one exists".into(),
-            ],
+        return Ok(PlannedMerge {
+            write: None,
+            report: MergeReport {
+                bare: true,
+                notes: vec![
+                    "note: no Cargo.toml here, so the strict lint table has nowhere to go; add it to the crate manifest when one exists".into(),
+                ],
+            },
         });
     }
     let text =
@@ -216,22 +235,44 @@ pub(crate) fn merge_strict_lints(dir: &Path, class: &str, cfg: &TopsConfig) -> R
     let plan = placement(dir, &document)?;
     let mut notes = Vec::new();
     let added = apply(&mut document, &plan, &rows, &mut notes)?;
-    let merged = keep_line_endings(&text, document.to_string());
+    let merged = keep_bom(&text, keep_line_endings(&text, document.to_string()));
     refuse_invalid(&manifest, &merged)?;
-    if merged != text {
-        fs::write(&manifest, &merged).with_context(|| format!("write {}", manifest.display()))?;
-    }
     let gained = gained_note(&manifest, added, &plan);
     notes.retain(|note| !note.is_empty());
     notes.insert(0, gained);
     notes.retain(|note| !note.is_empty());
     notes.extend(root_note(dir, &plan));
-    for problem in facts::strict_lint_floor_problems(dir, cfg) {
-        notes.push(format!(
-            "note: the floor will fail this until it is fixed: {problem}"
-        ));
+    let write = match merged != text {
+        true => Some((manifest, merged)),
+        false => None,
+    };
+    Ok(PlannedMerge {
+        report: MergeReport { bare: false, notes },
+        write,
+    })
+}
+
+/// Writes the planned manifest, when the merge changed its bytes.
+pub(crate) fn write_merge(planned: PlannedMerge) -> Result<()> {
+    match planned.write {
+        Some((manifest, merged)) => {
+            fs::write(&manifest, &merged).with_context(|| format!("write {}", manifest.display()))
+        }
+        None => Ok(()),
     }
-    Ok(MergeReport { bare: false, notes })
+}
+
+/// What the floor makes of the manifest on disk, for the merge's notes. A
+/// directory with no manifest carries no table, so the floor has nothing to
+/// read there.
+pub(crate) fn floor_notes(dir: &Path, cfg: &TopsConfig) -> Vec<String> {
+    if !dir.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    facts::strict_lint_floor_problems(dir, cfg)
+        .into_iter()
+        .map(|problem| format!("note: the floor will fail this until it is fixed: {problem}"))
+        .collect()
 }
 
 /// The class filter as the table reader wants it.
@@ -318,12 +359,16 @@ fn gained_note(manifest: &Path, added: usize, plan: &Placement) -> String {
 
 /// The merged text must still be TOML cargo can read.
 fn refuse_invalid(manifest: &Path, merged: &str) -> Result<()> {
-    merged.parse::<toml::Table>().map_err(|err| {
-        anyhow!(
-            "refusing to write {}: the merged manifest would not parse ({err})",
-            manifest.display()
-        )
-    })?;
+    merged
+        .strip_prefix('\u{feff}')
+        .unwrap_or(merged)
+        .parse::<toml::Table>()
+        .map_err(|err| {
+            anyhow!(
+                "refusing to write {}: the merged manifest would not parse ({err})",
+                manifest.display()
+            )
+        })?;
     Ok(())
 }
 
@@ -371,12 +416,22 @@ fn placement(dir: &Path, document: &toml_edit::DocumentMut) -> Result<Placement>
 }
 
 /// A member can defer only when it has no lint table of its own: cargo refuses
-/// `workspace = true` beside one.
+/// `workspace = true` beside one. A member that already defers is complete, so
+/// a second `init` adds nothing to it.
 fn owns_no_tables(document: &toml_edit::DocumentMut) -> bool {
     document
         .get("lints")
         .and_then(toml_edit::Item::as_table)
-        .is_none_or(toml_edit::Table::is_empty)
+        .is_none_or(|lints| lints.is_empty() || defers_only(lints))
+}
+
+/// Whether a `[lints]` table holds the defer line and nothing else.
+fn defers_only(lints: &toml_edit::Table) -> bool {
+    lints.len() == 1
+        && lints
+            .get("workspace")
+            .and_then(toml_edit::Item::as_bool)
+            .is_some_and(|workspace| workspace)
 }
 
 /// The note a member's run leaves about the root it may not edit.
@@ -512,12 +567,25 @@ fn ensure_deferral(document: &mut toml_edit::DocumentMut) -> Result<()> {
     Ok(())
 }
 
-/// The merged text in the file's own line endings.
+/// The merged text in the file's own line endings. Every line of a CRLF file
+/// stays CRLF; a file that mixes the two is written with LF, the ending its
+/// own lines already accept, rather than rewriting the LF lines to CRLF.
 fn keep_line_endings(original: &str, merged: String) -> String {
-    match original.contains("\r\n") && !merged.contains('\r') {
-        true => merged.replace('\n', "\r\n"),
-        false => merged,
+    let crlf = original.matches("\r\n").count();
+    let lf = original.matches('\n').count().saturating_sub(crlf);
+    match (crlf > 0, lf == 0) {
+        (true, true) if !merged.contains('\r') => merged.replace('\n', "\r\n"),
+        _ => merged,
     }
+}
+
+/// The merged text with the byte-order mark the file carried, if any.
+fn keep_bom(original: &str, merged: String) -> String {
+    if !original.starts_with('\u{feff}') {
+        return merged;
+    }
+    let body = merged.strip_prefix('\u{feff}').unwrap_or(&merged);
+    format!("\u{feff}{body}")
 }
 
 /// Reads a manifest as a `toml_edit` document.
@@ -550,7 +618,7 @@ fn read(dir: &Path) -> Result<CrateFacts> {
         .with_context(|| format!("resolve {}", manifest.display()))?;
     let json = metadata(&manifest)?;
     let mut facts = from_metadata(&json, &manifest);
-    facts.unsafe_lint = lint_level(&manifest, facts.workspace_root.as_deref());
+    facts.unsafe_lint = lint_level(&manifest);
     Ok(facts)
 }
 
@@ -630,26 +698,13 @@ fn read_toml(path: &Path) -> Option<toml::Table> {
     std::fs::read_to_string(path).ok()?.parse().ok()
 }
 
-/// The `unsafe_code` level the lint table of the manifest (or, with
-/// `workspace = true`, of the workspace root) sets.
-fn lint_level(manifest: &Path, root: Option<&Path>) -> Option<String> {
+/// The `unsafe_code` level the manifest sets, or the workspace table that
+/// applies to it: the floor's reader, not a second one.
+fn lint_level(manifest: &Path) -> Option<String> {
     let own = read_toml(manifest)?;
-    let root_table = root.and_then(|dir| read_toml(&dir.join("Cargo.toml")));
-    unsafe_level(&own, root_table.as_ref())
-}
-
-fn unsafe_level(own: &toml::Table, root: Option<&toml::Table>) -> Option<String> {
-    let lints = own
-        .get("lints")
-        .or_else(|| own.get("workspace")?.get("lints"))?;
-    let lints = if lints.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
-        root?.get("workspace")?.get("lints")?
-    } else {
-        lints
-    };
-    let lint = lints.get("rust")?.get("unsafe_code")?;
-    let level = lint.get("level").unwrap_or(lint);
-    level.as_str().map(str::to_string)
+    let dir = manifest.parent()?;
+    let mut read = Vec::new();
+    facts::applied_level(dir, &own, "rust", "unsafe_code", &mut read)
 }
 
 /// Whether `dir`, or a directory above it, holds a toolchain pin. The walk
@@ -698,10 +753,6 @@ mod tests {
         dir.canonicalize().expect("canonical")
     }
 
-    fn table(raw: &str) -> toml::Table {
-        raw.parse().expect("toml")
-    }
-
     #[test]
     fn a_package_gives_its_own_name_edition_and_rust_version() {
         let manifest = Path::new("/w/a/Cargo.toml");
@@ -736,43 +787,48 @@ mod tests {
     }
 
     #[test]
-    fn the_lint_table_decides_forbid() {
-        let own = |level: &str| {
-            table(&format!(
-                "[package]\nname = \"x\"\n[lints.rust]\nunsafe_code = {level}\n"
-            ))
-        };
+    fn the_unsafe_lint_is_read_through_the_shared_reader() {
+        let dir = scratch("unsafe-level");
+        let manifest = dir.join("Cargo.toml");
         for (level, want) in [
             ("\"forbid\"", Some("forbid")),
             ("{ level = \"forbid\", priority = 1 }", Some("forbid")),
             ("\"deny\"", Some("deny")),
         ] {
-            assert_eq!(unsafe_level(&own(level), None).as_deref(), want, "{level}");
+            fs::write(
+                &manifest,
+                format!("[package]\nname = \"x\"\n[lints.rust]\nunsafe_code = {level}\n"),
+            )
+            .expect("write");
+            assert_eq!(lint_level(&manifest).as_deref(), want, "{level}");
         }
-        assert_eq!(
-            unsafe_level(&table("[package]\nname = \"x\"\n"), None),
-            None
-        );
-        assert_eq!(
-            unsafe_level(&table("[lints.clippy]\nfoo = \"warn\"\n"), None),
-            None
-        );
+        fs::write(&manifest, "[package]\nname = \"x\"\n").expect("write");
+        assert_eq!(lint_level(&manifest), None);
+        fs::write(&manifest, "[lints.clippy]\nfoo = \"warn\"\n").expect("write");
+        assert_eq!(lint_level(&manifest), None);
     }
 
     #[test]
-    fn workspace_lints_are_read_from_the_root_or_the_virtual_manifest() {
-        let root = table(
+    fn workspace_lints_are_read_from_the_root_a_member_defers_to() {
+        let base = scratch("unsafe-root");
+        let ws = base.join("ws");
+        let member = ws.join("m");
+        fs::create_dir_all(&member).expect("mkdir");
+        fs::write(
+            ws.join("Cargo.toml"),
             "[workspace]\nmembers = [\"m\"]\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
-        );
-        let member = table("[package]\nname = \"m\"\n[lints]\nworkspace = true\n");
-        assert_eq!(
-            unsafe_level(&member, Some(&root)).as_deref(),
-            Some("forbid")
-        );
-        assert_eq!(unsafe_level(&member, None), None, "no root, no table");
-        assert_eq!(unsafe_level(&root, Some(&root)).as_deref(), Some("forbid"));
-        let plain = table("[workspace]\nmembers = []\n");
-        assert_eq!(unsafe_level(&member, Some(&plain)), None);
+        )
+        .expect("root");
+        let member_manifest = member.join("Cargo.toml");
+        fs::write(
+            &member_manifest,
+            "[package]\nname = \"m\"\n[lints]\nworkspace = true\n",
+        )
+        .expect("member");
+        assert_eq!(lint_level(&member_manifest).as_deref(), Some("forbid"));
+        // A member that does not defer takes nothing from the root.
+        fs::write(&member_manifest, "[package]\nname = \"m\"\n").expect("member");
+        assert_eq!(lint_level(&member_manifest), None);
     }
 
     #[test]
@@ -1056,8 +1112,7 @@ mod tests {
 
     fn merged(tag: &str, manifest: &str) -> (PathBuf, super::MergeReport) {
         let dir = crate_at(tag, manifest);
-        let report = super::merge_strict_lints(&dir, "library-core", &cfg_for("library-core"))
-            .expect("merge");
+        let report = merged_into(&dir, "library-core");
         (dir, report)
     }
 
@@ -1169,8 +1224,8 @@ mod tests {
             )
             .expect("read-only manifest");
         }
-        let report = super::merge_strict_lints(&dir, "library-core", &cfg_for("library-core"))
-            .expect("a no-op merge needs no write");
+        // A read-only manifest is fine when the merge has nothing to write.
+        let report = merged_into(&dir, "library-core");
         assert!(
             report.notes.iter().all(|note| !note.contains("gained")),
             "{report:?}"
@@ -1207,7 +1262,18 @@ mod tests {
     }
 
     fn merge_at(dir: &Path, class: &str) -> super::MergeReport {
-        super::merge_strict_lints(dir, class, &cfg_for(class)).expect("merge")
+        merged_into(dir, class)
+    }
+
+    /// Plan, write and ask the floor: the one-call form the tests use.
+    fn merged_into(dir: &Path, class: &str) -> super::MergeReport {
+        let planned = super::plan_merge(dir, class).expect("merge");
+        let mut report = planned.report().clone();
+        super::write_merge(planned).expect("write");
+        report
+            .notes
+            .extend(super::floor_notes(dir, &cfg_for(class)));
+        report
     }
 
     const ROOT_TABLE: &str =
