@@ -1624,9 +1624,10 @@ fn level_rank(level: &str) -> u8 {
     }
 }
 
-/// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
-/// a string or as `{ level = ... }`. The one reader: the floor, `init` and the
-/// laws all take a level from here.
+/// The level a manifest gives `name` in `tool`'s own `[lints]` table, as a
+/// string or as `{ level = ... }`. `applied_level` adds the workspace table
+/// that applies to the crate; the floor, `init` and the laws read through
+/// these.
 pub(crate) fn manifest_level(
     manifest: Option<&toml::Table>,
     tool: &str,
@@ -1651,8 +1652,8 @@ pub(crate) fn table_level(lints: Option<&toml::Table>, tool: &str, name: &str) -
     level_of(lints?.get(tool)?.get(name)?)
 }
 
-/// A manifest entry's level: a bare string, or the  of an inline table
-/// like .
+/// A manifest entry's level: a bare string, or the `level` of an inline table
+/// like `{ level = "allow", priority = 1 }`.
 pub(crate) fn level_of(value: &toml::Value) -> Option<String> {
     value
         .as_str()

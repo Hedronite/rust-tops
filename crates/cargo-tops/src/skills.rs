@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::write_file;
+use crate::{write_file, Report};
 
 /// Skill roots `init --skills` fills with the same files.
 const SKILL_ROOTS: &[&str] = &[
@@ -76,8 +76,8 @@ pub(crate) fn emit(dir: &Path, force: bool) -> Result<()> {
     for skill in SKILLS {
         write_skill(dir, skill, force)?;
     }
-    write_file(dir, "CLAUDE.md", CLAUDE_MD, force)?;
-    write_file(dir, "docs/REVIEW.md", REVIEW_MD, force)?;
+    write_file(dir, "CLAUDE.md", CLAUDE_MD, force, Report::Named)?;
+    write_file(dir, "docs/REVIEW.md", REVIEW_MD, force, Report::Named)?;
     Ok(())
 }
 
@@ -89,10 +89,22 @@ fn write_skill(dir: &Path, skill: &Skill, force: bool) -> Result<()> {
     let script = format!("{}.nu", skill.name);
     for root in SKILL_ROOTS {
         let skill_dir = Path::new(root).join(skill.name);
-        write_file(dir, skill_dir.join("SKILL.md"), skill.skill_md, force)?;
-        write_file(dir, skill_dir.join(&script), skill.script, force)?;
+        write_file(
+            dir,
+            skill_dir.join("SKILL.md"),
+            skill.skill_md,
+            force,
+            Report::Named,
+        )?;
+        write_file(
+            dir,
+            skill_dir.join(&script),
+            skill.script,
+            force,
+            Report::Named,
+        )?;
         for (name, body) in skill.data {
-            write_file(dir, skill_dir.join(name), body, force)?;
+            write_file(dir, skill_dir.join(name), body, force, Report::Named)?;
         }
     }
     Ok(())

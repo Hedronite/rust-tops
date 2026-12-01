@@ -175,14 +175,15 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
         for entry in entries {
             let entry = entry.expect("dir entry");
             let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .expect("under root")
+                .display()
+                .to_string();
             if path.is_dir() {
+                out.push((format!("{rel}/"), Vec::new()));
                 walk(root, &path, out);
             } else {
-                let rel = path
-                    .strip_prefix(root)
-                    .expect("under root")
-                    .display()
-                    .to_string();
                 out.push((rel, fs::read(&path).expect("read")));
             }
         }
@@ -240,6 +241,60 @@ fn a_second_init_on_a_deferring_member_changes_nothing() {
         cargo_accepts(&ws.join("m")),
         "cargo still accepts the member"
     );
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_read_only_directory_leaves_nothing_written() {
+    let dir = scratch("readonly-github");
+    write_crate(&dir, CRATE_2021);
+    fs::create_dir_all(dir.join(".github")).expect("mkdir");
+    set_mode(&dir.join(".github"), 0o555);
+    let before = snapshot(&dir);
+    let (ok, stdout, stderr) = tops(&["init", "--class", "binary-cli"], &dir);
+    set_mode(&dir.join(".github"), 0o755);
+    assert!(!ok, "a read-only .github fails the run: {stdout}{stderr}");
+    assert!(
+        stderr.contains("ermission denied"),
+        "the refusal names the path: {stdout}{stderr}"
+    );
+    assert_eq!(snapshot(&dir), before, "nothing is written");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_read_only_manifest_leaves_nothing_written() {
+    let dir = scratch("readonly-manifest");
+    write_crate(&dir, CRATE_2021);
+    set_mode(&dir.join("Cargo.toml"), 0o444);
+    let before = snapshot(&dir);
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    set_mode(&dir.join("Cargo.toml"), 0o644);
+    assert!(!ok, "a read-only manifest fails the run: {stdout}{stderr}");
+    assert!(
+        stderr.contains("read-only"),
+        "the refusal says why: {stdout}{stderr}"
+    );
+    assert_eq!(snapshot(&dir), before, "nothing is written");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_read_only_crate_root_leaves_nothing_written() {
+    let dir = scratch("readonly-root");
+    write_crate(&dir, CRATE_2021);
+    set_mode(&dir, 0o555);
+    let before = snapshot(&dir);
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    set_mode(&dir, 0o755);
+    assert!(!ok, "a read-only root fails the run: {stdout}{stderr}");
+    assert_eq!(snapshot(&dir), before, "nothing is written");
 }
 
 #[test]

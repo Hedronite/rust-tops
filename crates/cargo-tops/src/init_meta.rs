@@ -211,6 +211,12 @@ impl PlannedMerge {
     pub(crate) fn report(&self) -> &MergeReport {
         &self.report
     }
+
+    /// The manifest's merged bytes, when the merge changes them. `init` writes
+    /// them with the rest of the files, so a refusal anywhere writes nothing.
+    pub(crate) fn into_write(self) -> Option<(PathBuf, String)> {
+        self.write
+    }
 }
 
 /// Computes the merge and re-parses the result, so a manifest that cannot be
@@ -250,16 +256,6 @@ pub(crate) fn plan_merge(dir: &Path, class: &str) -> Result<PlannedMerge> {
         report: MergeReport { bare: false, notes },
         write,
     })
-}
-
-/// Writes the planned manifest, when the merge changed its bytes.
-pub(crate) fn write_merge(planned: PlannedMerge) -> Result<()> {
-    match planned.write {
-        Some((manifest, merged)) => {
-            fs::write(&manifest, &merged).with_context(|| format!("write {}", manifest.display()))
-        }
-        None => Ok(()),
-    }
 }
 
 /// What the floor makes of the manifest on disk, for the merge's notes. A
@@ -1270,7 +1266,10 @@ mod tests {
     fn merged_into(dir: &Path, class: &str) -> super::MergeReport {
         let planned = super::plan_merge(dir, class).expect("merge");
         let mut report = planned.report().clone();
-        super::write_merge(planned).expect("write");
+        let write = planned.into_write();
+        if let Some((manifest, merged)) = write {
+            fs::write(&manifest, &merged).expect("write");
+        }
         report
             .notes
             .extend(super::floor_notes(dir, &cfg_for(class)));

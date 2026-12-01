@@ -468,9 +468,24 @@ fn init(args: &InitArgs) -> Result<()> {
     // that cannot be rendered, leaves the directory exactly as it was.
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
-    let files = init_files(class, &yaml, msrv, &plan, args)?;
-    write_init_files(dir, &files, args)?;
-    if laws && write_file(dir, laws::FETCH, profiles::FETCH_BEND_SH, force)? {
+    let merge_notes = merge.report().notes.clone();
+    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan, args)?
+        .into_iter()
+        .map(|(rel, contents)| Target::announced(rel, contents))
+        .collect();
+    if laws {
+        targets.push(Target::announced(
+            laws::FETCH,
+            profiles::FETCH_BEND_SH.to_string(),
+        ));
+    }
+    if let Some((_, merged)) = merge.into_write() {
+        targets.push(Target::quiet("Cargo.toml", merged));
+    }
+    // Every target is staged beside itself first and renamed into place after,
+    // so a write that fails anywhere leaves the directory as it was.
+    let written = write_all_or_nothing(dir, &targets, args)?;
+    if laws && written.iter().any(|path| path.ends_with(laws::FETCH)) {
         make_executable(&dir.join(laws::FETCH))?;
     }
     if skills {
@@ -479,8 +494,6 @@ fn init(args: &InitArgs) -> Result<()> {
             "note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README"
         );
     }
-    let merge_notes = merge.report().notes.clone();
-    init_meta::write_merge(merge)?;
     print_init_notes(&plan, &yaml);
     for note in &merge_notes {
         println!("{note}");
@@ -533,15 +546,221 @@ fn init_files(
     Ok(files)
 }
 
-/// Writes the planned files. The directory named on the command line may sit
-/// behind a link; the directories below it may not, and `write_file` makes
-/// those.
-fn write_init_files(dir: &Path, files: &[(&str, String)], args: &InitArgs) -> Result<()> {
+/// One target of an atomic write: where the bytes go, what they are, and
+/// whether the run names the file on stdout as it lands.
+struct Target {
+    rel: String,
+    contents: String,
+    announce: bool,
+    /// The merge replaces its target even without `--force`: it is an edit of
+    /// a file the crate already has.
+    replace: bool,
+}
+
+impl Target {
+    fn announced(rel: &str, contents: String) -> Target {
+        Target {
+            rel: rel.to_string(),
+            contents,
+            announce: true,
+            replace: false,
+        }
+    }
+
+    /// The manifest, replaced in place and written without a line of its own.
+    fn quiet(rel: &str, contents: String) -> Target {
+        Target {
+            rel: rel.to_string(),
+            contents,
+            announce: false,
+            replace: true,
+        }
+    }
+}
+
+/// A file staged beside its target, waiting for the commit.
+struct Staged {
+    temp: PathBuf,
+    target: PathBuf,
+    announce: bool,
+}
+
+/// What a target held before the commit.
+struct Original {
+    bytes: Vec<u8>,
+    #[cfg(unix)]
+    mode: u32,
+}
+
+/// Writes every target or none of them: the new bytes go to a temp beside each
+/// target first, then each temp is renamed into place. A failure at any step
+/// removes the temps, restores the targets already renamed, and removes the
+/// directories this run created.
+fn write_all_or_nothing(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<PathBuf>> {
+    let staged = stage_targets(dir, targets, args)?;
+    commit_staged(dir, &staged, rename_into_place)?;
+    Ok(staged.into_iter().map(|file| file.target).collect())
+}
+
+/// Renames a staged temp over its target.
+fn rename_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Writes each target's bytes to a temp beside it, creating the directories on
+/// the way. A read-only target, a read-only directory or a full disk fails
+/// here, before anything is replaced.
+fn stage_targets(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<Staged>> {
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    for (rel, contents) in files {
-        write_file(dir, *rel, contents, args.force)?;
+    let mut staged: Vec<Staged> = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        let path = dir.join(&target.rel);
+        let at_target = fs::symlink_metadata(&path).ok();
+        if at_target
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink())
+        {
+            discard_staged(dir, &staged);
+            return Err(anyhow!(
+                "refusing to write {}: it is a symlink, and init does not follow one",
+                path.display()
+            ));
+        }
+        if at_target.is_some() && !args.force && !target.replace {
+            println!("skip existing {}", path.display());
+            continue;
+        }
+        let temp_rel = format!("{}.rust-tops-init-{index}.tmp", target.rel);
+        match stage_one(dir, &temp_rel, &path, target) {
+            Ok(staged_one) => staged.extend(staged_one),
+            Err(err) => {
+                discard_staged(dir, &staged);
+                return Err(err);
+            }
+        }
+    }
+    Ok(staged)
+}
+
+/// One target: refuse a read-only file, then write the temp beside it.
+fn stage_one(dir: &Path, temp_rel: &str, path: &Path, target: &Target) -> Result<Option<Staged>> {
+    if is_read_only(path) {
+        return Err(anyhow!(
+            "refusing to write {}: it is read-only",
+            path.display()
+        ));
+    }
+    let temp = dir.join(temp_rel);
+    // A refusal names the file the run asked for, not the temp beside it.
+    write_file(dir, temp_rel, &target.contents, true, Report::Quiet).map_err(|err| {
+        let text =
+            format!("{err:#}").replace(&temp.display().to_string(), &path.display().to_string());
+        anyhow!("{text}")
+    })?;
+    Ok(Some(Staged {
+        temp,
+        target: path.to_path_buf(),
+        announce: target.announce,
+    }))
+}
+
+/// Whether an existing regular file has no write bit set.
+#[cfg(unix)]
+fn is_read_only(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o222 == 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_read_only(_path: &Path) -> bool {
+    false
+}
+
+/// Renames every temp into place. On a failure the targets already renamed
+/// get their old bytes back, a target that did not exist is removed, and the
+/// remaining temps go; the directory ends as it started.
+fn commit_staged(
+    dir: &Path,
+    staged: &[Staged],
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let originals: Vec<Option<Original>> = staged
+        .iter()
+        .map(|file| read_original(&file.target))
+        .collect();
+    for (index, file) in staged.iter().enumerate() {
+        if let Err(err) = rename(&file.temp, &file.target) {
+            restore_all(dir, staged, &originals, index);
+            return Err(anyhow!("write {}: {err}", file.target.display()));
+        }
+        if file.announce {
+            println!("wrote {}", file.target.display());
+        }
     }
     Ok(())
+}
+
+fn read_original(target: &Path) -> Option<Original> {
+    let bytes = fs::read(target).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(target).ok()?.permissions().mode();
+        Some(Original { bytes, mode })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(Original { bytes })
+    }
+}
+
+fn restore_all(dir: &Path, staged: &[Staged], originals: &[Option<Original>], failed: usize) {
+    for (file, original) in staged.iter().zip(originals).take(failed).rev() {
+        restore(&file.target, original);
+    }
+    discard_staged(dir, staged.get(failed..).unwrap_or_default());
+}
+
+fn restore(target: &Path, original: &Option<Original>) {
+    match original {
+        Some(original) => {
+            drop(fs::write(target, &original.bytes));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                drop(fs::set_permissions(
+                    target,
+                    fs::Permissions::from_mode(original.mode),
+                ));
+            }
+        }
+        None => drop(fs::remove_file(target)),
+    }
+}
+
+/// Removes the temps this run staged, and any directory it made for them that
+/// is now empty.
+fn discard_staged(dir: &Path, staged: &[Staged]) {
+    for file in staged {
+        drop(fs::remove_file(&file.temp));
+        prune_created_dirs(dir, &file.target);
+    }
+}
+
+/// Removes the directories above `target` that this run created, as far as
+/// each is empty; a directory that was already there holds other files and
+/// survives.
+fn prune_created_dirs(dir: &Path, target: &Path) {
+    let mut at = target.parent();
+    while let Some(directory) = at {
+        if directory == dir || fs::remove_dir(directory).is_err() {
+            break;
+        }
+        at = directory.parent();
+    }
 }
 
 /// The `rustc` pin that stands in for an absent `rust-version`: the lock
@@ -605,6 +824,7 @@ pub(crate) fn write_file(
     rel: impl AsRef<Path>,
     contents: &str,
     force: bool,
+    report: Report,
 ) -> Result<bool> {
     let rel = rel.as_ref();
     let path = root.join(rel);
@@ -635,8 +855,17 @@ pub(crate) fn write_file(
         .with_context(|| format!("create {}", path.display()))?;
     std::io::Write::write_all(&mut file, contents.as_bytes())
         .with_context(|| format!("write {}", path.display()))?;
-    println!("wrote {}", path.display());
+    if report == Report::Named {
+        println!("wrote {}", path.display());
+    }
     Ok(true)
+}
+
+/// Whether a write names the file it landed on stdout.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Report {
+    Named,
+    Quiet,
 }
 
 /// What is at a name in a [`Parent`], without following a link there.
@@ -847,6 +1076,71 @@ mod tests {
     fn golden_cfg() -> TopsConfig {
         let raw = include_str!("../tests/golden/init/library-core/rust-tops.yaml");
         parse_config(Path::new("rust-tops.yaml"), raw).expect("golden parses")
+    }
+
+    #[test]
+    fn a_rename_that_fails_puts_every_target_back() {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-atomic-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(dir.join("deep")).expect("dir");
+        fs::write(dir.join("kept"), "old-kept").expect("kept");
+        fs::write(dir.join("deep/old"), "old-deep").expect("deep");
+        let before = snapshot_tree(&dir);
+        let targets = vec![
+            Target::quiet("kept", "new-kept".to_string()),
+            Target::quiet("deep/old", "new-deep".to_string()),
+            Target::quiet("deep/fresh", "new-fresh".to_string()),
+        ];
+        let args = InitArgs {
+            class: "library-core".to_string(),
+            path: dir.clone(),
+            name: None,
+            force: true,
+            skills: false,
+            laws: false,
+        };
+        let staged = stage_targets(&dir, &targets, &args).expect("stage");
+        let mut calls = 0;
+        let error = commit_staged(&dir, &staged, |from, to| {
+            calls += 1;
+            match calls == 3 {
+                true => Err(std::io::Error::from(std::io::ErrorKind::Other)),
+                false => fs::rename(from, to),
+            }
+        })
+        .expect_err("the third rename fails");
+        assert!(format!("{error}").contains("fresh"), "{error}");
+        assert_eq!(snapshot_tree(&dir), before, "every target and temp is back");
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    /// Every file's bytes and every directory under `root`, sorted.
+    fn snapshot_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let Ok(entries) = fs::read_dir(at) else {
+                return;
+            };
+            for entry in entries {
+                let entry = entry.expect("entry");
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("under root")
+                    .display()
+                    .to_string();
+                match path.is_dir() {
+                    true => {
+                        out.push((format!("{rel}/"), Vec::new()));
+                        walk(root, &path, out);
+                    }
+                    false => out.push((rel, fs::read(&path).expect("read"))),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
     }
 
     #[test]
