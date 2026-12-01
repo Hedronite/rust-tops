@@ -853,37 +853,89 @@ pub(crate) fn write_file(
 ) -> Result<bool> {
     let rel = rel.as_ref();
     let path = root.join(rel);
+    let (parent, name) = parent_and_name(root, rel, &path)?;
+    if !prepare_entry(&parent, name, &path, force.into())? {
+        return Ok(false);
+    }
+    write_new(&parent, name, &path, contents, report)?;
+    Ok(true)
+}
+
+/// The directory a write lands in, held open, and the file's own name.
+fn parent_and_name<'a>(
+    root: &Path,
+    rel: &'a Path,
+    path: &Path,
+) -> Result<(Parent, &'a std::ffi::OsStr)> {
     let name = rel
         .file_name()
         .ok_or_else(|| anyhow!("refusing to write {}: no file name", path.display()))?;
-    let parent = Parent::open(root, rel, &path)?;
-    match parent.entry(name) {
-        Entry::Symlink => {
-            return Err(anyhow!(
-                "refusing to write {}: it is a symlink, and init does not follow one",
-                path.display()
-            ));
-        }
-        Entry::Other if !force => {
+    let parent = Parent::open(root, rel, path)?;
+    Ok((parent, name))
+}
+
+/// Clears the way for a write: a link is refused, an existing file is kept
+/// unless `force` says otherwise, and a writable name is ready.
+fn prepare_entry(
+    parent: &Parent,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    overwrite: Overwrite,
+) -> Result<bool> {
+    match (parent.entry(name), overwrite) {
+        (Entry::Symlink, _) => Err(anyhow!(
+            "refusing to write {}: it is a symlink, and init does not follow one",
+            path.display()
+        )),
+        (Entry::Other, Overwrite::No) => {
             println!("skip existing {}", path.display());
-            return Ok(false);
+            Ok(false)
         }
-        Entry::Other => parent
+        (Entry::Other, Overwrite::Yes) => parent
             .remove(name)
-            .with_context(|| format!("remove {}", path.display()))?,
-        // Nothing there, or nothing that can be read: `create_new` below
-        // either makes the file or fails, and never follows a link.
-        Entry::Absent => {}
+            .with_context(|| format!("remove {}", path.display()))
+            .map(|()| true),
+        // Nothing there, or nothing that can be read: `create_new` either
+        // makes the file or fails, and never follows a link.
+        (Entry::Absent, _) => Ok(true),
     }
+}
+
+/// Whether an existing file may be replaced.
+#[derive(Clone, Copy)]
+enum Overwrite {
+    Yes,
+    No,
+}
+
+impl From<bool> for Overwrite {
+    fn from(force: bool) -> Overwrite {
+        match force {
+            true => Overwrite::Yes,
+            false => Overwrite::No,
+        }
+    }
+}
+
+/// Writes the bytes to a name the caller has cleared, and names the file when
+/// the run reports its writes.
+fn write_new(
+    parent: &Parent,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    contents: &str,
+    report: Report,
+) -> Result<()> {
     let mut file = parent
         .create_new(name)
         .with_context(|| format!("create {}", path.display()))?;
     std::io::Write::write_all(&mut file, contents.as_bytes())
         .with_context(|| format!("write {}", path.display()))?;
-    if report == Report::Named {
-        println!("wrote {}", path.display());
+    match report {
+        Report::Named => println!("wrote {}", path.display()),
+        Report::Quiet => {}
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Whether a write names the file it landed on stdout.
