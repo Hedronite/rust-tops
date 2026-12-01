@@ -1798,7 +1798,10 @@ fn group_covers(entry: &GroupRow, row_tool: &str, lint: &str) -> bool {
     if entry.tool != "clippy" || entry.group == "warnings" {
         return true;
     }
-    row_tool == "clippy" && group_member(entry.group, lint)
+    match row_tool {
+        "clippy" => group_member(entry.group, lint),
+        _ => false,
+    }
 }
 
 /// What lowers `lint` and where: the file or variable and the token.
@@ -2426,7 +2429,8 @@ mod tests {
         assert!(
             groups.iter().any(|entry| entry.group == "pedantic"
                 && entry.tool == "clippy"
-                && entry.rank == 0),
+                && entry.rank == 0
+                && entry.source.starts_with("`[lints.clippy]")),
             "{groups:?}"
         );
         assert!(
