@@ -115,6 +115,21 @@ fn manifest_allow_trips_check_exit_2() {
 }
 
 #[test]
+fn an_unknown_level_is_not_a_pass() {
+    let dir = scratch("unknown-level");
+    write_clean_repo(&dir, "ratchet", "");
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"sometimes\""),
+    )
+    .expect("unknown level");
+    let out = tops(&["check"], &dir);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("unwrap_used"), "{}", text_of(&out));
+}
+
+#[test]
 fn a_warn_row_below_a_deny_row_fails() {
     let dir = scratch("deny-row-warn");
     write_clean_repo(&dir, "ratchet", "");

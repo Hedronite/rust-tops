@@ -1644,13 +1644,12 @@ fn lint_lowering(flags: &[FlagOrigin], lint: &str) -> Option<(String, String)> {
 /// manifest at the same rank or above satisfies the row, so `forbid` does.
 fn level_rank(level: &str) -> u8 {
     match level {
-        "allow" => 0,
         "warn" => 1,
         // `forbid` is a `deny` that also refuses a nested lowering, and the
         // floor asks whether the manifest is below the row, not which of the
         // two the row spells.
         "deny" | "forbid" => 2,
-        // A level the floor does not know is not a pass.
+        // `allow`, and a level the floor does not know, are not a pass.
         _ => 0,
     }
 }
@@ -1747,9 +1746,6 @@ fn manifest_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8>
 /// no entry of its own. `all` does not contain the pedantic, restriction or
 /// nursery rows, so enabling it leaves them missing (PROTOCOL.md §2.3).
 fn group_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
-    if tool != "clippy" {
-        return None;
-    }
     let (_, groups, _) = LINT_GROUPS.iter().find(|(lint, _, _)| *lint == name)?;
     groups
         .iter()
