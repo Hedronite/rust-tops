@@ -1819,10 +1819,13 @@ fn row_problem(
 /// plus every lint `clippy::all` carries, because one `-A warnings` lowers
 /// the group's members along with the rows the template names
 /// (PROTOCOL.md §2.3).
-fn required_rows(class: crate::strict_lints::ClassLints) -> Vec<crate::strict_lints::TableRow> {
+fn required_rows(
+    table: &str,
+    class: crate::strict_lints::ClassLints,
+) -> Vec<crate::strict_lints::TableRow> {
     // Rows the table sets to `allow` are opt-outs, not requirements: the
     // floor asks for the lints the table turns on.
-    let mut required: Vec<_> = crate::strict_lints::table_rows(profiles::TOPS_STRICT, class)
+    let mut required: Vec<_> = crate::strict_lints::table_rows(table, class)
         .into_iter()
         .filter(|row| level_rank(&row.level) > 0)
         .collect();
@@ -1876,7 +1879,7 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
         true => crate::strict_lints::ClassLints::Library,
         false => crate::strict_lints::ClassLints::Application,
     };
-    let required = required_rows(class);
+    let required = required_rows(profiles::TOPS_STRICT, class);
     let exempt = crate::lint_ratchet::live_exemptions(cfg, &crate::exemptions::today());
     let mut read = Vec::new();
     let manifest = read_toml(&start, "Cargo.toml", &mut read);
@@ -1925,6 +1928,21 @@ mod tests {
             outcome,
             note: None,
         }
+    }
+
+    #[test]
+    fn a_gained_group_lint_is_required_at_the_groups_level() {
+        // `all` is the second row, so the level has to come from the row that
+        // names the group, not from the first clippy row in the table.
+        let table = "[lints.clippy]\nprint_stdout = \"warn\"\nall = \"deny\"\n";
+        let rows = required_rows(table, crate::strict_lints::ClassLints::Library);
+        let level = |key: &str| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .map(|row| row.level.clone())
+        };
+        assert_eq!(level("ptr_arg").as_deref(), Some("deny"));
+        assert_eq!(level("too_many_arguments").as_deref(), Some("deny"));
     }
 
     #[test]
