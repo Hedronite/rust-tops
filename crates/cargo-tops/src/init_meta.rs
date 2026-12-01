@@ -1165,6 +1165,305 @@ mod tests {
         }
         drop(fs::remove_dir_all(&dir));
     }
+    /// A real workspace at `tag`: the root manifest and one crate per
+    /// `(path, body)`, so `cargo metadata` answers for it.
+    fn workspace_at(tag: &str, root: &str, members: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-g3-{tag}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("workspace dir");
+        fs::write(dir.join("Cargo.toml"), root).expect("root manifest");
+        if root.contains("[package]") {
+            fs::create_dir_all(dir.join("src")).expect("root src");
+            fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("root lib");
+        }
+        for (path, body) in members {
+            let crate_dir = dir.join(path);
+            fs::create_dir_all(crate_dir.join("src")).expect("src");
+            fs::write(crate_dir.join("Cargo.toml"), body).expect("member manifest");
+            fs::write(crate_dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        }
+        dir
+    }
+
+    fn merge_at(dir: &Path, class: &str) -> super::MergeReport {
+        super::merge_strict_lints(dir, class, &cfg_for(class)).expect("merge")
+    }
+
+    const ROOT_TABLE: &str =
+        "[workspace]\nmembers = [\"a\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+
+    #[test]
+    fn a_root_package_takes_the_workspace_table_and_defers_to_it() {
+        let root = format!("{}[workspace]\nmembers = [\"a\"]\n", package("root"));
+        let dir = workspace_at("root-package", &root, &[("a", &package("a"))]);
+        let report = merge_at(&dir, "library-core");
+        let text = text_of(&dir);
+        let document: toml_edit::DocumentMut = text.parse().expect("valid TOML");
+        let workspace = document
+            .get("workspace")
+            .and_then(toml_edit::Item::as_table)
+            .expect("workspace");
+        assert!(workspace.get("lints").is_some(), "{text}");
+        assert!(
+            text.contains("workspace = true"),
+            "the root package defers to its own table: {text}"
+        );
+        assert!(
+            report.notes.iter().any(|note| note.contains("gained")),
+            "{report:?}"
+        );
+        assert!(
+            crate::facts::strict_lint_floor_problems(&dir, &cfg_for("library-core")).is_empty(),
+            "the merged table satisfies the floor: {text}"
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_root_with_the_table_defers_in_one_line() {
+        let dir = workspace_at("member-defers", ROOT_TABLE, &[("a", &package("a"))]);
+        let root = dir.join("Cargo.toml");
+        let root_before = fs::read_to_string(&root).expect("root");
+        let member = dir.join("a");
+        let report = merge_at(&member, "library-core");
+        let text = text_of(&member);
+        assert!(text.contains("workspace = true"), "{text}");
+        assert!(
+            !text.contains("[lints.clippy]"),
+            "a member defers instead of owning rows: {text}"
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("workspace root")),
+            "{report:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&root).expect("root"),
+            root_before,
+            "a member never edits the root"
+        );
+    }
+
+    #[test]
+    fn a_member_that_owns_lint_tables_keeps_them() {
+        let member = format!("{}[lints.clippy]\nunwrap_used = \"deny\"\n", package("a"));
+        let dir = workspace_at("member-own", ROOT_TABLE, &[("a", &member)]);
+        merge_at(&dir.join("a"), "library-core");
+        let text = text_of(&dir.join("a"));
+        assert!(text.contains("unwrap_used = \"deny\""), "{text}");
+        assert!(!text.contains("workspace = true"), "{text}");
+        assert!(
+            table_keys(&text, "clippy").iter().any(|key| key == "panic"),
+            "the member gains the rows itself: {text}"
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_root_without_a_table_is_told_the_line() {
+        let before = package("a");
+        let dir = workspace_at(
+            "member-tell",
+            "[workspace]\nmembers = [\"a\"]\n",
+            &[("a", &before)],
+        );
+        let root_before = fs::read_to_string(dir.join("Cargo.toml")).expect("root");
+        let report = merge_at(&dir.join("a"), "library-core");
+        assert_eq!(text_of(&dir.join("a")), before, "nothing is written");
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("[lints] workspace = true")),
+            "{report:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("Cargo.toml")).expect("root"),
+            root_before,
+            "the root is left alone"
+        );
+    }
+
+    #[test]
+    fn an_excluded_crate_is_standalone_and_the_root_is_untouched() {
+        let root = "[workspace]\nmembers = [\"a\"]\nexclude = [\"b\"]\n";
+        let dir = workspace_at(
+            "excluded",
+            root,
+            &[("a", &package("a")), ("b", &package("b"))],
+        );
+        let root_before = fs::read_to_string(dir.join("Cargo.toml")).expect("root");
+        merge_at(&dir.join("b"), "library-core");
+        let text = text_of(&dir.join("b"));
+        assert!(text.contains("[lints.clippy]"), "{text}");
+        assert!(!text.contains("workspace = true"), "{text}");
+        assert_eq!(
+            fs::read_to_string(dir.join("Cargo.toml")).expect("root"),
+            root_before,
+            "the root is left alone"
+        );
+    }
+
+    #[test]
+    fn a_glob_member_is_a_member() {
+        let root = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+        let dir = workspace_at("glob-member", root, &[("crates/a", &package("a"))]);
+        merge_at(&dir.join("crates/a"), "library-core");
+        let text = text_of(&dir.join("crates/a"));
+        assert!(text.contains("workspace = true"), "{text}");
+        assert!(!text.contains("[lints.clippy]"), "{text}");
+    }
+
+    #[test]
+    fn a_non_listed_nested_crate_is_standalone() {
+        let own = format!("{}\n[workspace]\n", package("b"));
+        let dir = workspace_at(
+            "not-listed",
+            ROOT_TABLE,
+            &[("a", &package("a")), ("crates/b", &own)],
+        );
+        let parent = fs::read_to_string(dir.join("Cargo.toml")).expect("root");
+        merge_at(&dir.join("crates/b"), "library-core");
+        let text = text_of(&dir.join("crates/b"));
+        assert!(
+            text.contains("[workspace.lints.clippy]"),
+            "its own workspace root carries the table: {text}"
+        );
+        assert!(
+            text.contains("workspace = true"),
+            "and it defers to it: {text}"
+        );
+        assert!(!text.contains("[lints.clippy]"), "{text}");
+        assert_eq!(
+            fs::read_to_string(dir.join("Cargo.toml")).expect("root"),
+            parent,
+            "the crate above it is untouched"
+        );
+    }
+
+    #[test]
+    fn a_package_workspace_key_points_at_its_root() {
+        let member = format!("{}workspace = \"../\"\n", package("b"));
+        let dir = workspace_at(
+            "package-workspace",
+            "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
+            &[("a", &package("a")), ("b", &member)],
+        );
+        merge_at(&dir.join("b"), "library-core");
+        let text = text_of(&dir.join("b"));
+        assert!(text.contains("workspace = true"), "{text}");
+    }
+
+    #[test]
+    fn a_member_with_a_workspace_version_keeps_its_bytes() {
+        let root = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nversion = \"1.2.3\"\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+        let member = "[package]\nname = \"a\"\nedition = \"2021\"\nversion.workspace = true\n";
+        let dir = workspace_at("workspace-version", root, &[("a", member)]);
+        merge_at(&dir.join("a"), "library-core");
+        let text = text_of(&dir.join("a"));
+        assert!(text.contains("version.workspace = true"), "{text}");
+        assert!(
+            text.contains("workspace = true"),
+            "the defer line lands: {text}"
+        );
+        text.parse::<toml::Table>()
+            .expect("the member is still TOML");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_member_defers_like_the_crate_it_points_at() {
+        let dir = workspace_at("symlinked", ROOT_TABLE, &[("a", &package("a"))]);
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("a"), &link).expect("symlink");
+        merge_at(&link, "library-core");
+        let text = text_of(&dir.join("a"));
+        assert!(text.contains("workspace = true"), "{text}");
+        assert!(!text.contains("[lints.clippy]"), "{text}");
+    }
+
+    #[test]
+    fn an_application_drops_the_lib_rows() {
+        let dir = crate_at("app-class", &package("m"));
+        let report = merge_at(&dir, "binary-cli");
+        let text = text_of(&dir);
+        assert_eq!(
+            report
+                .notes
+                .iter()
+                .filter(|note| note.contains("gained"))
+                .count(),
+            1,
+            "{report:?}"
+        );
+        assert!(
+            !table_keys(&text, "clippy")
+                .iter()
+                .any(|key| key == "expect_used"),
+            "{text}"
+        );
+        assert!(
+            !table_keys(&text, "rust")
+                .iter()
+                .any(|key| key == "missing_docs"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_directory_with_no_manifest_has_nowhere_to_merge() {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-g3-bare-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("dir");
+        let report = merge_at(&dir, "library-core");
+        assert!(report.bare, "{report:?}");
+        assert!(
+            report
+                .notes
+                .first()
+                .is_some_and(|note| note.contains("no Cargo.toml")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn the_report_names_exactly_the_rows_the_floor_fails() {
+        let manifest = format!(
+            "{}[lints.rust]\nunsafe_code = \"allow\"\n\n[lints.clippy]\nunwrap_used = \"allow\"\n",
+            package("m")
+        );
+        let dir = crate_at("floor-report", &manifest);
+        let report = merge_at(&dir, "library-core");
+        let mut floor = crate::facts::strict_lint_floor_problems(&dir, &cfg_for("library-core"));
+        assert!(!floor.is_empty(), "two rows sit below the table");
+        floor.sort();
+        let mut from_notes: Vec<String> = report
+            .notes
+            .iter()
+            .filter_map(|note| {
+                note.strip_prefix("note: the floor will fail this until it is fixed: ")
+            })
+            .map(str::to_string)
+            .collect();
+        from_notes.sort();
+        assert_eq!(from_notes, floor, "{report:?}");
+    }
+
+    #[test]
+    fn the_notes_name_what_changed_and_nothing_else() {
+        let (dir, report) = merged("notes", &package("m"));
+        let gained: Vec<&String> = report
+            .notes
+            .iter()
+            .filter(|note| note.contains("gained"))
+            .collect();
+        assert_eq!(gained.len(), 1, "{report:?}");
+        let note = gained.first().expect("one gained note");
+        assert!(note.contains("gained 41"), "{report:?}");
+        assert!(note.contains("[lints]"), "{report:?}");
+        drop(fs::remove_dir_all(&dir));
+    }
+
     #[test]
     fn the_lock_rustc_is_the_tools_entry() {
         assert_eq!(

@@ -431,6 +431,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_inside_a_string_is_not_a_comment() {
+        let rows = table_rows(
+            "[lints.clippy]\nprint_stdout = \"warn\" # keep # this\n# a comment line\n",
+            ClassLints::Library,
+        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = rows.first().expect("one row");
+        assert_eq!(row.key, "print_stdout");
+        assert_eq!(row.level, "warn");
+        assert_eq!(row.line, "print_stdout = \"warn\"");
+    }
+
+    #[test]
+    fn a_level_is_the_quoted_value_or_the_inline_level() {
+        let rows = table_rows(
+            "[lints.rust]\nrust_2018_idioms = { level = \"warn\", priority = -1 }\nmissing_docs = 'warn'\n",
+            ClassLints::Library,
+        );
+        let level = |key: &str| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .map(|row| row.level.clone())
+        };
+        assert_eq!(level("rust_2018_idioms").as_deref(), Some("warn"));
+        assert_eq!(level("missing_docs").as_deref(), Some("warn"));
+    }
+
+    #[test]
     fn an_application_drops_exactly_the_lib_rows() {
         let library = table_rows(TOPS_STRICT, ClassLints::Library);
         let application = table_rows(TOPS_STRICT, ClassLints::Application);
