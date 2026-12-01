@@ -223,12 +223,19 @@ fn manifest_warn_satisfies_the_floor_for_that_lint_only() {
 
 #[test]
 fn group_allow_in_rustflags_trips_check() {
+    // `warnings` and a clippy group the table's rows sit in lower them; the
+    // table's own `all` row is lowered by `-A clippy::all` as well.
     for flags in ["-A warnings", "-A clippy::all", "--allow=warnings"] {
         let dir = scratch("group");
         write_clean_repo(&dir, "ratchet", "");
         let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", flags)]);
         assert_eq!(out.status.code(), Some(2), "{flags}: {}", text_of(&out));
     }
+    // A group that holds no table row lowers nothing.
+    let none = scratch("group-empty");
+    write_clean_repo(&none, "ratchet", "");
+    let out = tops_with_env(&["check"], &none, &[("RUSTFLAGS", "-A clippy::cargo")]);
+    assert!(out.status.success(), "{}", text_of(&out));
 }
 
 #[test]
@@ -361,25 +368,36 @@ fn tops_at_env(
 }
 
 #[test]
-fn the_group_added_lints_need_all_or_their_own_entry() {
-    let dir = scratch("group-added-missing");
+fn an_all_member_the_table_does_not_name_is_not_required() {
+    // `ptr_arg` and `too_many_arguments` are members of `clippy::all` that
+    // the table does not name: the table's own rows are the required set.
+    let dir = scratch("group-member-absent");
     write_min_repo(&dir, "ratchet", "");
     lints::write_named_table(&dir);
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("[lints.clippy]\n", "[lints.clippy]\nall = \"warn\"\n"),
+    )
+    .expect("all warn");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
-    assert!(text_of(&out).contains("ptr_arg"), "{}", text_of(&out));
+    assert!(out.status.success(), "{}", text_of(&out));
 
-    let supplied = scratch("group-added-all");
+    let supplied = scratch("group-member-named");
     write_min_repo(&supplied, "ratchet", "");
     lints::write_named_table(&supplied);
     let manifest = fs::read_to_string(supplied.join("Cargo.toml")).expect("manifest");
     fs::write(
         supplied.join("Cargo.toml"),
-        manifest.replace("[lints.clippy]\n", "[lints.clippy]\nall = \"warn\"\n"),
+        manifest.replace(
+            "[lints.clippy]\n",
+            "[lints.clippy]\nall = \"warn\"\nptr_arg = \"allow\"\n",
+        ),
     )
-    .expect("all warn");
+    .expect("ptr_arg allow");
     let out = tops(&["check"], &supplied);
     assert!(out.status.success(), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("ptr_arg"), "{}", text_of(&out));
 }
 
 #[test]

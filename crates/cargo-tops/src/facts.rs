@@ -1025,9 +1025,11 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
-/// Every group name `cargo clippy -- -W help` lists, plus `warnings`, the
-/// rustc group that takes every lint set to warn.
-const GROUP_NAMES: [&str; 11] = [
+/// Every group name `cargo clippy -- -W help` lists: clippy's ten and the
+/// rustc groups. `warnings` is the only one that holds every lint set to
+/// warn; a group holds the table lints its listing names, and a name here is
+/// a group that may hold none.
+const GROUP_NAMES: [&str; 24] = [
     "warnings",
     "all",
     "cargo",
@@ -1039,6 +1041,19 @@ const GROUP_NAMES: [&str; 11] = [
     "restriction",
     "style",
     "suspicious",
+    "deprecated-safe",
+    "future-incompatible",
+    "keyword-idents",
+    "let-underscore",
+    "nonstandard-style",
+    "refining-impl-trait",
+    "rust-2018-compatibility",
+    "rust-2018-idioms",
+    "rust-2021-compatibility",
+    "rust-2024-compatibility",
+    "unknown-or-malformed-diagnostic-attributes",
+    "unused",
+    "unexpected-cfgs",
 ];
 
 /// Clippy's group membership for every lint the strict table turns on, and
@@ -1050,7 +1065,7 @@ const GROUP_NAMES: [&str; 11] = [
 /// bump. A group lowers only the table lints its listing contains: `cargo`
 /// contains none, and `all` does not contain the pedantic, restriction or
 /// nursery rows.
-const LINT_GROUPS: [(&str, &[&str], bool); 33] = [
+const LINT_GROUPS: [(&str, &[&str], bool); 38] = [
     ("ptr_arg", &["all", "style"], true),
     ("too_many_arguments", &["all", "complexity"], true),
     ("needless_pass_by_value", &["pedantic"], false),
@@ -1084,20 +1099,31 @@ const LINT_GROUPS: [(&str, &[&str], bool); 33] = [
     ("cast_possible_truncation", &["pedantic"], false),
     ("cast_sign_loss", &["pedantic"], false),
     ("too_many_lines", &["pedantic"], false),
+    // rustc rows: group membership from the same listing, membership only.
+    (
+        "unsafe_op_in_unsafe_fn",
+        &["rust-2024-compatibility"],
+        false,
+    ),
+    ("missing_debug_implementations", &[], false),
+    ("missing_docs", &[], false),
+    ("unreachable_pub", &[], false),
+    ("rust_2018_idioms", &[], false),
 ];
 
-/// Whether `group` (bare or `clippy::`-prefixed) contains `lint`. `warnings`
-/// is the warn-by-default set, which is the `all` listing and not the groups
-/// the table names itself.
+/// Whether `group` (bare or `clippy::`-prefixed, snake or kebab case)
+/// contains `lint`, the table's own spelling. `warnings` holds every lint set
+/// to warn by default.
 fn group_member(group: &str, lint: &str) -> bool {
-    let group = group.strip_prefix("clippy::").unwrap_or(group);
-    match group {
-        "warnings" => LINT_GROUPS
-            .iter()
-            .any(|(name, _, warning)| *name == lint && *warning),
+    let bare = group.strip_prefix("clippy::").unwrap_or(group);
+    let group = bare.replace('_', "-");
+    match group.as_str() {
+        // `warnings` is every lint the table sets to warn or deny: the table
+        // supplies the level, so every row it names is a member.
+        "warnings" => LINT_GROUPS.iter().any(|(name, ..)| *name == lint),
         _ => LINT_GROUPS
             .iter()
-            .any(|(name, groups, _)| *name == lint && groups.contains(&group)),
+            .any(|(name, groups, _)| *name == lint && groups.contains(&group.as_str())),
     }
 }
 
@@ -1567,20 +1593,25 @@ fn strip_flag<'a>(token: &'a str, flags: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
-/// `None` when the token is not a cap.
-fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
+/// The level a `--cap-lints` token sets for every lint, and `None` when the
+/// token is not a cap. `--cap-lints <level>` and `--cap-lints=<level>` alike.
+fn cap_level(token: &str, next: Option<&str>) -> Option<String> {
     if token == "--cap-lints" {
-        return Some(next == Some("allow"));
+        return next.map(str::to_string);
     }
-    token
-        .strip_prefix("--cap-lints=")
-        .map(|value| value == "allow")
+    token.strip_prefix("--cap-lints=").map(str::to_string)
 }
 
 /// The lowering one token states for `lint`, when it does: an `-A`/`--allow`
-/// naming the lint or a group that contains it, or `--cap-lints allow`.
-fn lowering_token(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<String> {
+/// naming the lint or a group that contains it, or a `--cap-lints` below the
+/// level the row asks for.
+fn lowering_token(
+    token: &str,
+    next: Option<&str>,
+    lint: &str,
+    full: &str,
+    want_rank: u8,
+) -> Option<String> {
     if let Some(rest) = strip_flag(token, &ALLOW_FLAGS) {
         let name = if rest.is_empty() { next? } else { rest };
         let shown = if rest.is_empty() {
@@ -1596,17 +1627,19 @@ fn lowering_token(token: &str, next: Option<&str>, lint: &str, full: &str) -> Op
             Cover::Exact | Cover::Group => Some(shown),
         };
     }
-    (cap_value(token, next) == Some(true)).then(|| token.to_string())
+    let cap = cap_level(token, next)?;
+    (level_rank(&cap) < want_rank).then(|| token.to_string())
 }
 
 /// The first lowering of `lint` anywhere: the source and the token that states
 /// it. A raising token never cancels one, so this is a search across every
 /// source, not a precedence walk.
-fn lint_lowering(flags: &[FlagOrigin], lint: &str) -> Option<(String, String)> {
+fn lint_lowering(flags: &[FlagOrigin], lint: &str, want_rank: u8) -> Option<(String, String)> {
     let full = format!("clippy::{lint}");
     flags.iter().enumerate().find_map(|(i, entry)| {
         let next = flags.get(i + 1).map(|entry| entry.token.as_str());
-        lowering_token(&entry.token, next, lint, &full).map(|token| (entry.source.clone(), token))
+        lowering_token(&entry.token, next, lint, &full, want_rank)
+            .map(|token| (entry.source.clone(), token))
     })
 }
 
@@ -1747,13 +1780,16 @@ fn manifest_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8>
         .map(|level| level_rank(&level))
 }
 
-/// One group entry in a `[lints]` table: the tool table it sits in, its name,
-/// the rank it is set at, and the text that names it.
+/// One group entry in a `[lints]` table: the tool table it sits in, its name
+/// (kebab case, `clippy::` dropped), the rank it is set at, and the text that
+/// names it. `unknown` marks a name the pinned listing does not show as a
+/// group or a lint: it covers every row, fail closed.
 #[derive(Debug)]
 struct GroupRow {
     tool: &'static str,
-    group: &'static str,
+    group: String,
     rank: u8,
+    unknown: bool,
     source: String,
 }
 
@@ -1774,16 +1810,17 @@ fn manifest_groups(tables: &FloorTables<'_>) -> Vec<GroupRow> {
                 continue;
             };
             for (name, value) in entries {
-                let Some(group) = GROUP_NAMES.iter().find(|group| *group == name) else {
+                let Some(level) = level_of(value) else {
                     continue;
                 };
-                let Some(level) = level_of(value) else {
+                let Some((group, unknown)) = group_name(name) else {
                     continue;
                 };
                 groups.push(GroupRow {
                     tool,
-                    group,
+                    group: group.clone(),
                     rank: level_rank(&level),
+                    unknown,
                     source: format!("`[{prefix}lints.{tool}] {group} = \"{level}\"`"),
                 });
             }
@@ -1792,22 +1829,39 @@ fn manifest_groups(tables: &FloorTables<'_>) -> Vec<GroupRow> {
     groups
 }
 
-/// Whether a group setting covers a row. A clippy group lowers the rows its
-/// pinned listing contains; a rustc group and `warnings` are not enumerated
-/// here and can silence any lint, so they cover every row (fail closed).
+/// What a `[lints]` key names: a group (known, or unknown and therefore
+/// covering every row), or nothing when the name is a lint, which lowers only
+/// itself and is judged by its own row.
+fn group_name(name: &str) -> Option<(String, bool)> {
+    let bare = name.strip_prefix("clippy::").unwrap_or(name);
+    let group = bare.replace('_', "-");
+    if GROUP_NAMES.contains(&group.as_str()) {
+        return Some((group, false));
+    }
+    match known_lint(name) {
+        true => None,
+        false => Some((group, true)),
+    }
+}
+
+/// Whether a group setting covers a row. `warnings` holds every row set to
+/// warn, clippy and rustc alike. Any other group covers the rows its pinned
+/// listing contains, and only those: a group that holds no table row lowers
+/// nothing. An unknown group covers every row, fail closed.
 fn group_covers(entry: &GroupRow, row_tool: &str, lint: &str) -> bool {
-    if entry.tool != "clippy" || entry.group == "warnings" {
+    if entry.unknown || entry.group == "warnings" {
         return true;
     }
-    match row_tool {
-        "clippy" => group_member(entry.group, lint),
-        _ => false,
+    match entry.tool == row_tool {
+        true => group_member(&entry.group, lint),
+        false => false,
     }
 }
 
 /// What lowers `lint` and where: the file or variable and the token.
-fn lowering_source(lint: &str, tables: &FloorTables<'_>) -> Option<String> {
-    lint_lowering(tables.flags, lint).map(|(source, token)| format!("{source} (`{token}`)"))
+fn lowering_source(lint: &str, want_rank: u8, tables: &FloorTables<'_>) -> Option<String> {
+    lint_lowering(tables.flags, lint, want_rank)
+        .map(|(source, token)| format!("{source} (`{token}`)"))
 }
 
 fn problem_line(tool: &str, lint: &str, source: Option<&str>, class: &str) -> String {
@@ -1843,7 +1897,7 @@ fn row_problem(
         .iter()
         .find(|entry| entry.rank < want_rank && group_covers(entry, tool, lint))
         .map(|entry| entry.source.clone());
-    let source = lowering_source(lint, tables).or(group_source);
+    let source = lowering_source(lint, want_rank, tables).or(group_source);
     let covered = groups
         .iter()
         .filter(|entry| group_covers(entry, tool, lint))
@@ -1859,40 +1913,18 @@ fn row_problem(
     Some(problem_line(tool, lint, source.as_deref(), class))
 }
 
-/// The rows the floor requires for a class: the class-filtered template rows
-/// plus every lint `clippy::all` carries, because one `-A warnings` lowers
-/// the group's members along with the rows the template names
-/// (PROTOCOL.md §2.3).
+/// The rows the floor requires for a class: the class-filtered template's own
+/// rows, at the level it gives them. A row the table sets to `allow` is an
+/// opt-out, not a requirement, and a member of `clippy::all` the table does
+/// not name is not a row (PROTOCOL.md §2.3).
 fn required_rows(
     table: &str,
     class: crate::strict_lints::ClassLints,
 ) -> Vec<crate::strict_lints::TableRow> {
-    // Rows the table sets to `allow` are opt-outs, not requirements: the
-    // floor asks for the lints the table turns on.
-    let mut required: Vec<_> = crate::strict_lints::table_rows(table, class)
+    crate::strict_lints::table_rows(table, class)
         .into_iter()
         .filter(|row| level_rank(&row.level) > 0)
-        .collect();
-    let all_level = required
-        .iter()
-        .find(|row| row.tool == crate::strict_lints::LintTool::Clippy && row.key == "all")
-        .map(|row| row.level.clone())
-        .unwrap_or_else(|| "warn".to_string());
-    for lint in crate::strict_lints::ALL_GROUP_LINTS {
-        // Rows the table names itself are already there; the two the group
-        // gains are exactly the ones it does not.
-        if required.iter().any(|row| row.key == lint) {
-            continue;
-        }
-        required.push(crate::strict_lints::TableRow {
-            tool: crate::strict_lints::LintTool::Clippy,
-            key: lint.to_string(),
-            line: format!("{lint} = \"{all_level}\""),
-            level: all_level.clone(),
-            lib_only: false,
-        });
-    }
-    required
+        .collect()
 }
 
 /// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
@@ -1973,26 +2005,23 @@ mod tests {
     }
 
     #[test]
-    fn a_gained_group_lint_is_required_at_the_groups_level() {
-        // `all` is the second row, so the level has to come from the row that
-        // names the group, not from the first clippy row in the table.
-        let table = "[lints.clippy]\nprint_stdout = \"warn\"\nall = \"deny\"\n";
+    fn the_floor_requires_the_tables_own_rows_only() {
+        // The rows the table names at warn or deny are required; a row at
+        // `allow` is an opt-out, and a member of `clippy::all` the table does
+        // not name (`ptr_arg`) is not a row at all.
+        let table =
+            "[lints.clippy]\nprint_stdout = \"warn\"\nall = \"deny\"\nptr_arg = \"allow\"\n";
         let rows = required_rows(table, crate::strict_lints::ClassLints::Library);
-        let level = |key: &str| {
-            rows.iter()
-                .find(|row| row.key == key)
-                .map(|row| row.level.clone())
-        };
-        assert_eq!(level("ptr_arg").as_deref(), Some("deny"));
-        assert_eq!(level("too_many_arguments").as_deref(), Some("deny"));
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["print_stdout", "all"]);
     }
-
     #[test]
     fn a_group_covers_only_the_rows_its_listing_holds() {
         let all = GroupRow {
             tool: "clippy",
-            group: "all",
+            group: "all".to_string(),
             rank: 1,
+            unknown: false,
             source: String::new(),
         };
         // `unwrap_used` is a restriction lint: `all` does not contain it.
@@ -2001,27 +2030,57 @@ mod tests {
         assert!(group_covers(&all, "clippy", "ptr_arg"));
         // A clippy group does not cover a rust row.
         assert!(!group_covers(&all, "rust", "unsafe_op_in_unsafe_fn"));
-        // A rustc group can silence any lint, so it covers every row.
+        // `warnings` holds every row set to warn, whatever its tool.
         let warnings = GroupRow {
             tool: "rust",
-            group: "warnings",
+            group: "warnings".to_string(),
             rank: 0,
+            unknown: false,
             source: String::new(),
         };
         assert!(group_covers(&warnings, "clippy", "unwrap_used"));
         assert!(group_covers(&warnings, "rust", "missing_docs"));
-        // Any other rustc group fails closed too: its membership is not
-        // enumerated here, so it is taken to cover every row.
-        let unused = GroupRow {
+    }
+    #[test]
+    fn a_rustc_group_covers_the_rows_it_holds_and_an_unknown_one_every_row() {
+        // A rustc group covers the rows its listing holds, and only those.
+        let compat = GroupRow {
             tool: "rust",
-            group: "unused",
+            group: "rust-2024-compatibility".to_string(),
             rank: 0,
+            unknown: false,
             source: String::new(),
         };
-        assert!(group_covers(&unused, "clippy", "unwrap_used"));
-        assert!(group_covers(&unused, "rust", "missing_docs"));
+        assert!(group_covers(&compat, "rust", "unsafe_op_in_unsafe_fn"));
+        assert!(!group_covers(&compat, "rust", "missing_docs"));
+        let unused = GroupRow {
+            tool: "rust",
+            group: "unused".to_string(),
+            rank: 0,
+            unknown: false,
+            source: String::new(),
+        };
+        assert!(!group_covers(&unused, "rust", "missing_docs"));
+        // A group no table row sits in covers nothing.
+        let let_underscore = GroupRow {
+            tool: "rust",
+            group: "let-underscore".to_string(),
+            rank: 0,
+            unknown: false,
+            source: String::new(),
+        };
+        assert!(!group_covers(&let_underscore, "rust", "missing_docs"));
+        // A name the listing does not know covers every row.
+        let unknown = GroupRow {
+            tool: "rust",
+            group: "no-such-group".to_string(),
+            rank: 0,
+            unknown: true,
+            source: String::new(),
+        };
+        assert!(group_covers(&unknown, "clippy", "unwrap_used"));
+        assert!(group_covers(&unknown, "rust", "missing_docs"));
     }
-
     #[test]
     fn a_manifest_pedantic_group_is_not_a_quiet_run() {
         let dir = std::env::temp_dir().join(format!("cargo-tops-h52-{}", std::process::id()));
@@ -2495,13 +2554,27 @@ mod tests {
     }
 
     #[test]
-    fn cap_lints_allow_needs_allow_level() {
-        assert_eq!(cap_value("--cap-lints", Some("allow")), Some(true));
-        assert_eq!(cap_value("--cap-lints=allow", None), Some(true));
-        assert_eq!(cap_value("--cap-lints", Some("warn")), Some(false));
-        assert_eq!(cap_value("--cap-lints=allowish", None), Some(false));
-        assert_eq!(cap_value("--cap-lints", None), Some(false));
-        assert_eq!(cap_value("-A", Some("allow")), None);
+    fn a_cap_lints_lowers_a_row_above_its_level() {
+        assert_eq!(
+            cap_level("--cap-lints", Some("allow")).as_deref(),
+            Some("allow")
+        );
+        assert_eq!(cap_level("--cap-lints=warn", None).as_deref(), Some("warn"));
+        assert_eq!(cap_level("--cap-lints", None), None);
+        assert_eq!(cap_level("-A", Some("allow")), None);
+        // `warn` caps a deny row and not a warn row; `allow` caps both.
+        let warn_cap = origins("--cap-lints warn");
+        assert!(lint_lowering(&warn_cap, "expect_used", 2).is_some());
+        assert_eq!(lint_lowering(&warn_cap, "unwrap_used", 1), None);
+        let allow_cap = origins("--cap-lints allow");
+        assert!(lint_lowering(&allow_cap, "unwrap_used", 1).is_some());
+        assert!(lint_lowering(&allow_cap, "expect_used", 2).is_some());
+        // A cap at or above the row is not a lowering.
+        let deny_cap = origins("--cap-lints=deny");
+        assert_eq!(lint_lowering(&deny_cap, "expect_used", 2), None);
+        // A value the floor does not know is below every row, fail closed.
+        let odd = origins("--cap-lints=allowish");
+        assert!(lint_lowering(&odd, "unwrap_used", 1).is_some());
     }
 
     fn origins(line: &str) -> Vec<FlagOrigin> {
@@ -2516,22 +2589,23 @@ mod tests {
     #[test]
     fn a_raising_token_never_cancels_a_lowering() {
         let flags = origins("-A clippy::unwrap_used -W clippy::unwrap_used");
-        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        assert!(lint_lowering(&flags, "unwrap_used", 1).is_some());
         let raising = origins("-W clippy::unwrap_used -D clippy::unwrap_used");
-        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
+        assert_eq!(lint_lowering(&raising, "unwrap_used", 1), None);
     }
     #[test]
     fn a_group_allow_covers_the_table_lints() {
         let all = origins("-A clippy::all");
-        assert!(lint_lowering(&all, "ptr_arg").is_some());
-        assert_eq!(lint_lowering(&all, "unwrap_used"), None);
+        assert!(lint_lowering(&all, "ptr_arg", 1).is_some());
+        assert_eq!(lint_lowering(&all, "unwrap_used", 1), None);
         let joined = origins("--allow=warnings");
-        assert!(lint_lowering(&joined, "ptr_arg").is_some());
-        assert_eq!(lint_lowering(&joined, "unwrap_used"), None);
+        // `warnings` holds every row the table sets, so it lowers each one.
+        assert!(lint_lowering(&joined, "ptr_arg", 1).is_some());
+        assert!(lint_lowering(&joined, "unwrap_used", 1).is_some());
         let short = origins("-Aclippy::unwrap_used");
-        assert!(lint_lowering(&short, "unwrap_used").is_some());
+        assert!(lint_lowering(&short, "unwrap_used", 1).is_some());
         let other = origins("-A clippy::unwrap_used");
-        assert!(lint_lowering(&other, "panic").is_none());
+        assert!(lint_lowering(&other, "panic", 1).is_none());
     }
     #[test]
     fn a_group_covers_only_its_own_lints() {
@@ -2543,12 +2617,15 @@ mod tests {
         assert!(group_member("all", "ptr_arg"));
         assert!(!group_member("all", "unwrap_used"));
         assert!(group_member("warnings", "ptr_arg"));
-        assert!(!group_member("warnings", "unwrap_used"));
+        // `warnings` holds every row the table sets, whatever its tool, and
+        // nothing the table does not set.
+        assert!(group_member("warnings", "unwrap_used"));
+        assert!(!group_member("warnings", "no_such_lint"));
         let cargo = origins("-A clippy::cargo");
-        assert_eq!(lint_lowering(&cargo, "unwrap_used"), None);
+        assert_eq!(lint_lowering(&cargo, "unwrap_used", 1), None);
         let pedantic = origins("-A clippy::pedantic");
-        assert_eq!(lint_lowering(&pedantic, "unwrap_used"), None);
-        assert!(lint_lowering(&pedantic, "needless_pass_by_value").is_some());
+        assert_eq!(lint_lowering(&pedantic, "unwrap_used", 1), None);
+        assert!(lint_lowering(&pedantic, "needless_pass_by_value", 1).is_some());
     }
 
     #[test]
@@ -2560,25 +2637,26 @@ mod tests {
         assert!(group_member("restriction", "missing_assert_message"));
         assert!(!group_member("pedantic", "missing_assert_message"));
         let nursery = origins("-A clippy::nursery");
-        assert!(lint_lowering(&nursery, "redundant_clone").is_some());
-        assert!(lint_lowering(&nursery, "needless_collect").is_some());
-        assert_eq!(lint_lowering(&nursery, "unwrap_used"), None);
+        assert!(lint_lowering(&nursery, "redundant_clone", 1).is_some());
+        assert!(lint_lowering(&nursery, "needless_collect", 1).is_some());
+        assert_eq!(lint_lowering(&nursery, "unwrap_used", 1), None);
         let all = origins("-A clippy::all");
-        assert_eq!(lint_lowering(&all, "redundant_clone"), None);
-        assert_eq!(lint_lowering(&all, "needless_collect"), None);
+        assert_eq!(lint_lowering(&all, "redundant_clone", 1), None);
+        assert_eq!(lint_lowering(&all, "needless_collect", 1), None);
         let warnings = origins("-A warnings");
-        assert_eq!(lint_lowering(&warnings, "redundant_clone"), None);
-        assert!(lint_lowering(&warnings, "ptr_arg").is_some());
+        // `warnings` holds every row the table sets, so it lowers each one.
+        assert!(lint_lowering(&warnings, "redundant_clone", 1).is_some());
+        assert!(lint_lowering(&warnings, "ptr_arg", 1).is_some());
     }
 
     #[test]
     fn an_unknown_group_name_lowers_every_table_lint_and_says_so() {
         let unknown = origins("-A clippy::futuregroup");
-        let (source, token) = lint_lowering(&unknown, "unwrap_used").expect("fail-closed");
+        let (source, token) = lint_lowering(&unknown, "unwrap_used", 1).expect("fail-closed");
         assert_eq!(source, "RUSTFLAGS");
         assert!(token.contains("futuregroup"), "{token}");
         assert!(token.contains("does not show as a group"), "{token}");
-        assert!(lint_lowering(&unknown, "ptr_arg").is_some());
+        assert!(lint_lowering(&unknown, "ptr_arg", 1).is_some());
     }
 
     #[test]
@@ -2641,7 +2719,7 @@ mod tests {
         );
     }
 
-    /// The pinned listing's group rows (name, sub-lints) and each lint's
+    /// The rustc group rows of the pinned listing, name to member lints.
     /// default level. A row whose second token is a level is the lint table; a
     /// row whose first token is one of clippy's groups starts a group; any
     /// other `clippy::` row continues the group above it.
@@ -2727,7 +2805,7 @@ mod tests {
             "-A\u{1f}clippy::unwrap_used".to_string(),
         )];
         let flags = env_flags_from(vars);
-        let (source, token) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        let (source, token) = lint_lowering(&flags, "unwrap_used", 1).expect("lowered");
         assert_eq!(source, "CARGO_ENCODED_RUSTFLAGS");
         assert_eq!(token, "-A clippy::unwrap_used");
     }
@@ -2750,13 +2828,13 @@ mod tests {
             ),
         ];
         let flags = env_flags_from(vars);
-        let (source, _) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        let (source, _) = lint_lowering(&flags, "unwrap_used", 1).expect("lowered");
         assert_eq!(source, "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS");
         let build_only = env_flags_from(vec![(
             "CARGO_BUILD_RUSTFLAGS".to_string(),
             "-A clippy::unwrap_used".to_string(),
         )]);
-        assert!(lint_lowering(&build_only, "unwrap_used").is_some());
+        assert!(lint_lowering(&build_only, "unwrap_used", 1).is_some());
     }
 
     #[test]
@@ -2778,7 +2856,7 @@ mod tests {
             ),
         ];
         assert!(
-            lint_lowering(&env_flags_from(vars), "unwrap_used").is_none(),
+            lint_lowering(&env_flags_from(vars), "unwrap_used", 1).is_none(),
             "a variable cargo does not read lowers nothing"
         );
     }
@@ -2804,11 +2882,11 @@ mod tests {
     #[test]
     fn a_cap_allow_lowers_every_lint() {
         let flags = origins("--cap-lints allow --cap-lints warn");
-        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        assert!(lint_lowering(&flags, "unwrap_used", 1).is_some());
         let raising = origins("--cap-lints warn");
-        assert_eq!(lint_lowering(&raising, "unwrap_used"), None);
+        assert_eq!(lint_lowering(&raising, "unwrap_used", 1), None);
         let joined = origins("--cap-lints=allow");
-        assert!(lint_lowering(&joined, "unwrap_used").is_some());
+        assert!(lint_lowering(&joined, "unwrap_used", 1).is_some());
     }
     #[test]
     fn config_files_are_read_from_the_home_and_every_ancestor() {
@@ -2919,6 +2997,176 @@ mod tests {
             problems.iter().any(|p| p.contains("todo")),
             "other allows still fail: {problems:?}"
         );
+    }
+
+    /// A manifest carrying the class-filtered strict table, with extra rows
+    /// inserted into the tool table they belong to.
+    fn manifest_with(table: &str, rust_extra: &str, clippy_extra: &str) -> String {
+        let mut text =
+            String::from("[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n");
+        let mut rust = false;
+        let mut clippy = false;
+        for line in table.lines() {
+            text.push_str(line);
+            text.push('\n');
+            match line.trim() {
+                "[lints.rust]" => {
+                    text.push_str(rust_extra);
+                    rust = true;
+                }
+                "[lints.clippy]" => {
+                    text.push_str(clippy_extra);
+                    clippy = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(rust && clippy, "the table has both tool tables");
+        text
+    }
+
+    /// The strict table with one line rewritten, for a case that changes a
+    /// row the table already sets.
+    fn table_rewrite(from: &str, to: &str) -> String {
+        let table = crate::profiles::TOPS_STRICT.replace(from, to);
+        assert_ne!(table, crate::profiles::TOPS_STRICT, "rewrote {from:?}");
+        table
+    }
+
+    /// A crate with the full table (or a rewritten one) and an extra row in
+    /// one table, and the floor problems it raises.
+    fn floor_with(tag: &str, rust_extra: &str, clippy_extra: &str) -> Vec<String> {
+        floor_with_table(tag, crate::profiles::TOPS_STRICT, rust_extra, clippy_extra)
+    }
+
+    /// [`floor_with`] against a table the caller built.
+    fn floor_with_table(
+        tag: &str,
+        table: &str,
+        rust_extra: &str,
+        clippy_extra: &str,
+    ) -> Vec<String> {
+        use crate::config::Enforce;
+        let dir = std::env::temp_dir().join(format!("tops-floor-{tag}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            manifest_with(table, rust_extra, clippy_extra),
+        )
+        .expect("toml");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        problems
+    }
+
+    #[test]
+    fn the_floor_keeps_a_rustc_group_to_the_rows_it_holds() {
+        // A group covers the rows it holds and no others, and a group that
+        // holds none lowers nothing; `warnings` still holds every row.
+        let clean = floor_with("clean", "", "");
+        assert!(
+            clean.is_empty(),
+            "the table itself clears the floor: {clean:?}"
+        );
+        let compat = floor_with("compat", "rust_2024_compatibility = \"allow\"\n", "");
+        assert!(
+            compat.iter().any(|p| p.contains("unsafe_op_in_unsafe_fn")),
+            "{compat:?}"
+        );
+        assert!(
+            !compat.iter().any(|p| p.contains("missing_docs")),
+            "a group covers only its own rows: {compat:?}"
+        );
+        let none = floor_with("let-underscore", "let_underscore = \"allow\"\n", "");
+        assert!(
+            none.is_empty(),
+            "a group with no row lowers nothing: {none:?}"
+        );
+        let warnings = floor_with("warnings", "warnings = \"allow\"\n", "");
+        assert!(
+            warnings.iter().any(|p| p.contains("missing_docs")),
+            "{warnings:?}"
+        );
+    }
+
+    /// A crate with the full table and a `.cargo/config.toml` carrying one
+    /// rustflags line, and the floor problems it raises.
+    fn floor_with_flags(tag: &str, rustflags: &str) -> Vec<String> {
+        use crate::config::Enforce;
+        let dir = std::env::temp_dir().join(format!("tops-floor-{tag}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::create_dir_all(dir.join(".cargo")).expect("cargo");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            manifest_with(crate::profiles::TOPS_STRICT, "", ""),
+        )
+        .expect("toml");
+        fs::write(
+            dir.join(".cargo/config.toml"),
+            format!("[build]\nrustflags = [{rustflags}]\n"),
+        )
+        .expect("config");
+        let mut cfg = cfg();
+        cfg.enforce = Some(Enforce::Ratchet);
+        let problems = strict_lint_floor_problems(&dir, &cfg);
+        fs::remove_dir_all(&dir).ok();
+        problems
+    }
+
+    #[test]
+    fn a_cap_below_a_rows_level_lowers_it() {
+        // A `warn` cap lowers the table's `deny` rows and not its `warn`
+        // rows; a `deny` cap lowers neither.
+        let warn_cap = floor_with_flags("cap-warn", "\"--cap-lints\", \"warn\"");
+        assert!(
+            warn_cap.iter().any(|p| p.contains("expect_used")),
+            "{warn_cap:?}"
+        );
+        assert!(
+            !warn_cap.iter().any(|p| p.contains("unwrap_used")),
+            "a warn cap leaves warn rows alone: {warn_cap:?}"
+        );
+        let deny_cap = floor_with_flags("cap-deny", "\"--cap-lints\", \"deny\"");
+        assert!(deny_cap.is_empty(), "{deny_cap:?}");
+    }
+
+    #[test]
+    fn an_unknown_group_fails_closed() {
+        for (tag, rust_extra, clippy_extra) in [
+            ("unknown-rust", "no_such_group = \"allow\"\n", ""),
+            ("unknown-clippy", "", "no_such_group = \"allow\"\n"),
+        ] {
+            let problems = floor_with(tag, rust_extra, clippy_extra);
+            assert!(
+                problems.iter().any(|p| p.contains("missing_docs")),
+                "{tag}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unnamed_all_member_is_not_a_required_row() {
+        // `ptr_arg` and `too_many_arguments` are `clippy::all` members the
+        // table does not name. A direct allow on either is not a lowered row,
+        // even when the `all` group itself is set to deny.
+        let table = table_rewrite(
+            "all = { level = \"warn\", priority = -1 }",
+            "all = { level = \"deny\", priority = -1 }",
+        );
+        for row in ["ptr_arg", "too_many_arguments"] {
+            let extra = format!("{row} = \"allow\"\n");
+            let problems = floor_with_table("all-member", &table, "", &extra);
+            assert!(
+                !problems.iter().any(|p| p.contains(row)),
+                "{row}: {problems:?}"
+            );
+        }
     }
 
     #[test]

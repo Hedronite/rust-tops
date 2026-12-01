@@ -335,7 +335,7 @@ fn deferring_member(document: &mut toml_edit::DocumentMut) -> Result<usize> {
 
 fn tell_line(line: &str) -> String {
     format!(
-        "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
+        "note: this crate is a workspace member of a root with no strict table; run `init` in the root first, then add `{line}` to this crate's Cargo.toml, or rerun `init` here"
     )
 }
 
@@ -1384,12 +1384,18 @@ mod tests {
         let root_before = fs::read_to_string(dir.join("Cargo.toml")).expect("root");
         let report = merge_at(&dir.join("a"), "library-core");
         assert_eq!(text_of(&dir.join("a")), before, "nothing is written");
+        let note = report
+            .notes
+            .iter()
+            .find(|note| note.contains("[lints] workspace = true"))
+            .unwrap_or_else(|| panic!("{report:?}"));
         assert!(
-            report
-                .notes
-                .iter()
-                .any(|note| note.contains("[lints] workspace = true")),
-            "{report:?}"
+            note.contains("run `init` in the root first"),
+            "the note leads with the root run: {note}"
+        );
+        assert!(
+            note.contains("this crate's Cargo.toml"),
+            "and names the member's own manifest: {note}"
         );
         assert_eq!(
             fs::read_to_string(dir.join("Cargo.toml")).expect("root"),

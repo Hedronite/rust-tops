@@ -121,19 +121,21 @@ The rules are [`PROTOCOL.md`](PROTOCOL.md) §2.3, §7.5, §16.1, §16.2 and §16
 
 #### The lint floor
 
-Every instance that sets `enforce` is held to the lint table `init` merges ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). `cargo tops check` and `cargo tops gate` fail when a lint the table sets to `warn` or `deny` is missing from the manifest, set to `allow`, lowered by a clippy group the pinned toolchain lists below that row, or lowered by rustflags anywhere: `RUSTFLAGS`, the `CARGO_*RUSTFLAGS` variables, or a `rustflags` key in any `.cargo/config` or `.cargo/config.toml` between `CARGO_HOME` and the crate. A row the table sets to `allow` is an opt-out; `forbid` satisfies a `deny` row. The floor is fail-closed, so a group lowering at any priority fails and a later raising token does not cancel an earlier lowering.
+Every instance that sets `enforce` is held to the lint table `init` merges ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). `cargo tops check` and `cargo tops gate` fail when a lint the table sets to `warn` or `deny` is missing from the manifest, set to `allow`, lowered by a group (clippy or rustc) the pinned toolchain lists below that row, or lowered by rustflags anywhere: `RUSTFLAGS`, the `CARGO_*RUSTFLAGS` variables, or a `rustflags` key in either `.cargo/config` name in `CARGO_HOME` (or `$HOME/.cargo`) and in every ancestor directory of the crate from the filesystem root down. A `--cap-lints` below a row's level lowers it: `warn` caps a `deny` row. A row the table sets to `allow` is an opt-out; `forbid` satisfies a `deny` row. The floor is fail-closed, so a group lowering at any priority fails and a later raising token does not cancel an earlier lowering.
 
 Exempt one lint with a live, dated `static-lint` exemption whose `path` is `**` and whose `symbol` is the lint's own name:
 
 ```yaml
 exemptions:
   - path: "**"
-    symbol: print_stdout
+    symbol: unwrap_used
     layer: static-lint
-    reason: the CLI is the product's only output; every print is the command's result
-    owner: cli
+    reason: these constructors take the only argument that can fail, and each caller is a typed test
+    owner: parsing
     expires: "2027-01-01"
 ```
+
+`unwrap_used` is a restriction row the table sets for every class; `print_stdout` is a `[lib]` row, so a binary class does not require it and its record would lift nothing.
 
 A record for one file, or one without a `symbol`, does not lift a row.
 
@@ -232,7 +234,7 @@ Write the oracle from the contract, then the smallest production code that meets
 
 Order for a gated change, from [`PROTOCOL.md`](PROTOCOL.md):
 
-1. `cargo fmt`, Clippy with `-D warnings`, `cargo deny check`.
+1. `cargo fmt`, Clippy with `-D warnings` (under `ratchet`, or a live `advisory` with a ledger, the gate's clippy step is the counting form: `--message-format=json -- --cap-lints warn`), `cargo deny check`.
 2. `cargo nextest` (profile `ci`) and `cargo test --doc`.
 3. `cargo llvm-cov` writing LCOV, then `test -s` on that file.
 4. `cargo crap --lcov` against that LCOV. The drop-in threshold is 6.0. Pass `--lcov` on the CLI. `fail = true` is not a cargo-crap config field. `cargo tops gate` reads the JSON report and fails on a new function over the threshold or, under `ratchet`, a function that got worse than its ledger entry. Coverage floors ratchet the same way (§7.5).

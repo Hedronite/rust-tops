@@ -17,6 +17,7 @@ pub(crate) struct Diag {
 /// Lints `clippy::all` turns on that this kit also configures.
 /// `too_many_lines` is pedantic and `cognitive_complexity` is nursery, so
 /// `all` does not enable them. Name those in the table, or drop their keys.
+#[cfg(test)]
 pub(crate) const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
 
 /// Which tool table a row lives in.
@@ -66,6 +67,7 @@ pub(crate) fn table_rows(table: &str, class: ClassLints) -> Vec<TableRow> {
 /// Lints the `[lints.clippy]` table turns on for a class, `[lib]` rows
 /// included only for a library. `all` at warn, deny or forbid also enables the
 /// threshold lints the kit configures.
+#[cfg(test)]
 #[cfg(test)]
 pub(crate) fn enabled_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
     let mut enabled: BTreeSet<String> = table_rows_in(table)
