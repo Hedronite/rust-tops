@@ -569,13 +569,14 @@ fn ensure_deferral(document: &mut toml_edit::DocumentMut) -> Result<()> {
 
 /// The merged text in the file's own line endings. Every line of a CRLF file
 /// stays CRLF; a file that mixes the two is written with LF, the ending its
-/// own lines already accept, rather than rewriting the LF lines to CRLF.
+/// own lines already accept, rather than rewriting the LF lines to CRLF. The
+/// editor emits LF only, so a CRLF file is the one case that converts.
 fn keep_line_endings(original: &str, merged: String) -> String {
     let crlf = original.matches("\r\n").count();
     let lf = original.matches('\n').count().saturating_sub(crlf);
-    match (crlf > 0, lf == 0) {
-        (true, true) if !merged.contains('\r') => merged.replace('\n', "\r\n"),
-        _ => merged,
+    match crlf > 0 && lf == 0 {
+        true => merged.replace('\n', "\r\n"),
+        false => merged,
     }
 }
 

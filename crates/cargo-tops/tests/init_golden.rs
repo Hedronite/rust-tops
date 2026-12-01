@@ -276,6 +276,22 @@ fn a_manifest_that_starts_with_a_bom_keeps_it() {
 }
 
 #[test]
+fn a_manifest_with_no_line_endings_gains_lf_not_crlf() {
+    // One line and no newline at all: the file is not a CRLF file, so the
+    // rows it gains arrive with LF.
+    let dir = scratch("one-line");
+    write_crate(&dir, "[workspace]");
+    let (ok, stdout, stderr) = tops(&["init", "--class", "library-core"], &dir);
+    assert!(ok, "init over a one-line workspace: {stdout}{stderr}");
+    let text = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    assert!(
+        text.contains("[workspace.lints.clippy]"),
+        "the table landed: {text}"
+    );
+    assert!(!text.contains('\r'), "no CRLF is introduced: {text}");
+}
+
+#[test]
 fn a_manifest_with_both_line_endings_is_not_rewritten_to_crlf() {
     let dir = scratch("mixed-endings");
     write_crate(

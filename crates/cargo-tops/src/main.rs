@@ -468,36 +468,8 @@ fn init(args: &InitArgs) -> Result<()> {
     // that cannot be rendered, leaves the directory exactly as it was.
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
-    let mut files: Vec<(&str, String)> = vec![
-        ("rust-tops.yaml", yaml.clone()),
-        ("rust-tops.lock", profiles::LOCK_TEMPLATE.to_string()),
-    ];
-    if plan.write_toolchain {
-        files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
-    }
-    files.extend([
-        ("AGENTS.md", profiles::AGENTS_MD.to_string()),
-        ("RUST-TOPS.md", profiles::adoption_record(&yaml)),
-        ("clippy.toml", profiles::clippy_toml(class)?),
-        (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
-        (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
-        (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
-        ("deny.toml", profiles::DENY_TOML.to_string()),
-        (
-            ".github/workflows/rust-tops.yml",
-            profiles::workflow_yml(class),
-        ),
-    ]);
-    if laws {
-        files.push((laws::PACK, profiles::LAWS_BEND.to_string()));
-        files.push((laws::LOCK, profiles::BEND_LOCK.to_string()));
-    }
-    // The directory named on the command line may sit behind a link; the
-    // directories below it may not, and `write_file` makes those.
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    for (rel, contents) in &files {
-        write_file(dir, rel, contents, force)?;
-    }
+    let files = init_files(class, &yaml, msrv, &plan, args)?;
+    write_init_files(dir, &files, args)?;
     if laws && write_file(dir, laws::FETCH, profiles::FETCH_BEND_SH, force)? {
         make_executable(&dir.join(laws::FETCH))?;
     }
@@ -522,6 +494,53 @@ fn init(args: &InitArgs) -> Result<()> {
         dir.display()
     );
     println!("next: cargo tops check && cargo tops gate");
+    Ok(())
+}
+
+/// Every file `init` writes, with its contents, computed before the first of
+/// them is: a template that cannot be rendered leaves the directory alone.
+fn init_files(
+    class: &str,
+    yaml: &str,
+    msrv: &str,
+    plan: &init_meta::Plan,
+    args: &InitArgs,
+) -> Result<Vec<(&'static str, String)>> {
+    let mut files: Vec<(&'static str, String)> = vec![
+        ("rust-tops.yaml", yaml.to_string()),
+        ("rust-tops.lock", profiles::LOCK_TEMPLATE.to_string()),
+    ];
+    if plan.write_toolchain {
+        files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
+    }
+    files.extend([
+        ("AGENTS.md", profiles::AGENTS_MD.to_string()),
+        ("RUST-TOPS.md", profiles::adoption_record(yaml)),
+        ("clippy.toml", profiles::clippy_toml(class)?),
+        (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
+        (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
+        (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
+        ("deny.toml", profiles::DENY_TOML.to_string()),
+        (
+            ".github/workflows/rust-tops.yml",
+            profiles::workflow_yml(class),
+        ),
+    ]);
+    if args.laws {
+        files.push((laws::PACK, profiles::LAWS_BEND.to_string()));
+        files.push((laws::LOCK, profiles::BEND_LOCK.to_string()));
+    }
+    Ok(files)
+}
+
+/// Writes the planned files. The directory named on the command line may sit
+/// behind a link; the directories below it may not, and `write_file` makes
+/// those.
+fn write_init_files(dir: &Path, files: &[(&str, String)], args: &InitArgs) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    for (rel, contents) in files {
+        write_file(dir, *rel, contents, args.force)?;
+    }
     Ok(())
 }
 
