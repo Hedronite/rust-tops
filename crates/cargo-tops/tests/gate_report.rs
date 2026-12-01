@@ -163,7 +163,7 @@ fn path(fixture: &Fixture) -> std::ffi::OsString {
 }
 
 fn gate(fixture: &Fixture, args: &[&str], fail: Option<&str>) -> (Output, String) {
-    lints::write_strict_table(&fixture.repo);
+    lints::prepare(&fixture.repo, args);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
@@ -907,7 +907,7 @@ fn stub_bend_allow_all(home: &Path) {
 }
 
 fn gate_with_home(fixture: &Fixture, home: &Path, args: &[&str]) -> (Output, String) {
-    lints::write_strict_table(&fixture.repo);
+    lints::prepare(&fixture.repo, args);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .arg("gate")
         .arg("--path")

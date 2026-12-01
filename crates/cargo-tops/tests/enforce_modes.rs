@@ -196,7 +196,7 @@ fn write_v2_full(f: &Fixture, entries: &[(&str, f64)], coverage: Option<Value>) 
 }
 
 fn run(f: &Fixture, args: &[&str]) -> (Output, String) {
-    lints::write_strict_table(&f.repo);
+    lints::prepare(&f.repo, args);
     let path = std::env::join_paths([f.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
         .expect("PATH");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))

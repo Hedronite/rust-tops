@@ -220,7 +220,7 @@ fn set_base_ref(fixture: &Fixture, base: &str) {
 }
 
 fn gate(fixture: &Fixture, args: &[&str], ci: Option<&str>) -> (Output, String) {
-    lints::write_strict_table(&fixture.repo);
+    lints::prepare(&fixture.repo, args);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
