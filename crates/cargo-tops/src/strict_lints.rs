@@ -63,6 +63,115 @@ fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool
     (enabled, all_on)
 }
 
+/// One table row as `init` writes it into a manifest: the key, the whole
+/// `key = value` line without the template's trailing comment, and the level
+/// the row sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableRow {
+    pub key: String,
+    pub line: String,
+    pub level: String,
+}
+
+/// The class-filtered `[lints.rust]` and `[lints.clippy]` rows, in the
+/// template's order. The `[lib]` rows are dropped for a non-library class.
+pub(crate) fn table_rows(table: &str, class: ClassLints) -> (Vec<TableRow>, Vec<TableRow>) {
+    (
+        section_rows(table, "[lints.rust]", class),
+        section_rows(table, "[lints.clippy]", class),
+    )
+}
+
+/// Whether a class keeps the table's `[lib]` rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClassLints {
+    Library,
+    Application,
+}
+
+fn section_rows(table: &str, header: &str, class: ClassLints) -> Vec<TableRow> {
+    section_lines(table, header)
+        .into_iter()
+        .filter_map(|raw| table_row(raw, class))
+        .collect()
+}
+
+/// One row, or `None` for a blank line, a comment or a `[lib]` row a binary
+/// class drops.
+fn table_row(raw: &str, class: ClassLints) -> Option<TableRow> {
+    let line = raw.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (key, rest) = line.split_once('=')?;
+    let (value, comment) = split_comment(rest.trim());
+    if class == ClassLints::Application && comment.contains("[lib]") {
+        return None;
+    }
+    Some(TableRow {
+        key: key.trim().to_string(),
+        line: format!("{} = {}", key.trim(), value.trim()),
+        level: row_level(value)?,
+    })
+}
+
+/// The value before a trailing comment, and the comment.
+fn split_comment(rest: &str) -> (&str, &str) {
+    let mut quoted = false;
+    for (index, ch) in rest.char_indices() {
+        quoted = match ch {
+            '"' => !quoted,
+            '#' if !quoted => return (&rest[..index], &rest[index..]),
+            _ => quoted,
+        };
+    }
+    (rest, "")
+}
+
+/// The level a value sets: the quoted string, or the `level = "…"` of an
+/// inline table.
+fn row_level(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('{') {
+        let inside = rest.split('}').next().unwrap_or(rest);
+        for entry in inside.split(',') {
+            let (name, level) = entry.split_once('=')?;
+            if name.trim() == "level" {
+                return unquote(level.trim());
+            }
+        }
+        return None;
+    }
+    unquote(value)
+}
+
+fn unquote(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (quote, rest) = match trimmed.chars().next()? {
+        '"' => ('"', &trimmed[1..]),
+        '\'' => ('\'', &trimmed[1..]),
+        _ => return None,
+    };
+    rest.split(quote).next().map(str::to_string)
+}
+
+/// The lines of one `[table]` section.
+fn section_lines<'a>(table: &'a str, header: &str) -> Vec<&'a str> {
+    let mut lines = Vec::new();
+    let mut inside = false;
+    for raw in table.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            inside = line == header;
+            continue;
+        }
+        if inside {
+            lines.push(raw);
+        }
+    }
+    lines
+}
+
 /// The raw lines of the `[lints.clippy]` table.
 fn clippy_section(table: &str) -> Vec<&str> {
     let mut lines = Vec::new();

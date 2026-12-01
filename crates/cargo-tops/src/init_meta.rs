@@ -11,8 +11,12 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::{profiles, strict_lints};
 
 /// A toolchain pin cargo and rustup both read.
 const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
@@ -174,6 +178,279 @@ pub(crate) fn lock_rustc(raw: &str) -> Option<String> {
         .get("rustc")?
         .as_str()
         .map(str::to_string)
+}
+
+/// What the strict-table merge changed, for `init` to print.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct MergeReport {
+    /// The manifest that gained rows, when one did.
+    pub(crate) target: Option<PathBuf>,
+    /// Rows added to each table.
+    pub(crate) added: usize,
+    /// Keys already present at a level below the table, which the floor fails.
+    pub(crate) below: Vec<String>,
+    /// A member whose root has no table: the line to add, and nothing written.
+    pub(crate) wanted_line: Option<String>,
+    /// The crate has no manifest to carry a table.
+    pub(crate) bare: bool,
+    /// The rows went into `[workspace.lints]` rather than `[lints]`.
+    pub(crate) workspace: bool,
+}
+
+impl MergeReport {
+    /// One stdout line per outcome, in a fixed order.
+    pub(crate) fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.bare {
+            notes.push(
+                "note: no Cargo.toml here, so the strict lint table has nowhere to go; add it to the crate manifest when one exists".into(),
+            );
+        }
+        if let (Some(target), true) = (&self.target, self.added > 0) {
+            notes.push(format!(
+                "note: {} gained {} strict lint row(s) in [{}lints]",
+                target.display(),
+                self.added,
+                if self.workspace { "workspace." } else { "" }
+            ));
+        }
+        for key in &self.below {
+            notes.push(format!(
+                "note: {key} is set below the strict table; the floor will fail it, and the table's level is what this row should carry"
+            ));
+        }
+        if let Some(line) = &self.wanted_line {
+            notes.push(format!(
+                "note: this crate is a workspace member of a root with no strict table; add `{line}` to its Cargo.toml, or run `init` in the root first"
+            ));
+        }
+        notes
+    }
+}
+
+/// Merges the class-filtered `tops-strict` table into the crate's manifest, or
+/// into the workspace root's `[workspace.lints]` when the crate defers to it.
+/// Existing lines are never rewritten.
+pub(crate) fn merge_strict_lints(dir: &Path, class: &str) -> Result<MergeReport> {
+    let manifest = dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(MergeReport {
+            bare: true,
+            ..MergeReport::default()
+        });
+    }
+    let text =
+        fs::read_to_string(&manifest).with_context(|| format!("read {}", manifest.display()))?;
+    let own: toml::Table = text
+        .parse()
+        .with_context(|| format!("parse {}", manifest.display()))?;
+    let class = match profiles::library_only(class) {
+        true => strict_lints::ClassLints::Library,
+        false => strict_lints::ClassLints::Application,
+    };
+    let (rust, clippy) = strict_lints::table_rows(profiles::TOPS_STRICT, class);
+    let root = workspace_root_of(dir, &own);
+    let is_root = own.get("workspace").is_some();
+    let (target, workspace) = match (&root, is_root) {
+        (_, true) => (manifest, true),
+        (Some(root), false) if defers(&own) => (root.clone(), true),
+        (Some(root), false) => {
+            let root_has = root_manifest_has_lints(root)?;
+            if !root_has {
+                return Ok(MergeReport {
+                    wanted_line: Some(("[lints] workspace = true").to_string()),
+                    ..MergeReport::default()
+                });
+            }
+            (manifest, false)
+        }
+        (None, false) => (manifest, false),
+    };
+    let prefix = if workspace { "workspace." } else { "" };
+    merge_into(&target, prefix, &rust, &clippy)
+}
+
+/// The workspace root manifest above `dir`, when there is one.
+fn workspace_root_of(dir: &Path, own: &toml::Table) -> Option<PathBuf> {
+    if own.get("workspace").is_some() {
+        return Some(dir.join("Cargo.toml"));
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        let candidate = ancestor.join("Cargo.toml");
+        let Ok(raw) = fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let Ok(table) = raw.parse::<toml::Table>() else {
+            continue;
+        };
+        if table.get("workspace").is_some() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn defers(own: &toml::Table) -> bool {
+    own.get("lints")
+        .and_then(|lints| lints.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
+}
+
+fn root_manifest_has_lints(root: &Path) -> Result<bool> {
+    let raw = fs::read_to_string(root).with_context(|| format!("read {}", root.display()))?;
+    let table: toml::Table = raw
+        .parse()
+        .with_context(|| format!("parse {}", root.display()))?;
+    Ok(table
+        .get("workspace")
+        .and_then(|workspace| workspace.get("lints"))
+        .is_some())
+}
+
+/// The merge itself: missing rows only, appended to each table.
+fn merge_into(
+    target: &Path,
+    prefix: &str,
+    rust: &[strict_lints::TableRow],
+    clippy: &[strict_lints::TableRow],
+) -> Result<MergeReport> {
+    let text = fs::read_to_string(target).with_context(|| format!("read {}", target.display()))?;
+    let (after_rust, added_rust, below_rust) =
+        merge_table(&text, &format!("[{prefix}lints.rust]"), rust);
+    let (after_both, added_clippy, below_clippy) =
+        merge_table(&after_rust, &format!("[{prefix}lints.clippy]"), clippy);
+    let added = added_rust + added_clippy;
+    if added > 0 {
+        fs::write(target, &after_both).with_context(|| format!("write {}", target.display()))?;
+    }
+    Ok(MergeReport {
+        target: Some(target.to_path_buf()),
+        added,
+        below: below_rust.into_iter().chain(below_clippy).collect(),
+        workspace: !prefix.is_empty(),
+        ..MergeReport::default()
+    })
+}
+
+/// Adds the missing rows to one table, keeping every existing line as it is.
+/// A table that is absent is appended with its rows.
+fn merge_table(
+    text: &str,
+    header: &str,
+    rows: &[strict_lints::TableRow],
+) -> (String, usize, Vec<String>) {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(start) = lines.iter().position(|line| line.trim() == header) else {
+        return append_table(&lines.join("\n"), header, rows);
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| line.trim_start().starts_with('['))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len());
+    let body: Vec<String> = lines
+        .get(start + 1..end)
+        .map(<[String]>::to_vec)
+        .unwrap_or_default();
+    let existing = table_levels(&body);
+    let below = below_table(header, rows, &existing);
+    let insert_at = start + 1 + last_key_index(&body);
+    let missing: Vec<String> = rows
+        .iter()
+        .filter(|row| !existing.contains_key(&row.key))
+        .map(|row| row.line.clone())
+        .collect();
+    let added = missing.len();
+    if added > 0 {
+        lines.splice(insert_at..insert_at, missing);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    (out, added, below)
+}
+
+/// Rows the manifest already sets below the table's level: the floor fails
+/// them, and the message says so.
+fn below_table(
+    header: &str,
+    rows: &[strict_lints::TableRow],
+    existing: &BTreeMap<String, String>,
+) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| {
+            let level = existing.get(&row.key)?;
+            (!matches!(level.as_str(), "warn" | "deny")).then(|| {
+                format!(
+                    "[{}] {} = \"{level}\"",
+                    header.trim_matches(['[', ']']),
+                    row.key
+                )
+            })
+        })
+        .collect()
+}
+
+/// A table the manifest lacks: a blank line, the header, the rows.
+fn append_table(
+    text: &str,
+    header: &str,
+    rows: &[strict_lints::TableRow],
+) -> (String, usize, Vec<String>) {
+    let mut block: Vec<String> = vec![String::new(), header.to_string()];
+    block.extend(rows.iter().map(|row| row.line.clone()));
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&block.join("\n"));
+    out.push('\n');
+    (out, rows.len(), Vec::new())
+}
+
+/// The keys a table body sets, and their level text.
+fn table_levels(body: &[String]) -> BTreeMap<String, String> {
+    let mut levels = BTreeMap::new();
+    for line in body {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, rest)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let level = match rest.trim().starts_with('{') {
+            true => inline_level(rest.trim()),
+            false => rest.trim().trim_matches('"').to_string(),
+        };
+        levels.insert(key.trim().to_string(), level);
+    }
+    levels
+}
+
+/// The `level` of an inline table value.
+fn inline_level(value: &str) -> String {
+    let inside = value.trim_matches(['{', '}']);
+    inside
+        .split(',')
+        .filter_map(|entry| entry.split_once('='))
+        .find(|(name, _)| name.trim() == "level")
+        .map(|(_, level)| level.trim().trim_matches('"').to_string())
+        .unwrap_or_default()
+}
+
+/// How far into a table body the last key line sits, so new rows land at the
+/// end of the keys and before any trailing comment.
+fn last_key_index(body: &[String]) -> usize {
+    body.iter()
+        .rposition(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('#')
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0)
 }
 
 fn read(dir: &Path) -> Result<CrateFacts> {
@@ -666,6 +943,210 @@ mod tests {
             note.contains("sets unsafe_code = \"deny\", not forbid"),
             "{note}"
         );
+    }
+
+    /// A crate at `dir` with `manifest`, for the merge tests.
+    fn merged(tag: &str, manifest: &str) -> (PathBuf, super::MergeReport) {
+        let dir =
+            std::env::temp_dir().join(format!("cargo-tops-merge-{tag}-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("Cargo.toml"), manifest).expect("manifest");
+        let report = super::merge_strict_lints(&dir, "library-core").expect("merge");
+        (dir, report)
+    }
+
+    #[test]
+    fn the_merge_adds_missing_rows_and_never_rewrites_a_present_one() {
+        let manifest = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n# my table\n[lints.clippy]\nunwrap_used = \"allow\"  # deliberate\ntodo = \"deny\"\n\n[profile.release]\nlto = true\n";
+        let (dir, report) = merged("add", manifest);
+        let text = fs::read_to_string(dir.join("Cargo.toml")).expect("read");
+        assert!(report.added > 0, "{report:?}");
+        for kept in [
+            "# my table\n[lints.clippy]\nunwrap_used = \"allow\"  # deliberate\ntodo = \"deny\"",
+            "[profile.release]\nlto = true",
+        ] {
+            assert!(text.contains(kept), "{kept:?} missing from\n{text}");
+        }
+        let clippy = text.split("[lints.clippy]").nth(1).expect("clippy");
+        let body = clippy.split("[profile.release]").next().expect("body");
+        assert!(body.contains("indexing_slicing = \"warn\""), "{body}");
+        assert!(!body.contains("unwrap_used = \"warn\""), "{body}");
+        assert!(
+            report.below.iter().any(|line| line.contains("unwrap_used")),
+            "{report:?}"
+        );
+        let (_, again) = merged("add", &text);
+        assert_eq!(again.added, 0, "a second merge adds nothing");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_merge_appends_a_table_the_manifest_lacks() {
+        let manifest = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        let (dir, report) = merged("append", manifest);
+        let text = fs::read_to_string(dir.join("Cargo.toml")).expect("read");
+        assert!(text.starts_with(manifest), "{text}");
+        assert!(
+            text.contains("[lints.rust]\nunsafe_op_in_unsafe_fn"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[lints.clippy]\nall = { level = \"warn\""),
+            "{text}"
+        );
+        assert!(report.below.is_empty(), "{report:?}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workspace_root_takes_the_table_under_workspace_lints() {
+        let manifest = "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+        let (root, report) = merged("ws-root", manifest);
+        let text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
+        assert!(report.workspace, "{report:?}");
+        assert!(
+            text.contains(
+                "[workspace.lints.rust]\nunsafe_code = \"forbid\"\nunsafe_op_in_unsafe_fn"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("[workspace.lints.clippy]\n"), "{text}");
+        assert!(!text.contains("\n[lints.clippy]"), "{text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A workspace with a member that may defer, written at `root`.
+    fn workspace_fixture(root: &Path, root_table: &str, member: &str) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(root);
+        fs::create_dir_all(root.join("m/src")).expect("src");
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n{root_table}"),
+        )
+        .expect("root");
+        fs::write(root.join("m/Cargo.toml"), member).expect("member");
+    }
+
+    fn member_manifest() -> String {
+        "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n".to_string()
+    }
+
+    #[test]
+    fn a_member_of_a_root_without_a_table_is_told_the_line() {
+        let root = std::env::temp_dir().join(format!("cargo-tops-merge-ws-{}", std::process::id()));
+        workspace_fixture(&root, "", &member_manifest());
+        let member = root.join("m");
+        let report = super::merge_strict_lints(&member, "library-core").expect("merge");
+        assert_eq!(
+            report.wanted_line.as_deref(),
+            Some("[lints] workspace = true")
+        );
+        assert!(!fs::read_to_string(member.join("Cargo.toml"))
+            .expect("read")
+            .contains("lints"));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_deferring_member_merges_into_the_root_table() {
+        let root =
+            std::env::temp_dir().join(format!("cargo-tops-merge-wsr-{}", std::process::id()));
+        workspace_fixture(
+            &root,
+            "\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\n",
+            &format!("{}[lints]\nworkspace = true\n", member_manifest()),
+        );
+        let member = root.join("m");
+        let report = super::merge_strict_lints(&member, "library-core").expect("merge");
+        assert!(report.added > 0, "{report:?}");
+        assert!(report.workspace, "{report:?}");
+        let root_text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
+        assert!(
+            root_text.contains("[workspace.lints.clippy]\nunwrap_used = \"warn\"\n"),
+            "{root_text}"
+        );
+        assert!(
+            root_text.contains("indexing_slicing = \"warn\""),
+            "{root_text}"
+        );
+        let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
+        assert!(!member_text.contains("indexing_slicing"), "{member_text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_binary_class_drops_the_lib_rows() {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-merge-bin-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"b\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .expect("manifest");
+        super::merge_strict_lints(&dir, "binary-cli").expect("merge");
+        let text = fs::read_to_string(dir.join("Cargo.toml")).expect("read");
+        assert!(!text.contains("missing_docs"), "{text}");
+        assert!(!text.contains("exhaustive_enums"), "{text}");
+        assert!(text.contains("unwrap_used = \"warn\""), "{text}");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_with_no_manifest_has_nowhere_to_merge() {
+        let dir =
+            std::env::temp_dir().join(format!("cargo-tops-merge-bare-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let report = super::merge_strict_lints(&dir, "library-core").expect("merge");
+        assert!(report.bare, "{report:?}");
+        assert!(!dir.join("Cargo.toml").exists());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

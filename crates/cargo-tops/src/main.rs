@@ -507,7 +507,11 @@ fn init(args: &InitArgs) -> Result<()> {
             "note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README"
         );
     }
+    let merge = init_meta::merge_strict_lints(dir, class)?;
     print_init_notes(&plan, &yaml);
+    for note in merge.notes() {
+        println!("{note}");
+    }
 
     println!(
         "initialized rust-tops for {crate_name} ({class}) in {}",

@@ -1559,32 +1559,8 @@ fn a_refresh_refusal_exits_one_and_names_a_dry_run() {
     assert!(text.contains("lints.json"), "{text}");
 }
 
-fn layout_only_cases(good: &str) -> Vec<(&'static str, String)> {
-    let reordered_top = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"suppressions\": {\n    \"src/a.rs::allow(clippy::todo)\": 1,\n    \"src/b.rs::expect(dead_code)\": 2\n  },\n  \"functions\": {}\n}\n";
-    let reordered_section = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {},\n  \"suppressions\": {\n    \"src/b.rs::expect(dead_code)\": 2,\n    \"src/a.rs::allow(clippy::todo)\": 1\n  }\n}\n";
-    vec![
-        (
-            "tab indentation",
-            good.replace("  \"crate\"", "\t\"crate\""),
-        ),
-        ("blank line", good.replacen("{\n", "{\n\n", 1)),
-        (
-            "missing final newline",
-            good.trim_end_matches('\n').to_string(),
-        ),
-        ("extra final newline", format!("{good}\n")),
-        ("crlf", good.replace('\n', "\r\n")),
-        ("byte-order mark", format!("\u{feff}{good}")),
-        ("reordered top-level keys", reordered_top.to_string()),
-        ("reordered section keys", reordered_section.to_string()),
-        ("compact separators", good.replace(",\n", ",")),
-    ]
-}
-
-#[test]
-fn check_rejects_a_layout_only_a_byte_comparison_catches() {
-    let f = fixture("g2-check-bytes", Layout::Single);
-    git(&f.repo, &["init", "-q", "-b", "main"]);
+/// The canonical ledger every layout case starts from.
+fn layout_ledger(f: &Fixture) -> String {
     let mut doc = base_ledger();
     put(
         &mut doc,
@@ -1594,34 +1570,105 @@ fn check_rejects_a_layout_only_a_byte_comparison_catches() {
             "src/b.rs::expect(dead_code)": 2
         }),
     );
-    write_ledger(&f, &doc);
-    commit(&f, "canonical ledger");
-    let good = fs::read_to_string(ledger_path(&f)).expect("ledger");
-    let (code, text) = check_raw(&f, &good);
+    write_ledger(f, &doc);
+    commit(f, "canonical ledger");
+    let good = fs::read_to_string(ledger_path(f)).expect("ledger");
+    let (code, text) = check_raw(f, &good);
     assert_eq!(code, Some(0), "the control passes: {text}");
-    for (name, raw) in layout_only_cases(&good) {
-        let (code, text) = check_raw(&f, &raw);
-        assert_eq!(code, Some(1), "{name} passed: {text}");
-        if name == "blank line" {
-            let sha = text.split("blob sha ").nth(1).expect("a canonical sha");
-            assert!(
-                sha.len() >= 40 && sha.chars().take(40).all(|c| c.is_ascii_hexdigit()),
-                "{text}"
-            );
-            assert!(text.contains("line 2:"), "{text}");
-        }
-        assert!(
-            text.contains("canonical")
-                || text.contains("sorted")
-                || text.contains("LF")
-                || text.contains("one space")
-                || text.contains("not valid JSON")
-                || text.contains("one value per line"),
-            "{name}: {text}"
-        );
-    }
+    good
 }
 
+/// `--check` fails, and the message names the first differing line with its
+/// texts and the canonical form's sha.
+fn assert_layout_rejected(f: &Fixture, raw: &str) {
+    let (code, text) = check_raw(f, raw);
+    assert_eq!(code, Some(1), "the case passed: {text}");
+    let sha = text.split("blob sha ").nth(1).unwrap_or("");
+    assert!(
+        sha.len() >= 40 && sha.chars().take(40).all(|c| c.is_ascii_hexdigit()),
+        "no canonical sha in: {text}"
+    );
+    assert!(
+        text.contains("line ") || text.contains("final newline"),
+        "no differing line in: {text}"
+    );
+}
+
+fn layout_fixture(tag: &str) -> (Fixture, String) {
+    let f = fixture(tag, Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let good = layout_ledger(&f);
+    (f, good)
+}
+
+#[test]
+fn check_rejects_tab_indentation_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-tabs");
+    assert_layout_rejected(&f, &good.replace("  \"crate\"", "\t\"crate\""));
+}
+
+#[test]
+fn check_rejects_a_blank_line_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-blank");
+    let raw = good.replacen("{\n", "{\n\n", 1);
+    let (_, text) = check_raw(&f, &raw);
+    assert!(text.contains("line 2:"), "{text}");
+    assert_layout_rejected(&f, &raw);
+}
+
+#[test]
+fn check_rejects_a_missing_final_newline_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-no-final");
+    assert_layout_rejected(&f, good.trim_end_matches('\n'));
+}
+
+#[test]
+fn check_rejects_an_extra_final_newline_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-extra-final");
+    assert_layout_rejected(&f, &format!("{good}\n"));
+}
+
+#[test]
+fn check_rejects_crlf_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-crlf");
+    let raw = good.replace('\n', "\r\n");
+    let (_, text) = check_raw(&f, &raw);
+    assert!(text.contains("LF"), "{text}");
+    assert_layout_rejected(&f, &raw);
+}
+
+#[test]
+fn check_rejects_a_byte_order_mark_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-bom");
+    assert_layout_rejected(&f, &format!("\u{feff}{good}"));
+}
+
+#[test]
+fn check_rejects_reordered_top_level_keys_with_the_line_and_the_sha() {
+    let (f, _) = layout_fixture("g3-order");
+    let reordered = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"suppressions\": {\n    \"src/a.rs::allow(clippy::todo)\": 1,\n    \"src/b.rs::expect(dead_code)\": 2\n  },\n  \"functions\": {}\n}\n";
+    assert_layout_rejected(&f, reordered);
+}
+
+#[test]
+fn check_rejects_moved_section_keys_with_the_line_and_the_sha() {
+    let (f, _) = layout_fixture("g3-moved");
+    let moved = "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {},\n  \"suppressions\": {\n    \"src/b.rs::expect(dead_code)\": 2,\n    \"src/a.rs::allow(clippy::todo)\": 1\n  }\n}\n";
+    let (_, text) = check_raw(&f, moved);
+    assert!(text.contains("sorted lexicographically"), "{text}");
+    assert_layout_rejected(&f, moved);
+}
+
+#[test]
+fn check_rejects_compact_separators_with_the_line_and_the_sha() {
+    let (f, good) = layout_fixture("g3-compact");
+    let raw = good.replace(",\n", ",");
+    let (_, text) = check_raw(&f, &raw);
+    assert!(text.contains("one value per line"), "{text}");
+    assert_layout_rejected(&f, &raw);
+}
+
+/// A fixture whose crate has a non-ASCII source file and a committed ledger.
 fn unicode_fixture(name: &str) -> Fixture {
     let f = fixture(name, Layout::Single);
     fs::create_dir_all(f.repo.join("src")).expect("src");

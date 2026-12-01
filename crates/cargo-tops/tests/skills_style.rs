@@ -387,6 +387,89 @@ fn base_keeps_only_findings_on_changed_lines() {
     );
 }
 
+/// A crate `cargo tops init` just made, committed, with one unstaged
+/// production `unwrap()`, and the line it landed on.
+fn init_crate_with_unwrap(label: &str) -> Option<(std::path::PathBuf, std::path::PathBuf, u64)> {
+    let root =
+        std::env::temp_dir().join(format!("cargo-tops-style-{label}-{}", std::process::id()));
+    drop(fs::remove_dir_all(&root));
+    let dir = root.join("crate");
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"fresh\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("src/lib.rs"),
+        "/// Returns a constant.\npub fn constant() -> i32 {\n    1\n}\n",
+    )
+    .expect("lib");
+    let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args([
+            "init",
+            "--class",
+            "library-core",
+            "--name",
+            "fresh",
+            "--path",
+        ])
+        .arg(&dir)
+        .output()
+        .expect("spawn init");
+    assert!(
+        init.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let line = commit_and_unwrap(&dir);
+    Some((root, dir, line))
+}
+
+/// Commits the crate, then adds one unstaged production `unwrap()`; returns
+/// its line.
+fn commit_and_unwrap(dir: &Path) -> u64 {
+    fs::write(dir.join(".gitignore"), "target\n").expect("gitignore");
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "init"]);
+    let lib = dir.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).expect("lib");
+    let line = text.lines().count() as u64 + 1;
+    fs::write(
+        &lib,
+        format!("{text}pub fn first(v: &[i32]) -> i32 {{ *v.first().unwrap() }}\n"),
+    )
+    .expect("edit");
+    line
+}
+
+/// Writer mode on that crate: the merged table opts into the restriction
+/// lints, so the new `unwrap()` is reported.
+#[test]
+fn a_fresh_init_crate_reports_a_new_production_unwrap() {
+    let Some(nu) = nu_or_skip() else { return };
+    let Some((root, dir, line)) = init_crate_with_unwrap("init") else {
+        return;
+    };
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    assert!(manifest.contains("unwrap_used = \"warn\""), "{manifest}");
+    let doc = json(&check(&nu, &dir, &root.join("target"), &["--base", "HEAD"]));
+    assert_eq!(
+        doc.get("ok"),
+        Some(&serde_json::Value::Bool(false)),
+        "{doc}"
+    );
+    let panic: Vec<serde_json::Value> = findings(&doc)
+        .into_iter()
+        .filter(|f| field(f, "rule").as_str() == Some("PANIC-1"))
+        .collect();
+    assert_eq!(panic.len(), 1, "{doc}");
+    let first = panic.first().expect("one finding");
+    assert_eq!(field(first, "line").as_u64(), Some(line), "{doc}");
+    drop(fs::remove_dir_all(&root));
+}
+
 #[test]
 fn the_script_uses_builtins_for_file_work() {
     let text = fs::read_to_string(script()).expect("script");

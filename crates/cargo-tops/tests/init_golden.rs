@@ -23,8 +23,6 @@
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 #![expect(clippy::panic, reason = "this crate already violates the strict table")]
-#[path = "support/lints.rs"]
-mod lints;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,6 +40,7 @@ const CLASSES: &[&str] = &[
 
 /// Files whose bytes depend on the class.
 const PER_CLASS: &[&str] = &[
+    "Cargo.toml",
     "rust-tops.yaml",
     "rust-toolchain.toml",
     "clippy.toml",
@@ -92,7 +91,6 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// `cargo-tops <args>`: status, stdout, stderr.
 fn tops(args: &[&str], dir: &Path) -> (bool, String, String) {
-    lints::write_strict_table(dir);
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(args)
         .arg("--path")
@@ -384,9 +382,10 @@ fn a_bare_directory_takes_defaults_and_names_each_one() {
         .to_string_lossy()
         .into_owned();
     let notes: Vec<&str> = out.lines().filter(|l| l.starts_with("note:")).collect();
-    let [name, edition, msrv, policy] = notes.as_slice() else {
-        panic!("want four notes: {out}");
+    let [name, edition, msrv, policy, table] = notes.as_slice() else {
+        panic!("want five notes: {out}");
     };
+    assert!(table.contains("no Cargo.toml here"), "{out}");
     assert!(name.contains(&format!("crate.name {base}")), "{out}");
     assert!(edition.contains("crate.edition 2024"), "{out}");
     assert!(msrv.contains("crate.msrv 1.99.1"), "{out}");
