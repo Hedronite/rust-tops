@@ -672,6 +672,7 @@ fn stage_target(
 
 /// One target: refuse a read-only file, then write the temp beside it.
 fn stage_one(dir: &Path, temp_rel: &str, path: &Path, target: &Target) -> Result<Option<Staged>> {
+    #[cfg(unix)]
     if is_read_only(path) {
         return Err(anyhow!(
             "refusing to write {}: it is read-only",
@@ -692,7 +693,8 @@ fn stage_one(dir: &Path, temp_rel: &str, path: &Path, target: &Target) -> Result
     }))
 }
 
-/// Whether an existing regular file has no write bit set.
+/// Whether an existing regular file has no write bit set. Only a Unix mode
+/// carries that bit, so the check is Unix-only.
 #[cfg(unix)]
 fn is_read_only(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -700,11 +702,6 @@ fn is_read_only(path: &Path) -> bool {
         Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o222 == 0,
         Err(_) => false,
     }
-}
-
-#[cfg(not(unix))]
-fn is_read_only(_path: &Path) -> bool {
-    false
 }
 
 /// Renames every temp into place. On a failure the targets already renamed
