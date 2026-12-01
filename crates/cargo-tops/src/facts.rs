@@ -1909,6 +1909,27 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_deny_of_warnings_is_a_second_deny_site() {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-h53-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints.rust]\nwarnings = \"deny\"\n",
+        )
+        .expect("manifest");
+        let cfg = cfg();
+        let ctx = Ctx {
+            dir: &dir,
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: false, .. } = single_deny_site(&ctx) else {
+            panic!("a manifest `[lints.rust] warnings = \"deny\"` is a second deny site");
+        };
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
     fn a_run_with_a_note_and_no_command_ran_nothing() {
         let mut stopped = run("mutation", "", Outcome::Failed);
         assert!(stopped.ran());
