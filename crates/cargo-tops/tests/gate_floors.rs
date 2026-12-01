@@ -204,7 +204,9 @@ fn crap(fixture: &Fixture, entries: &[(&str, &str, f64)]) {
 }
 
 fn tops(fixture: &Fixture, args: &[&str]) -> (Option<i32>, String) {
-    lints::prepare(&fixture.repo, args);
+    if !args.contains(&"init") {
+        lints::write_strict_table(&fixture.repo);
+    }
     let path = stub_path(fixture);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(args)

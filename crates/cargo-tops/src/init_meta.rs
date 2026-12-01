@@ -1106,11 +1106,7 @@ mod tests {
                     "{name}: the key it already set was rewritten\n{text}"
                 );
             }
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let _ = fs::remove_dir_all(&dir);
+            drop(fs::remove_dir_all(&dir));
         }
     }
 
@@ -1215,6 +1211,33 @@ mod tests {
         assert!(
             crate::facts::strict_lint_floor_problems(&dir, &cfg_for("library-core")).is_empty(),
             "the merged table satisfies the floor: {text}"
+        );
+    }
+
+    #[test]
+    fn a_virtual_root_takes_the_table_under_workspace_lints() {
+        let dir = workspace_at(
+            "virtual",
+            "[workspace]\nmembers = [\"a\"]\n",
+            &[("a", &package("a"))],
+        );
+        let report = merge_at(&dir, "library-core");
+        let text = text_of(&dir);
+        assert!(text.contains("[workspace.lints.clippy]"), "{text}");
+        assert!(!text.contains("[lints.clippy]"), "{text}");
+        assert!(
+            report.notes.iter().any(|note| note.contains("gained")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_workspace_item_that_is_not_a_table_is_refused() {
+        let mut document: toml_edit::DocumentMut = "workspace = 5\n".parse().expect("toml");
+        let error = table_for(&mut document, "workspace.", "clippy").expect_err("not a table");
+        assert!(
+            format!("{error:#}").contains("`workspace` is not a table"),
+            "{error:#}"
         );
     }
 

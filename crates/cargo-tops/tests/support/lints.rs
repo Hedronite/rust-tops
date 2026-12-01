@@ -40,23 +40,6 @@ pub(crate) fn write_named_table(dir: &Path) {
     write_rows(dir, &rows);
 }
 
-/// The table a fixture needs when the command it is about to run does not
-/// write one itself: `init` merges the same rows, so a fixture that runs it
-/// gets the real path's table instead of this one.
-#[expect(
-    clippy::allow_attributes,
-    reason = "every test binary includes this module, and only six call the runner"
-)]
-#[allow(
-    dead_code,
-    reason = "every test binary includes this module, and only six call the runner"
-)]
-pub(crate) fn prepare(dir: &Path, args: &[&str]) {
-    if !args.contains(&"init") {
-        write_strict_table(dir);
-    }
-}
-
 /// Writes the table's rows: every clippy row that is turned on, plus every
 /// rust row, into the manifest that owns them.
 fn write_rows(dir: &Path, rows: &[strict_lints::TableRow]) {

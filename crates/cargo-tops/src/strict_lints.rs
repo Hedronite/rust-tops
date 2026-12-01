@@ -191,7 +191,7 @@ fn clippy_row(raw: &str, library_only: bool) -> Option<(String, bool)> {
     reason = "already in this crate when the strict table was turned on"
 )]
 fn skip_row(line: &str, library_only: bool) -> bool {
-    if line.is_empty() {
+    if line.trim().is_empty() {
         return true;
     }
     if line.starts_with('#') {
@@ -428,6 +428,41 @@ mod tests {
             "the template's comment is not carried: {}",
             unwrap.line
         );
+    }
+
+    #[test]
+    fn named_clippy_lints_leaves_the_all_group_and_lib_rows_out() {
+        let library = named_clippy_lints(TOPS_STRICT, ClassLints::Library);
+        assert!(!library.contains("all"), "the group is not a named lint");
+        assert!(library.contains("expect_used"));
+        let application = named_clippy_lints(TOPS_STRICT, ClassLints::Application);
+        assert!(
+            !application.contains("expect_used"),
+            "a [lib] row is not an application's"
+        );
+        assert!(application.contains("unwrap_used"));
+    }
+
+    #[test]
+    fn a_clippy_section_is_the_lines_under_its_header() {
+        let table = "[lints.rust]\nunsafe_code = \"forbid\"\n\n[lints.clippy]\nunwrap_used = \"warn\"\n# note\n\n[lints.clippy.extra]\n";
+        let lines = clippy_section(table);
+        assert!(lines.contains(&"unwrap_used = \"warn\""), "{lines:?}");
+        assert!(lines.contains(&"# note"), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("unsafe_code")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn skip_row_skips_blank_comments_and_lib_rows() {
+        assert!(skip_row("", true));
+        assert!(skip_row("   ", true));
+        assert!(skip_row("# a comment", false));
+        assert!(!skip_row("unwrap_used = \"warn\"", true));
+        assert!(skip_row("expect_used = \"deny\" # [lib] only", false));
+        assert!(!skip_row("expect_used = \"deny\" # [lib] only", true));
     }
 
     #[test]
