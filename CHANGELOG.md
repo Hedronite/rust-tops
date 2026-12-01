@@ -37,6 +37,12 @@ Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP
 - ([#70](https://github.com/Hedronite/rust-tops/pull/70)) `rust-tops-style` and `rust-tops-review` accept a newer Nushell of the locked major. `rust-tops-style check --base` now compares the working tree; add `--committed-only` for the former `<ref>...HEAD` range.
 - ([#74](https://github.com/Hedronite/rust-tops/pull/74)) Under `ratchet`, and a live `advisory` with a ledger, the `static-lint` clippy step is the counting command, so a warning no longer stops it at `-D warnings`; the floor and the ledger now decide. Fix: keep the crate clean, or record the debt in the ledger with `cargo tops baseline --init`.
 - ([#76](https://github.com/Hedronite/rust-tops/pull/76)) `cargo tops init` merges the strict lint table into the manifest, so an existing crate gains `[lints]` rows (or a workspace root gains `[workspace.lints]`) on its first run. A key the crate already sets is left as it is.
+- ([#77](https://github.com/Hedronite/rust-tops/pull/77)) The lint floor's required set, group reading and cap follow the ruling. Each is a change an adopter can see:
+  - a `--cap-lints` below a row's level fails it: a `warn` cap now fails a `deny` row, where only `--cap-lints allow` failed before;
+  - an unknown or misspelled lint or group name in `[lints]` or in rustflags fails every row, fail closed, where it was ignored before;
+  - rustc groups are judged by their membership in the pinned toolchain's listing: `rust_2024_compatibility = "allow"` now fails `unsafe_op_in_unsafe_fn`, and `-A unused` now fails nothing, where every rustc group used to fail every row;
+  - the unnamed `clippy::all` members `ptr_arg` and `too_many_arguments` are no longer required rows, so a direct `allow` on either is legal.
+  The absent-section warning no longer names an internal number, and the member-without-a-root-table note leads with `init` in the root.
 
 ### Fixed
 
