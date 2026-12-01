@@ -2006,6 +2006,16 @@ mod tests {
         };
         assert!(group_covers(&warnings, "clippy", "unwrap_used"));
         assert!(group_covers(&warnings, "rust", "missing_docs"));
+        // Any other rustc group fails closed too: its membership is not
+        // enumerated here, so it is taken to cover every row.
+        let unused = GroupRow {
+            tool: "rust",
+            group: "unused",
+            rank: 0,
+            source: String::new(),
+        };
+        assert!(group_covers(&unused, "clippy", "unwrap_used"));
+        assert!(group_covers(&unused, "rust", "missing_docs"));
     }
 
     #[test]
