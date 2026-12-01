@@ -19,7 +19,7 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 
 > **1.4.0:** makes the gate pass a layer only on evidence from the run: the mutation base comes from `--base`, `gates.base_ref` or `origin/HEAD`, and a missing base fails under CI (§8.3); a credited `property` or `acceptance` layer needs a matching passed test (§6.5.1); an expired exemption fails the gate for every layer, and survivors are judged per function (§19); a pinned tool at another version fails its layer with exit 3, and `cargo tops lock` checks and writes the pins (§14.5). The schema adds `gates.base_ref`, `gates.property.test_filter` and `gates.acceptance`. No default threshold and no part of the CRAP formula changed.
 
-> **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
+> **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2), then the lint ratchet: `lints` and `suppressions` sections, the suppression census (§16.3), the strict-table lint floor (§2.3) and the `tops-strict` table in `init` (§5.7). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -179,6 +179,22 @@ advisory:
 
 An `advisory` block in an instance whose `enforce` is not `advisory`, or is absent, is ignored by the gate. `check` may warn about it. The block must still have the shape the schema gives it.
 
+**`static-lint` under `ratchet` and a live `advisory`.** The clippy step counts lint debt instead of stopping at the first warning: `cargo clippy --workspace --all-targets --all-features --message-format=json -- --cap-lints warn`. The stream is read twice over. Each diagnostic with a lint code is counted by its primary span's file and that code, giving a `lints` count per `<rel-file>::<lint>`; a diagnostic at level `error` is a compile failure and fails the layer whatever code it carries. The census of the crate's own suppressions gives the `suppressions` counts (§16.3). Both land in `<target>/rust-tops/lints.json` and `suppressions.json` and are judged against the ledger (§16.1). `hard` and an instance that omits `enforce` keep `-D warnings` and read neither section, so a 1.2.0 to 1.4.0 instance is unchanged.
+
+Under a live `advisory` the debt is counted, and the sections are judged, only when the ledger file exists. With no ledger the sections are not adopted: they are reported, not judged.
+
+**The lint floor (since 1.5.0).** Every instance that sets `enforce` is held to the class-filtered strict table (§5.7), whatever its mode:
+
+- Each row the table sets to `warn` or `deny` must be set at that rank or above in the crate's own `[lints]` table, or in the `[workspace.lints]` table that applies to it. `deny` and `forbid` rank the same, so `forbid` satisfies a `deny` row. `allow`, and a level the floor does not know, are not a pass. A row the table sets to `allow` is an opt-out, not a requirement.
+- The lints `clippy::all` carries are required rows too, at the level the table gives `all`: one `-A warnings` lowers the group's members along with the rows the table names.
+- A clippy group set below a row it contains fails that row, whatever its priority. Group membership comes from the listing of the pinned clippy in `rust-tops.lock`, so the rows a group covers are the pinned tool's, not this table's. A rustc group, and `warnings`, is not enumerated and covers every row.
+- Rustflags are read fail-closed. The floor reads `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and every `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, then both config names, `.cargo/config` and `.cargo/config.toml`, in `CARGO_HOME` (or `$HOME/.cargo`) and in every ancestor of the canonical instance directory from the filesystem root down. Every `rustflags` key in a config file counts, `[build]` and every `[target.*]` included. Every source counts and a raising token never cancels a lowering.
+- A live whole-crate `static-lint` exemption whose `path` is `**` and whose `symbol` is the row's lint lifts exactly that row (§19). A record for one file, or one without a `symbol`, is not read by the floor.
+
+The floor is fail-closed on purpose, and that has a cost: a group lowering at any priority fails its rows even where cargo's ordering would let a named row win, and a lowering in any rustflags source fails even where a later source would raise it. One file per table is the answer: set the rows once, in the manifest or in the root's `[workspace.lints]`.
+
+An instance that omits `enforce` is not held to the floor. `cargo tops check` runs the same floor and exits 2 on a problem, before any test runs; the gate reports it in its `static-lint` row.
+
 ---
 
 ## 3. Layered evidence model
@@ -264,6 +280,8 @@ cargo deny check
 ```
 
 `cargo-deny` covers licenses, advisories, bans, sources. Pin `advisory-db` date in CI.
+
+Under `ratchet`, and under a live `advisory` that has a ledger, the gate's clippy step is the counting form of the same command: `--message-format=json` with `-- --cap-lints warn` (§2.3). The classes' rows are the strict table (§5.7), and the floor holds every instance that sets `enforce` to them.
 
 ### 5.2 Clippy policy
 
@@ -355,6 +373,26 @@ Do not:
 CRAP is never below CC, and equals it at 100% coverage. So a function that meets a CRAP threshold of 8 or less already has CC within `max_fn_cc`: under the agent threshold of 6, a new function that passes the gate has CC at most 6. For new and changed code the CRAP threshold is the tighter limit and it governs; `max_fn_cc` never loosens it.
 
 `max_fn_cc` governs the functions the threshold does not reach. A legacy function held only by the ratchet (§2.1) can raise its CC and still lower its CRAP by gaining coverage; review holds it to `max_fn_cc`: it may not grow past CC 8, and one already past 8 may not grow. An exempted function is held to `max_fn_cc` too, except an exhaustive dispatch match (§2.2), whose `crap` exemption also covers `max_fn_cc` because density treats such a match as a table (§5.3, `allow_long_table_functions`).
+
+### 5.7 The strict table, and `cargo tops init` (since 1.5.0)
+
+`tops-strict` is the class-filtered lint table: a `[lints.rust]` table and a `[lints.clippy]` table, every row a lint at `warn` or `deny`, with the `[lib]` rows the class filter keeps only for library classes. It is the source of the lint floor (§2.3) and the table `cargo tops init` merges. It is not a group: pedantic is named lint by lint, and the rows the crate is expected to keep are named.
+
+**The merge is a TOML edit, not a text append.**
+
+- Every legal spelling of a lints table is found: spaced, dotted, inline, quoted, `x.level`, and a table under a header comment. A key the crate already sets is never rewritten; a present key below the table's level is reported, and left for its owner.
+- The file's comments and line endings survive, a leading byte-order mark is kept, and the merged text is parsed before it is written. A manifest that cannot be read or merged into is refused, with nothing written.
+- Rows the class filter drops for an application class (`missing_docs`, `print_stdout` and the other `[lib]` rows) are not merged; the library-only rows are merged whole for a library class.
+
+**Placement follows cargo.**
+
+- A virtual workspace root takes `[workspace.lints]`.
+- A root that is also a package takes `[workspace.lints]` for its members, and `[lints] workspace = true` for itself: cargo applies `[workspace.lints]` to a package only through that line, the root package included.
+- A member of a root whose manifest carries the table gets `[lints] workspace = true`, one line. A member whose root has no table keeps its own tables, and `init` prints the line to add to the root instead of editing it.
+- A member that already owns `[lints]` tables keeps them: a deferred member is complete, and a second run writes nothing.
+- A member never edits the root. An excluded crate, an own-workspace crate, a crate outside the workspace's member list, and a symlinked crate are standalone.
+
+**`init` is all or nothing.** Every file's bytes, the merge included, are computed and validated before the first write. Each target is staged beside itself in a fresh temporary file and renamed into place; a refusal, a read-only directory, a read-only file, or a failed rename restores every target already renamed and removes every directory this run created, so a failed run leaves the tree exactly as it was, with the same modes. A directory where a target belongs stops the run, with `--force` and without it. Temp files are created exclusively, so a file the crate already holds at a temp name is never touched, and a replaced file keeps its permission bits.
 
 ---
 
@@ -1030,6 +1068,14 @@ The ledger lists only what is over the line today. It is one tracked JSON file p
       "src/main.rs": 61.5,
       "src/parse.rs": 84.0
     }
+  },
+  "lints": {
+    "src/main.rs::clippy::print_stdout": 4,
+    "src/parse.rs::dead_code": 1
+  },
+  "suppressions": {
+    "src/main.rs::allow(clippy::unwrap_used)": 2,
+    "src/parse.rs::mutants::skip": 1
   }
 }
 ```
@@ -1043,8 +1089,11 @@ The ledger lists only what is over the line today. It is one tracked JSON file p
 - `coverage` is the optional record of coverage below the floors. It allows these keys and no other (`additionalProperties: false`), each optional: `crate_line` and `crate_region`, the crate totals in percent, and `files`, which maps a production file to its line percent. Every value is from 0 to 100, as measured.
 - A `coverage.files` key is the file's path relative to the crate root, with `/` separators. The keys are sorted lexicographically, one entry per line, with no line numbers. A key written another way (a leading `./`, a backslash, an absolute path) matches no file.
 - It holds **only** what is below its floor. A file covered by a live `coverage` exemption has no `files` entry. With every floor met, `coverage` is omitted.
-- `lints`, `suppressions` and `exemptions` are optional objects reserved for later ratchets. No gate reads them in 1.5.0.
-- `regressions` is an optional array of audit records for debt that was allowed to grow. Each has `kind` (`functions`, `coverage` or `coverage.files`), `key` (a `functions` key; `crate_line` or `crate_region`; or a `coverage.files` path), `from` (the old value, `null` for a new entry), `to`, `reason`, `owner` and `date` (`YYYY-MM-DD`).
+- `lints` and `suppressions` are optional objects of integer counts. Each key is one entry, sorted lexicographically, one per line, and every count is at least 1: a key at 0 is a key to remove. Absent means the ratchet is not adopted for that section: the gate reports it and judges nothing. Present and `{}` means the debt is zero, and any count the run measures fails.
+- A `lints` key is `<rel-file>::<lint>`: the file's path as git lists it, relative to the crate root with `/` separators, then the compiler's own code for the diagnostic — `clippy::unwrap_used`, or a rustc lint such as `dead_code`. The key is byte-exact: a leading `./`, a backslash, an absolute path or a `#L` line marker matches no file, and a count that moves to another file is a new key.
+- A `suppressions` key is `<rel-file>::allow(<lint>)`, `<rel-file>::expect(<lint>)`, `<rel-file>::mutants::skip`, or `.cargo-crap.toml::exclude` (§16.3). The same byte-exact rule holds.
+- `regressions` is an optional array of audit records for debt that was allowed to grow. Each has `kind` (`functions`, `coverage`, `coverage.files`, `lints` or `suppressions`), `key` (a `functions`, `lints` or `suppressions` key; `crate_line` or `crate_region`; or a `coverage.files` path), `from` (the old value, `null` for a new entry or key), `to`, `reason`, `owner` and `date` (`YYYY-MM-DD`). A record covers one rise; two identical records are refused.
+- `exemptions` is an optional object reserved for the exemption ledger. No gate reads it in 1.5.0; live exemptions are read from `rust-tops.yaml` (§19).
 
 ### 16.2 `cargo tops baseline` (since 1.5.0)
 
@@ -1058,6 +1107,8 @@ The ledger lists only what is over the line today. It is one tracked JSON file p
 - When `crap` was not judged, `functions` is `{}` and no CRAP report is read, so a crate that ratchets coverage alone can start a ledger. When `coverage` was not judged, there is no `coverage` object. To record a layer turned on later, delete the ledger, run the gate and init again.
 - `functions` takes the non-exempt production functions over the cap. `coverage` takes `crate_line`, `crate_region` and the non-exempt `files` that are below their floors.
 
+- `lints` and `suppressions` take the last run's counts: `static-lint` writes `lints.json` and `suppressions.json` whenever it counts (§2.3), and `--init` records both sections, always present, `{}` when the census is empty. It refuses when static-lint does not count on this instance, when the last run did not run the layer, when either artifact is missing or unreadable, and when an artifact key names a file that is not in the instance (stale artifacts from another crate).
+
 It refuses when a test failed, when the last run was a dry run or did not complete, when a judged layer's report is missing or empty, when the ledger already exists, and under `advisory`.
 
 **`cargo tops baseline`** refreshes the ledger, and writes **only after a passing gate**: the last run's `report.json` has `ok: true` and `exit_code: 0`, it is not a dry run, and each of `crap` and `coverage` that was judged (as above) passed. It refuses under `advisory`, and when there is no ledger.
@@ -1065,18 +1116,36 @@ It refuses when a test failed, when the last run was a dry run or did not comple
 - In `functions` it only lowers a value or removes an entry (the function is now at or under the cap, is exempt, or is gone). A function more than 0.01 above its entry, or over the cap with no entry, is refused.
 - In `coverage` it only raises a value or removes an entry (the total or file now meets its floor, the file is exempt or gone, or that floor is no longer set). A value no more than 0.01 below its entry keeps the higher, recorded value, so repeated refreshes cannot move the ratchet down. A value more than 0.01 below its entry, or below its floor with no entry, is refused. An empty `coverage` object is omitted.
 - A layer that was not judged keeps its part of the ledger as it is.
+- In `lints` and `suppressions` a refresh only lowers a count or removes a key (the run no longer reports it). A count above its entry, or a key with no entry, is refused. An absent section is adopted whole; an adopted section is never deleted.
 
-A refusal exits 1 and the file is not written. A refresh keeps the reserved objects and `regressions` as they are.
+A refusal exits 1 and the file is not written. A refresh keeps the `exemptions` object and `regressions` as they are.
 
-**`cargo tops baseline --check [--base REF]`** writes nothing. It checks that the tracked file validates and is in the form of §16.1 (version 2, no line numbers, sorted `functions` and `coverage.files` keys, one entry per line), then compares it, through git, with the ledger of the compared commit, which is `HEAD`, or `REF`. A `functions` entry whose score is at or under the instance's CRAP cap (§2.3) is rejected with exit 1: the ledger holds over-cap functions only. So is a `coverage` entry whose value is at or above its floor, or whose floor is not set.
+**`cargo tops baseline --check [--base REF]`** writes nothing. It checks that the tracked file validates and is in the form of §16.1 (version 2, no line numbers, sorted `functions`, `coverage.files`, `lints` and `suppressions` keys, one entry per line, no zero counts), then compares it, through git, with the ledger of the compared commit, which is `HEAD`, or `REF`. A `functions` entry whose score is at or under the instance's CRAP cap (§2.3) is rejected with exit 1: the ledger holds over-cap functions only. So is a `coverage` entry whose value is at or above its floor, or whose floor is not set. A `lints` or `suppressions` key at 0 is rejected: the entry is removed instead, not recorded at zero.
+
+Every section is also compared byte for byte with the canonical form the writer produces: two-space pretty JSON, LF line endings, the field order of the struct, sorted keys one per line, and one trailing newline. A difference is reported as its first differing line with both texts, the canonical length and its git blob sha, so `git hash-object --stdin` reproduces the expected file.
 
 **Which ledger is compared.** `--check` reads the compared commit's own `rust-tops.yaml` and takes the path from it: its `baseline` key if set, else `rust-tops-baseline.json`. A commit with no `rust-tops.yaml` has the default path; one whose `rust-tops.yaml` cannot be parsed fails the check. So a change that moves `baseline` to a new path has the new file compared with the compared commit's ledger at the old path. The file is a first ledger only when the compared commit has no ledger at its own resolved path: there is then nothing to compare, and the command says so.
 
 **What is refused.** Debt that grew: a `functions` score greater than in the compared ledger, a `coverage` percent lower than in it, or an entry it does not have. Each fails with exit 1 unless a `regressions` record matches it on all four of: `kind` (`functions`; `coverage` for `crate_line` and `crate_region`; `coverage.files` for a file); `key`; `from`, equal to the compared commit's value, or `null` when it had no entry; and `to`, equal to the new value. The 0.01 tolerance does not apply here: any lower coverage value needs a record. Every offending key is named.
 
+`lints` and `suppressions` are compared on the same terms. A count greater than the compared ledger's, or a key it does not have, fails with exit 1 unless a `regressions` record matches it on all four of `kind` (`lints` or `suppressions`), `key`, `from` (the compared count, or `null` when the key was absent) and `to`. Deleting a section the compared ledger adopted fails; adopting a section it lacks is accepted, and the command says so.
+
 Without `--base` the comparison is with `HEAD`, which shows only uncommitted changes. For a pull request, pass the target branch: `cargo tops baseline --check --base origin/main`. The comparison is with that commit itself, not with the merge base, so bring the branch up to date first.
 
 A rise is therefore recorded by hand, in the entry and in a `regressions` record, and is reviewed like any other change to a gate.
+
+### 16.3 The suppression census (since 1.5.0)
+
+The `suppressions` counts describe what the crate's own sources declare, not what the compiler happens to emit:
+
+- The census reads the tracked Rust files: `git ls-files '*.rs'` in the instance, skipping `target/` and any `vendor/` path. Test files count (`tests/`, a `#[cfg(test)]` module), and `gates.coverage.exclude_globs` is not applied: a suppression in a test file is still suppression debt. Outside a git work tree there are no tracked files, the census is empty, and the gate reports that rather than counting nothing silently.
+- Comments and literals are removed before counting, so a mention in a comment or a string is not a suppression. Line comments, nested block comments, string and byte-string literals, raw strings with any number of hashes, and char and byte-char literals are all removed. A lifetime (`'a`) and a label (`'outer:`) are not literals and stay.
+- `#[allow(...)]` and `#![allow(...)]` count as `allow(<lint>)`; `#[expect(...)]` and `#![expect(...)]` count as `expect(<lint>)`, one per lint the attribute names. A comma-separated list counts each name, a nested `allow(...)` or `expect(...)` group is counted through, and an argument such as `reason = "..."` is not a lint.
+- `#[cfg_attr(pred, attr, ...)]` counts every attribute after its predicate; the predicate can hold commas inside `all(...)`, `any(...)` or `not(...)`, so the split is by balanced parentheses.
+- `#[mutants::skip]` counts as `mutants::skip`, under its file. So does the same attribute inside a `cfg_attr`.
+- Each string in the `exclude` array of `.cargo-crap.toml` counts one, under the key `.cargo-crap.toml::exclude`.
+
+The census counts the attributes a crate writes, not the suppressions clippy honours at a given level; a row the lint floor requires still has to be set (§2.3), and a suppression that hides it is the `lints` and `suppressions` ratchet's business.
 
 ---
 
@@ -1149,7 +1218,7 @@ Since 1.5.0, exemptions are the only way past the cap under `enforce: hard`, and
 
 `cargo tops gate` checks every record, whatever its `layer`, whether that layer is on or off, and at any `--max-tier`: a record that has expired, or whose `expires` is not a real day, is a problem line in the report and the gate exits 1 (never 2; the config is still valid). `cargo tops check` prints the same lines as warnings and exits 0. The day is UTC: a record expires at 00:00 UTC on its `expires` date, whatever the local time zone.
 
-How the gate reads them (since 1.2.0): `path` is a glob matched like the coverage exclude globs (§7.5), relative to the crate root. A `crap` exemption covers the functions of the matching files, or, with `symbol`, only the function of that name (`run` also matches a method `Cli::run`). A `mutation` exemption explains survivors per function. A missed mutant inside a function is explained only by a record whose `symbol` names that function (matched as for `crap`) and whose `path` covers its file. A missed mutant in no function (cargo-mutants writes `function: null` for a `const` or `static` initialiser, a type alias or a field type) is explained only by a record with no `symbol` whose `path` covers its file. No record, of any shape or path, explains every survivor, so `gates.mutation.unexplained_survivors_max` always decides. A record with no `symbol` and a whole-crate `path` (`**`, `./**`, `**/*`, `.` or `./`) still lifts the class floor on `unexplained_survivors_max` in `cargo tops check` (§4), as for the other floors; it explains no survivor inside a function. A `coverage` exemption takes a file out of the per-file floor (and out of `coverage.files`, §16.1); its `symbol` is not read, and the file still counts toward the crate total. An exemption counts until its `expires` date. On that date and after, or when `expires` is not a real day, it exempts nothing and the gate reports it as a failure.
+How the gate reads them (since 1.2.0): `path` is a glob matched like the coverage exclude globs (§7.5), relative to the crate root. A `crap` exemption covers the functions of the matching files, or, with `symbol`, only the function of that name (`run` also matches a method `Cli::run`). A `mutation` exemption explains survivors per function. A missed mutant inside a function is explained only by a record whose `symbol` names that function (matched as for `crap`) and whose `path` covers its file. A missed mutant in no function (cargo-mutants writes `function: null` for a `const` or `static` initialiser, a type alias or a field type) is explained only by a record with no `symbol` whose `path` covers its file. No record, of any shape or path, explains every survivor, so `gates.mutation.unexplained_survivors_max` always decides. A record with no `symbol` and a whole-crate `path` (`**`, `./**`, `**/*`, `.` or `./`) still lifts the class floor on `unexplained_survivors_max` in `cargo tops check` (§4), as for the other floors; it explains no survivor inside a function. A `coverage` exemption takes a file out of the per-file floor (and out of `coverage.files`, §16.1); its `symbol` is not read, and the file still counts toward the crate total. A `static-lint` exemption lifts one row of the lint floor (§2.3): its `path` must be the whole-crate form `**`, and its `symbol` is the row's lint name as the strict table writes it (`unwrap_used`, or a rustc lint's own name). A record for one file, or one without a `symbol`, is not read by the floor; it is still checked for its shape and its expiry like every other record. An exemption counts until its `expires` date. On that date and after, or when `expires` is not a real day, it exempts nothing and the gate reports it as a failure.
 
 The `symbol` of a `crap` or `mutation` record matches the function name as cargo-mutants 27.1.0 writes it, either in full or as a `::` suffix. A bare `run` therefore matches every function called `run` under the record's `path`, and a bare `twice` matches that method in every impl there. Write the qualified form. The forms 27.1.0 writes are:
 
@@ -1232,7 +1301,7 @@ cargo bench --bench hot          # local criterion
 
 ## 22. Normative vs advisory
 
-**Normative (non-compliance is a failed protocol run):** §§1 A1–A8, 2 (formula + scar-guard + thresholds for new and changed code + the baseline ratchet), 2.3 enforcement modes and 16.1–16.2 the debt ledger (since 1.5.0), 4 class minima, 5.4 density rules, 6.5 acceptance-oracle rule, 7 coverage floors, 14.4 the adoption record, 8.3 zero unexplained survivors on the diff, 9.2 required properties, 11.2 Miri on unsafe, 12.1 order of attack, 12.4 Callgrind on listed hot paths, 14.2 agent orders, 19 exemption shape, 3.1 a `Refuse` from an enabled `laws` layer.
+**Normative (non-compliance is a failed protocol run):** §§1 A1–A8, 2 (formula + scar-guard + thresholds for new and changed code + the baseline ratchet), 2.3 enforcement modes, the static-lint counting and the strict-table lint floor, and 16.1–16.3 the debt ledger and the suppression census (since 1.5.0), 5.7 the strict table and `init` (since 1.5.0), 4 class minima, 5.4 density rules, 6.5 acceptance-oracle rule, 7 coverage floors, 14.4 the adoption record, 8.3 zero unexplained survivors on the diff, 9.2 required properties, 11.2 Miri on unsafe, 12.1 order of attack, 12.4 Callgrind on listed hot paths, 14.2 agent orders, 19 exemption shape, 3.1 a `Refuse` from an enabled `laws` layer.
 
 **Advisory:** clippy pedantic cherry-picks, dashboard score, Criterion numbers on laptops, `cargo-crappy` idiom penalty, branch coverage until LLVM is stable on the crate.
 
@@ -1250,7 +1319,7 @@ This spec is `1.5.0`. Additive layers bump minor. Changing a default threshold o
 
 1.4.0 makes the gate honest about what a pass rests on. The mutation base resolves from `--base`, then `gates.base_ref`, then `origin/HEAD`, and none found fails under CI (§8.3). A credited `property` or `acceptance` layer passes only when the credited run's nextest report holds a matching passed test, found by the new `test_filter` keys (§6.5.1). Every expired exemption fails the gate, and survivors are judged per function (§19). A pinned tool at another version is an environment failure with exit 3, and `cargo tops lock --verify` and `--write` check and record the pins (§14.5). Every change to the schema is additive, so a 1.3.0 instance still validates. A 1.3.0 gate that went green without a base, without a matching test, or past an expiry can now fail until it is fixed. No default threshold and no part of the formula changed.
 
-1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. No default threshold and no part of the formula changed.
+1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. It then adds the lint ratchet: under `ratchet` and a live `advisory` with a ledger, static-lint counts clippy diagnostics by file and lint code into `lints.json` and censuses the crate's own suppressions into `suppressions.json` (§2.3, §16.3); the ledger's `lints` and `suppressions` objects ratchet those counts, with `regressions` kinds `lints` and `suppressions`, and `baseline`, `--init` and `--check` write, adopt and hold them (§16.1, §16.2). Every instance that sets `enforce` is held to the class-filtered strict table: a missing or lowered row, a group below a row it contains, a lowering rustflag and a lowering `--cap-lints allow` all fail (§2.3). `cargo tops init` merges that table, format-preserving, into the manifest or the workspace root's `[workspace.lints]` (§5.7). No schema key is added for the ratchet: `lints` and `suppressions` were optional objects in `schema/baseline.schema.json` already, and are read now. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. No default threshold and no part of the formula changed.
 
 ---
 
