@@ -444,7 +444,7 @@ fn init(args: &InitArgs) -> Result<()> {
         args.class.as_str(),
         args.name.as_deref(),
     );
-    let (force, skills, laws) = (args.force, args.skills, args.laws);
+    let laws = args.laws;
     let fallback = dir_name(dir).unwrap_or_else(|| "unnamed".to_string());
     let rustc = lock_rustc(dir)?;
     let plan = init_meta::plan(&init_meta::Request {
@@ -488,19 +488,8 @@ fn init(args: &InitArgs) -> Result<()> {
     if written.iter().any(|path| path.ends_with(laws::FETCH)) {
         make_executable(&dir.join(laws::FETCH))?;
     }
-    if skills {
-        skills::emit(dir, force)?;
-        println!(
-            "note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README"
-        );
-    }
-    print_init_notes(&plan, &yaml);
-    for note in &merge_notes {
-        println!("{note}");
-    }
-    for note in init_meta::floor_notes(dir, &cfg) {
-        println!("{note}");
-    }
+    write_skills(dir, args)?;
+    print_notes(dir, &cfg, &plan, &yaml, &merge_notes);
 
     println!(
         "initialized rust-tops for {crate_name} ({class}) in {}",
@@ -508,6 +497,34 @@ fn init(args: &InitArgs) -> Result<()> {
     );
     println!("next: cargo tops check && cargo tops gate");
     Ok(())
+}
+
+/// The skills tree, when the run asked for it.
+fn write_skills(dir: &Path, args: &InitArgs) -> Result<()> {
+    if !args.skills {
+        return Ok(());
+    }
+    skills::emit(dir, args.force)?;
+    println!("note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README");
+    Ok(())
+}
+
+/// What the run has to say: the values it chose, the merge's notes, and the
+/// rows the floor will still fail.
+fn print_notes(
+    dir: &Path,
+    cfg: &TopsConfig,
+    plan: &init_meta::Plan,
+    yaml: &str,
+    merge_notes: &[String],
+) {
+    print_init_notes(plan, yaml);
+    for note in merge_notes {
+        println!("{note}");
+    }
+    for note in init_meta::floor_notes(dir, cfg) {
+        println!("{note}");
+    }
 }
 
 /// Every file `init` writes, with its contents, computed before the first of
