@@ -1056,32 +1056,413 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     fact(!extra, read)
 }
 
-/// Lint groups whose `allow` lowers every lint the table names. A manifest
-/// key is the bare group name; a flag names the tool (`clippy::all`).
-const LOWERING_GROUPS: [&str; 9] = [
-    "all",
-    "correctness",
-    "suspicious",
-    "style",
-    "complexity",
-    "perf",
-    "pedantic",
-    "restriction",
-    "nursery",
-];
-const LOWERING_FLAG_GROUPS: [&str; 11] = [
+/// Every group name `cargo clippy -- -W help` lists, plus `warnings`, the
+/// rustc group that takes every lint set to warn.
+const GROUP_NAMES: [&str; 11] = [
     "warnings",
-    "clippy::all",
-    "clippy::correctness",
-    "clippy::suspicious",
-    "clippy::style",
-    "clippy::complexity",
-    "clippy::perf",
-    "clippy::pedantic",
-    "clippy::restriction",
-    "clippy::nursery",
-    "clippy::cargo",
+    "all",
+    "cargo",
+    "complexity",
+    "correctness",
+    "nursery",
+    "pedantic",
+    "perf",
+    "restriction",
+    "style",
+    "suspicious",
 ];
+
+/// Clippy's group membership for every lint the strict table turns on, and
+/// whether the lint is warn by default so `-A warnings` lowers it.
+///
+/// Generated from `cargo clippy -- -W help` on clippy 0.1.99 (rustc 1.99.1),
+/// "Lint groups loaded by this crate"; the `lint_groups_match_the_pinned_clippy`
+/// test re-reads that listing and fails when this drifts with a toolchain
+/// bump. A group lowers only the table lints its listing contains: `cargo`
+/// contains none, and `all` does not contain the pedantic, restriction or
+/// nursery rows.
+const LINT_GROUPS: [(&str, &[&str], bool); 33] = [
+    ("ptr_arg", &["all", "style"], true),
+    ("too_many_arguments", &["all", "complexity"], true),
+    ("needless_pass_by_value", &["pedantic"], false),
+    ("implicit_clone", &["pedantic"], false),
+    ("missing_errors_doc", &["pedantic"], false),
+    ("unwrap_used", &["restriction"], false),
+    ("expect_used", &["restriction"], false),
+    ("panic_in_result_fn", &["restriction"], false),
+    ("indexing_slicing", &["restriction"], false),
+    ("let_underscore_must_use", &["restriction"], false),
+    ("needless_collect", &["nursery"], false),
+    ("panic", &["restriction"], false),
+    ("missing_panics_doc", &["pedantic"], false),
+    ("missing_assert_message", &["restriction"], false),
+    ("allow_attributes", &["restriction"], false),
+    ("allow_attributes_without_reason", &["restriction"], false),
+    ("undocumented_unsafe_blocks", &["restriction"], false),
+    ("multiple_unsafe_ops_per_block", &["restriction"], false),
+    ("fn_params_excessive_bools", &["pedantic"], false),
+    ("struct_excessive_bools", &["pedantic"], false),
+    ("clone_on_ref_ptr", &["restriction"], false),
+    ("redundant_clone", &["nursery"], false),
+    ("rc_buffer", &["restriction"], false),
+    ("exhaustive_enums", &["restriction"], false),
+    ("string_add", &["restriction"], false),
+    ("wildcard_imports", &["pedantic"], false),
+    ("dbg_macro", &["restriction"], false),
+    ("todo", &["restriction"], false),
+    ("print_stdout", &["restriction"], false),
+    ("print_stderr", &["restriction"], false),
+    ("cast_possible_truncation", &["pedantic"], false),
+    ("cast_sign_loss", &["pedantic"], false),
+    ("too_many_lines", &["pedantic"], false),
+];
+
+/// Whether `group` (bare or `clippy::`-prefixed) contains `lint`. `warnings`
+/// is the warn-by-default set, which is the `all` listing and not the groups
+/// the table names itself.
+fn group_member(group: &str, lint: &str) -> bool {
+    let group = group.strip_prefix("clippy::").unwrap_or(group);
+    match group {
+        "warnings" => LINT_GROUPS
+            .iter()
+            .any(|(name, _, warning)| *name == lint && *warning),
+        _ => LINT_GROUPS
+            .iter()
+            .any(|(name, groups, _)| *name == lint && groups.contains(&group)),
+    }
+}
+
+/// Every lint name the pinned listing prints, bare and kebab-case (rustc and
+/// clippy alike), as data generated from `cargo clippy -- -W help` on clippy
+/// 0.1.99 (rustc 1.99.1). The floor tells a lint, which lowers only itself,
+/// from a group, which lowers its members, from a name it does not know, which
+/// fails closed; `the_committed_group_table_equals_the_pinned_clippy_listing`
+/// re-reads the listing and fails when this drifts.
+const CLIPPY_LINTS: &str = "\
+    aarch64-softfloat-neon absolute-paths absolute-paths-not-starting-with-crate
+    absurd-extreme-comparisons alloc-instead-of-core allow-attributes
+    allow-attributes-without-reason almost-complete-range almost-swapped
+    ambiguous-associated-items ambiguous-derive-helpers ambiguous-glob-imported-traits
+    ambiguous-glob-imports ambiguous-glob-reexports ambiguous-import-visibilities
+    ambiguous-negative-literals ambiguous-panic-imports ambiguous-wide-pointer-comparisons
+    anonymous-parameters approx-constant arbitrary-source-item-ordering
+    arc-with-non-send-sync arithmetic-overflow arithmetic-side-effects array-into-iter
+    as-conversions as-pointer-underscore as-ptr-cast-mut as-underscore asm-sub-register
+    assert-is-empty assertions-on-constants assertions-on-result-states assign-op-pattern
+    assigning-clones async-fn-in-trait async-yields-async await-holding-invalid-type
+    await-holding-lock await-holding-refcell-ref bad-asm-style bad-bit-mask
+    bare-trait-objects big-endian-bytes binary-asm-labels bind-instead-of-map
+    bindings-with-variant-name blanket-clippy-restriction-lints block-scrutinee
+    blocks-in-conditions bool-assert-comparison bool-comparison bool-to-int-with-if
+    borrow-as-ptr borrow-deref-ref borrow-interior-mutable-const borrowed-box box-collection
+    box-default boxed-local boxed-slice-into-iter branches-sharing-code
+    break-with-label-and-loop builtin-type-shadow by-ref-peekable-peek byte-char-slices
+    bytes-count-to-len bytes-nth c-void-returns cargo-common-metadata
+    case-sensitive-file-extension-comparisons cast-abs-to-unsigned cast-enum-constructor
+    cast-enum-truncation cast-lossless cast-nan-to-int cast-possible-truncation
+    cast-possible-wrap cast-precision-loss cast-ptr-alignment cast-sign-loss
+    cast-slice-different-sizes cast-slice-from-raw-parts cfg-not-test
+    char-indices-as-byte-indices char-lit-as-u8 chars-last-cmp chars-next-cmp
+    checked-conversions chunks-exact-to-as-chunks clashing-extern-declarations
+    clear-with-drain clone-on-copy clone-on-ref-ptr cloned-instead-of-copied
+    cloned-ref-to-slice-refs closure-returning-async-block cmp-null cmp-owned
+    coerce-container-to-any cognitive-complexity coherence-leak-check collapsible-else-if
+    collapsible-if collapsible-match collapsible-str-replace collection-is-never-read
+    comparison-chain comparison-to-empty conflicting-repr-hints confusable-idents
+    confusing-method-to-numeric-cast const-evaluatable-unchecked const-is-empty
+    const-item-interior-mutations const-item-mutation copy-iterator crate-in-macro-def
+    create-dir crosspointer-transmute dangerous-implicit-autorefs
+    dangling-pointers-from-locals dangling-pointers-from-temporaries dbg-macro dead-code
+    dead-code-pub-in-binary debug-assert-with-mut-call decimal-bitwise-operands
+    decimal-literal-representation declare-interior-mutable-const
+    default-constructed-unit-structs default-instead-of-iter-empty default-numeric-fallback
+    default-overrides-default-fields default-trait-access default-union-representation
+    definition-in-module-root dependency-on-unit-never-type-fallback deprecated
+    deprecated-cfg-attr deprecated-clippy-cfg-attr deprecated-in-future
+    deprecated-llvm-intrinsic deprecated-safe-2024 deprecated-semver
+    deprecated-where-clause-location deref-addrof deref-by-slicing deref-into-dyn-supertrait
+    deref-nullptr derivable-impls derive-ord-xor-partial-ord derive-partial-eq-without-eq
+    derived-hash-with-manual-eq disallowed-fields disallowed-macros disallowed-methods
+    disallowed-names disallowed-script-idents disallowed-types diverging-sub-expression
+    doc-broken-link doc-comment-double-space-linebreaks doc-include-without-cfg
+    doc-lazy-continuation doc-link-code doc-link-with-quotes doc-markdown doc-nested-refdefs
+    doc-overindented-list-items doc-paragraphs-missing-punctuation doc-suspicious-footnotes
+    double-comparisons double-ended-iterator-last double-must-use double-negations
+    double-parens drain-collect drop-bounds drop-non-drop dropping-copy-types
+    dropping-references duplicate-features duplicate-macro-attributes duplicate-mod
+    duplicate-tools duplicate-underscore-argument duplicated-attributes
+    duration-suboptimal-units duration-subsec dyn-drop eager-transmute
+    edition-2024-expr-fragment-specifier elidable-lifetime-names elided-lifetimes-in-paths
+    ellipsis-inclusive-range-patterns else-if-without-else empty-docs empty-drop
+    empty-enum-variants-with-brackets empty-enums empty-line-after-doc-comments
+    empty-line-after-outer-attr empty-loop empty-structs-with-brackets
+    enum-clike-unportable-variant enum-glob-use enum-intrinsics-non-enums enum-variant-names
+    eq-op equatable-if-let erasing-op err-expect error-impl-error excessive-nesting
+    excessive-precision exhaustive-enums exhaustive-structs exit expect-fun-call expect-used
+    expl-impl-clone-on-copy explicit-auto-deref explicit-builtin-cfgs-in-flags
+    explicit-counter-loop explicit-deref-methods explicit-into-iter-loop explicit-iter-loop
+    explicit-outlives-requirements explicit-write exported-private-dependencies
+    extend-with-drain extra-unused-lifetimes extra-unused-type-parameters fallible-impl-from
+    ffi-unwind-calls field-reassign-with-default field-scoped-visibility-modifiers
+    filetype-is-file filter-map-bool-then filter-map-identity filter-map-next filter-next
+    flat-map-identity flat-map-option float-arithmetic float-cmp float-cmp-const
+    float-equality-without-abs float-literal-f32-fallback fn-params-excessive-bools
+    fn-to-numeric-cast fn-to-numeric-cast-any fn-to-numeric-cast-with-truncation for-kv-map
+    for-loops-over-fallibles for-unbounded-range forbidden-lint-groups forget-non-drop
+    forgetting-copy-types forgetting-references format-collect format-in-format-args
+    format-push-string four-forward-slashes from-over-into from-raw-with-void-ptr
+    from-str-radix-10 function-casts-as-integer function-item-references future-not-send
+    get-first get-last-with-len get-unwrap hidden-glob-reexports host-endian-bytes
+    identity-op if-let-mutex if-let-rescope if-not-else if-same-then-else
+    if-then-some-else-none ifs-same-cond ignore-without-reason ignored-unit-patterns
+    ill-formed-attribute-input impl-hash-borrow-with-str-and-bytes impl-trait-in-params
+    impl-trait-overcaptures impl-trait-redundant-captures implicit-clone implicit-hasher
+    implicit-provenance-casts implicit-return implicit-saturating-add
+    implicit-saturating-sub implied-bounds-in-impls impossible-comparisons imprecise-flops
+    improper-ctypes improper-ctypes-definitions improper-gpu-kernel-arg incompatible-msrv
+    incomplete-features incomplete-include inconsistent-digit-grouping
+    inconsistent-struct-constructor index-refutable-slice indexing-slicing
+    ineffective-bit-mask ineffective-open-options ineffective-unstable-trait-impl
+    inefficient-to-string infallible-destructuring-match infallible-try-from infinite-iter
+    infinite-loop inherent-to-string inherent-to-string-shadow-display init-numbered-fields
+    inline-always inline-asm-x86-att-syntax inline-asm-x86-intel-syntax
+    inline-fn-without-body inline-modules inline-no-sanitize inline-trait-bounds
+    inspect-for-each int-plus-one integer-division integer-division-remainder-used
+    integer-to-ptr-transmutes internal-eq-trait-method-impls internal-features
+    into-iter-on-ref into-iter-without-iter invalid-atomic-ordering invalid-doc-attributes
+    invalid-from-utf8 invalid-from-utf8-unchecked invalid-macro-export-arguments
+    invalid-nan-comparisons invalid-null-arguments invalid-reference-casting invalid-regex
+    invalid-runtime-symbol-definitions invalid-type-param-default invalid-upcast-comparisons
+    invalid-value inverted-saturating-sub invisible-characters io-other-error ip-constant
+    irrefutable-let-patterns is-digit-ascii-radix items-after-statements
+    items-after-test-module iter-cloned-collect iter-count iter-filter-is-ok
+    iter-filter-is-some iter-kv-map iter-next-loop iter-next-slice
+    iter-not-returning-iterator iter-nth iter-nth-zero iter-on-empty-collections
+    iter-on-single-items iter-out-of-bounds iter-over-hash-type iter-overeager-cloned
+    iter-skip-next iter-skip-zero iter-with-drain iter-without-into-iter
+    iterator-step-by-zero join-absolute-paths just-underscores-and-digits
+    keyword-idents-2018 keyword-idents-2024 large-assignments large-const-arrays
+    large-digit-groups large-enum-variant large-futures large-include-file
+    large-stack-arrays large-stack-frames large-types-passed-by-value
+    late-bound-lifetime-arguments legacy-derive-helpers legacy-numeric-constants
+    len-without-is-empty len-zero let-and-return let-underscore-drop let-underscore-future
+    let-underscore-lock let-underscore-must-use let-underscore-untyped let-unit-value
+    let-with-type-underscore lines-filter-map-ok linkedlist linker-info linker-messages
+    lint-groups-priority literal-string-with-formatting-args little-endian-bytes
+    long-running-const-eval lossy-float-literal
+    macro-expanded-macro-exports-accessed-by-absolute-paths macro-metavars-in-unsafe
+    macro-use-extern-crate macro-use-imports main-recursion malformed-diagnostic-attributes
+    malformed-diagnostic-filters malformed-diagnostic-format-literals manual-abs-diff
+    manual-assert manual-assert-eq manual-async-fn manual-bit-width manual-bits
+    manual-c-str-literals manual-checked-ops manual-clamp manual-clear manual-contains
+    manual-dangling-ptr manual-div-ceil manual-filter manual-filter-map manual-find
+    manual-find-map manual-flatten manual-hash-one manual-ignore-case-cmp manual-ilog2
+    manual-inspect manual-instant-elapsed manual-is-ascii-check manual-is-finite
+    manual-is-infinite manual-is-multiple-of manual-is-power-of-two manual-is-variant-and
+    manual-isolate-lowest-one manual-let-else manual-main-separator-str manual-map
+    manual-memcpy manual-midpoint manual-next-back manual-non-exhaustive manual-noop-waker
+    manual-ok-err manual-ok-or manual-option-as-slice manual-option-zip
+    manual-pattern-char-comparison manual-pop-if manual-range-contains manual-range-patterns
+    manual-rem-euclid manual-repeat-n manual-retain manual-rotate
+    manual-saturating-arithmetic manual-slice-fill manual-slice-size-calculation
+    manual-split-once manual-str-repeat manual-string-new manual-strip manual-swap
+    manual-take manual-try-fold manual-unwrap-or manual-unwrap-or-default
+    manual-while-let-some many-single-char-names map-all-any-identity map-clone
+    map-collect-result-unit map-entry map-err-ignore map-flatten map-identity
+    map-or-identity map-unit-fn map-unwrap-or map-with-unused-argument-over-ranges
+    match-as-ref match-bool match-like-matches-macro match-overlapping-arm match-ref-pats
+    match-result-ok match-same-arms match-single-binding match-str-case-mismatch
+    match-wild-err-arm match-wildcard-for-single-variants maybe-infinite-iter mem-forget
+    mem-replace-option-with-none mem-replace-option-with-some mem-replace-with-default
+    mem-replace-with-uninit meta-variable-misuse method-call-on-diverging-infer-var
+    min-ident-chars min-max mismatched-bit-width-type mismatched-lifetime-syntaxes
+    mismatching-type-param-order misnamed-getters misplaced-diagnostic-attributes
+    misrefactored-assign-op missing-abi missing-assert-message missing-asserts-for-indexing
+    missing-const-for-fn missing-const-for-thread-local missing-copy-implementations
+    missing-debug-implementations missing-docs missing-docs-in-private-items
+    missing-enforced-import-renames missing-errors-doc missing-fields-in-debug
+    missing-gpu-kernel-export-name missing-inline-in-public-items missing-panics-doc
+    missing-safety-doc missing-spin-loop missing-trait-methods missing-transmute-annotations
+    missing-unsafe-on-extern mistyped-literal-suffixes mixed-attributes-style
+    mixed-case-hex-literals mixed-read-write-in-expression mixed-script-confusables
+    mod-module-files module-inception module-name-repetitions modulo-arithmetic modulo-one
+    multi-assignments multiple-bound-locations multiple-crate-versions
+    multiple-inherent-impl multiple-supertrait-upcastable multiple-unsafe-ops-per-block
+    must-not-suspend must-use-candidate must-use-unit mut-from-ref mut-mut mut-mutex-lock
+    mut-range-bound mutable-key-type mutable-transmutes mutex-atomic mutex-integer
+    naive-bytecount named-arguments-used-positionally named-asm-labels
+    needless-arbitrary-self-type needless-as-bytes needless-bitwise-bool needless-bool
+    needless-bool-assign needless-borrow needless-borrowed-reference
+    needless-borrows-for-generic-args needless-character-iteration needless-collect
+    needless-continue needless-doctest-main needless-else needless-for-each needless-ifs
+    needless-late-init needless-lifetimes needless-match needless-maybe-sized
+    needless-option-as-deref needless-option-take needless-parens-on-range-literals
+    needless-pass-by-ref-mut needless-pass-by-value needless-pub-self needless-question-mark
+    needless-range-loop needless-raw-string-hashes needless-raw-strings needless-return
+    needless-return-with-question-mark needless-splitn needless-type-cast needless-update
+    neg-cmp-op-on-partial-ord neg-multiply negative-feature-names never-loop
+    never-type-fallback-flowing-into-unsafe new-ret-no-self new-without-default no-effect
+    no-effect-replace no-effect-underscore-binding no-mangle-const-items
+    no-mangle-with-rust-abi non-ascii-idents non-ascii-literal non-camel-case-types
+    non-canonical-clone-impl non-canonical-partial-ord-impl non-contiguous-range-endpoints
+    non-exhaustive-omitted-patterns non-fmt-panics non-local-definitions non-minimal-cfg
+    non-octal-unix-permissions non-send-fields-in-send-ty non-shorthand-field-patterns
+    non-snake-case non-std-lazy-statics non-upper-case-globals non-zero-suggestions
+    nonminimal-bool nonnull-unchecked-on-box-ptr nonsensical-open-options
+    nonstandard-macro-braces noop-method-call not-unsafe-ptr-arg-deref obfuscated-if-else
+    octal-escapes ok-expect only-used-in-recursion op-ref opaque-hidden-inferred-bound
+    option-as-ref-cloned option-as-ref-deref option-env-unwrap option-filter-map
+    option-if-let-else option-map-or-none option-map-unit-fn option-option or-fun-call
+    or-then-unwrap out-of-bounds-indexing out-of-scope-macro-calls overflowing-literals
+    overlapping-range-endpoints overly-complex-bool-expr owned-cow panic panic-in-result-fn
+    panicking-overflow-checks panicking-unwrap partial-pub-fields partialeq-ne-impl
+    partialeq-to-none path-buf-push-overwrite path-ends-with-ext path-statements
+    pathbuf-init-then-push pattern-type-mismatch patterns-in-fns-without-body
+    permissions-set-readonly-false pointer-format pointers-in-nomem-asm-block
+    possible-missing-comma possible-missing-else precedence precedence-bits
+    print-in-format-impl print-literal print-stderr print-stdout print-with-newline
+    println-empty-string private-bounds private-interfaces
+    proc-macro-derive-resolution-fallback ptr-arg ptr-as-ptr ptr-cast-constness ptr-eq
+    ptr-offset-by-literal ptr-offset-with-cast ptr-to-integer-transmute-in-consts
+    pub-underscore-fields pub-use pub-use-of-private-extern-crate pub-with-shorthand
+    pub-without-shorthand question-mark question-mark-used range-minus-one range-plus-one
+    range-zip-with-len raw-borrows-via-references rc-buffer rc-clone-in-vec-init rc-mutex
+    read-line-without-trim read-zero-byte-vec readonly-write-lock
+    recursion-depth-exceeding-limit recursive-format-impl redundant-allocation
+    redundant-as-str redundant-async-block redundant-at-rest-pattern redundant-clone
+    redundant-closure redundant-closure-call redundant-closure-for-method-calls
+    redundant-comparisons redundant-else redundant-feature-names redundant-field-names
+    redundant-guards redundant-imports redundant-iter-cloned redundant-lifetimes
+    redundant-locals redundant-pattern redundant-pattern-matching redundant-pub-crate
+    redundant-semicolons redundant-slicing redundant-static-lifetimes redundant-test-prefix
+    redundant-type-annotations ref-as-ptr ref-binding-to-reference ref-option ref-option-ref
+    ref-patterns refining-impl-trait-internal refining-impl-trait-reachable
+    regex-creation-in-loops renamed-and-removed-lints renamed-function-params repeat-once
+    repeat-vec-with-capacity replace-box repr-c-enums-larger-than-int
+    repr-packed-without-abi reserve-after-initialization
+    resolving-to-items-shadowing-supertrait-items rest-pat-in-fully-bound-structs
+    rest-pattern-accessible-field result-filter-map result-large-err
+    result-map-or-into-option result-map-unit-fn result-unit-err return-and-then
+    return-self-not-must-use reversed-empty-ranges rtsan-nonblocking-async
+    rust-2021-incompatible-closure-captures rust-2021-incompatible-or-patterns
+    rust-2021-prefixes-incompatible-syntax rust-2021-prelude-collisions
+    rust-2024-guarded-string-incompatible-syntax rust-2024-incompatible-pat
+    rust-2024-prelude-collisions same-functions-in-if-condition same-item-push
+    same-length-and-capacity same-name-method search-is-some seek-from-current
+    seek-to-start-instead-of-rewind self-assignment self-constructor-from-outer-item
+    self-named-constructors self-named-module-files self-only-used-in-recursion
+    semicolon-if-nothing-returned semicolon-in-expressions-from-macros
+    semicolon-in-expressions-from-non-local-macros semicolon-inside-block
+    semicolon-outside-block separated-literal-suffix serde-api-misuse set-contains-or-insert
+    shadow-reuse shadow-same shadow-unrelated shadowing-supertrait-items
+    short-circuit-statement should-implement-trait should-panic-without-expect
+    significant-drop-in-scrutinee significant-drop-tightening similar-names single-call-fn
+    single-char-add-str single-char-lifetime-names single-char-pattern
+    single-component-path-imports single-element-loop single-match single-match-else
+    single-option-map single-range-in-vec-init single-use-lifetimes size-of-in-element-count
+    size-of-ref skip-while-next sliced-string-as-bytes slow-vector-initialization
+    some-filter special-module-name stable-features stable-sort-primitive static-mut-refs
+    std-instead-of-alloc std-instead-of-core str-split-at-newline str-to-string string-add
+    string-add-assign string-extend-chars string-from-utf8-as-bytes string-lit-as-bytes
+    string-lit-chars-any string-slice strlen-on-c-strings struct-excessive-bools
+    struct-field-names suboptimal-flops suspicious-arithmetic-impl
+    suspicious-assignment-formatting suspicious-command-arg-space suspicious-doc-comments
+    suspicious-double-ref-op suspicious-else-formatting suspicious-map
+    suspicious-op-assign-impl suspicious-open-options suspicious-operation-groupings
+    suspicious-runtime-symbol-definitions suspicious-splitn suspicious-to-owned
+    suspicious-unary-op-formatting suspicious-xor-used-as-pow swap-ptr-to-ref
+    swap-with-temporary tabs-in-doc-comments tail-call-track-caller tail-expr-drop-order
+    temporary-assignment test-attr-in-doctest test-unstable-lint tests-outside-test-module
+    text-direction-codepoint-in-comment text-direction-codepoint-in-literal to-digit-is-some
+    to-string-in-format-args to-string-trait-impl todo too-long-first-doc-paragraph
+    too-many-arguments too-many-lines toplevel-ref-arg trailing-empty-array
+    trait-duplication-in-bounds transmute-bytes-to-str transmute-int-to-bool
+    transmute-int-to-non-zero transmute-null-to-fn transmute-ptr-to-ptr transmute-ptr-to-ref
+    transmute-undefined-repr transmutes-expressible-as-ptr-casts transmuting-null
+    trim-split-whitespace trivial-bounds trivial-casts trivial-numeric-casts trivial-regex
+    trivially-copy-pass-by-ref try-err tuple-array-conversions type-alias-bounds
+    type-complexity type-id-on-box type-repetition-in-bounds tyvar-behind-raw-pointer
+    unbuffered-bytes unchecked-time-subtraction uncommon-codepoints unconditional-panic
+    unconditional-recursion uncovered-param-in-projection undocumented-unsafe-blocks
+    undropped-manually-drops unexpected-cfgs unfulfilled-lint-expectations
+    ungated-async-fn-track-caller unicode-not-nfc unimplemented uninhabited-references
+    uninhabited-static uninit-assumed-init uninit-vec uninlined-format-args unit-arg
+    unit-bindings unit-cmp unit-hash unit-return-expecting-ord unknown-crate-types
+    unknown-diagnostic-attributes unknown-lints unnameable-test-items unnameable-types
+    unnecessary-box-returns unnecessary-cast unnecessary-clippy-cfg
+    unnecessary-debug-formatting unnecessary-fallible-conversions unnecessary-filter-map
+    unnecessary-find-map unnecessary-first-then-check unnecessary-fold
+    unnecessary-get-then-check unnecessary-join unnecessary-lazy-evaluations
+    unnecessary-literal-bound unnecessary-literal-unwrap unnecessary-map-on-constructor
+    unnecessary-map-or unnecessary-min-or-max unnecessary-mut-passed unnecessary-operation
+    unnecessary-option-map-or-else unnecessary-owned-empty-strings unnecessary-rest-pattern
+    unnecessary-result-map-or-else unnecessary-safety-comment unnecessary-safety-doc
+    unnecessary-self-imports unnecessary-semicolon unnecessary-sort-by
+    unnecessary-struct-initialization unnecessary-to-owned unnecessary-trailing-comma
+    unnecessary-transmutes unnecessary-unwrap unnecessary-unwrap-unchecked unnecessary-wraps
+    unneeded-field-pattern unneeded-struct-pattern unneeded-wildcard-pattern
+    unnested-or-patterns unpredictable-function-pointer-comparisons
+    unqualified-local-imports unreachable unreachable-cfg-select-predicates unreachable-code
+    unreachable-patterns unreachable-pub unreadable-literal unsafe-attr-outside-unsafe
+    unsafe-code unsafe-derive-deserialize unsafe-op-in-unsafe-fn unsafe-removed-from-name
+    unseparated-literal-suffix unsound-collection-transmute unstable-features
+    unstable-name-collisions unstable-syntax-pre-expansion unsupported-calling-conventions
+    unused-allocation unused-assignments unused-associated-type-bounds unused-async
+    unused-async-trait-impl unused-attributes unused-braces unused-comparisons
+    unused-crate-dependencies unused-doc-comments unused-enumerate-index
+    unused-extern-crates unused-features unused-format-specs unused-import-braces
+    unused-imports unused-io-amount unused-labels unused-lifetimes unused-macro-rules
+    unused-macros unused-must-use unused-mut unused-parens unused-peekable
+    unused-qualifications unused-result-ok unused-results unused-rounding unused-self
+    unused-trait-names unused-unit unused-unsafe unused-variables unused-visibilities
+    unusual-byte-groupings unwrap-in-result unwrap-or-default unwrap-used
+    upper-case-acronyms use-debug use-self used-underscore-binding used-underscore-items
+    useless-asref useless-attribute useless-borrows-in-formatting useless-concat
+    useless-conversion useless-deprecated useless-format useless-let-if-seq
+    useless-nonzero-new-unchecked useless-ptr-null-checks useless-transmute useless-vec
+    uses-power-alignment varargs-without-pattern variant-size-differences vec-box
+    vec-init-then-push vec-resize-to-zero verbose-bit-mask verbose-file-reads
+    volatile-composites waker-clone-wake warnings while-float while-immutable-condition
+    while-let-loop while-let-on-iterator while-true wildcard-dependencies
+    wildcard-enum-match-arm wildcard-imports wildcard-in-or-patterns with-capacity-zero
+    write-literal write-with-newline writeln-empty-string wrong-self-convention
+    wrong-transmute zero-divided-by-zero zero-prefixed-literal zero-ptr
+    zero-repeat-side-effects zero-sized-map-values zombie-processes zst-offset
+";
+
+/// Whether `name` is a lint the pinned listing prints (`clippy::` optional,
+/// snake or kebab case).
+fn known_lint(name: &str) -> bool {
+    let kebab = name.replace('_', "-");
+    let bare = kebab.strip_prefix("clippy::").unwrap_or(&kebab);
+    CLIPPY_LINTS.split_whitespace().any(|lint| lint == bare)
+}
+
+/// What a flag or a manifest key names for one lint.
+enum Cover {
+    /// The lint itself.
+    Exact,
+    /// A group the pinned listing shows contains the lint.
+    Group,
+    /// A name the pinned listing does not show as a group. The floor treats it
+    /// as lowering every table lint and says so.
+    Unknown,
+}
+
+fn cover(name: &str, lint: &str, full: &str) -> Option<Cover> {
+    if name == lint || name == full {
+        return Some(Cover::Exact);
+    }
+    let group = name.strip_prefix("clippy::").unwrap_or(name);
+    if GROUP_NAMES.contains(&group) {
+        return group_member(group, lint).then_some(Cover::Group);
+    }
+    if known_lint(name) {
+        return None;
+    }
+    Some(Cover::Unknown)
+}
+
 /// Cargo config files under a project directory and under `CARGO_HOME`, in
 /// the order cargo merges them: the legacy file first, `config.toml` after.
 const PROJECT_CONFIGS: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
@@ -1131,27 +1512,53 @@ fn config_file_flags(file: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One `rustflags` token and the file, or `RUSTFLAGS`, that carries it.
+/// One `rustflags` token and the file or variable that carries it.
 struct FlagOrigin {
     token: String,
     source: String,
 }
 
-/// The flags from both environment variables. The floor reads them alongside
-/// the config files: a lowering there fails whether or not cargo would read it.
+/// Cargo's rustflags variables: the two the compiler reads, the `[build]`
+/// override, and every per-target `[target.*]` override. The floor reads them
+/// all, fail-closed, and names the one that lowers.
+fn env_flag_var(key: &str) -> bool {
+    matches!(
+        key,
+        "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS"
+    ) || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUSTFLAGS"))
+}
+
 fn env_flags() -> Vec<FlagOrigin> {
-    let mut tokens = Vec::new();
-    if let Ok(raw) = std::env::var("RUSTFLAGS") {
-        tokens.extend(flag_tokens(&raw));
-    }
-    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
-        tokens.extend(cargo_encoded_flag_parts(&encoded).flat_map(flag_tokens));
-    }
+    let vars = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    env_flags_from(vars)
+}
+
+/// Sorted by variable name, so a run reads the same order and names the same
+/// variable every time; each variable's own tokens stay in order, so a
+/// separate `-A` and its lint stay adjacent.
+fn env_flags_from(mut vars: Vec<(String, String)>) -> Vec<FlagOrigin> {
+    vars.retain(|(name, _)| env_flag_var(name));
+    vars.sort();
+    vars.into_iter()
+        .flat_map(|(source, raw)| env_origins(&source, &raw))
+        .collect()
+}
+
+fn env_origins(source: &str, raw: &str) -> Vec<FlagOrigin> {
+    let tokens: Vec<String> = if source == "CARGO_ENCODED_RUSTFLAGS" {
+        cargo_encoded_flag_parts(raw)
+            .flat_map(flag_tokens)
+            .collect()
+    } else {
+        flag_tokens(raw)
+    };
     tokens
         .into_iter()
         .map(|token| FlagOrigin {
             token,
-            source: "RUSTFLAGS".to_string(),
+            source: source.to_string(),
         })
         .collect()
 }
@@ -1191,10 +1598,6 @@ fn strip_flag<'a>(token: &'a str, flags: &[&str]) -> Option<&'a str> {
     })
 }
 
-fn covers(name: &str, lint: &str, full: &str) -> bool {
-    name == lint || name == full || LOWERING_FLAG_GROUPS.contains(&name)
-}
-
 /// `Some(true)` for `--cap-lints allow`, `Some(false)` for another value,
 /// `None` when the token is not a cap.
 fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
@@ -1211,13 +1614,18 @@ fn cap_value(token: &str, next: Option<&str>) -> Option<bool> {
 fn lowering_token(token: &str, next: Option<&str>, lint: &str, full: &str) -> Option<String> {
     if let Some(rest) = strip_flag(token, &ALLOW_FLAGS) {
         let name = if rest.is_empty() { next? } else { rest };
-        return covers(name, lint, full).then(|| {
-            if rest.is_empty() {
-                format!("{token} {name}")
-            } else {
-                token.to_string()
-            }
-        });
+        let shown = if rest.is_empty() {
+            format!("{token} {name}")
+        } else {
+            token.to_string()
+        };
+        return match cover(name, lint, full)? {
+            Cover::Unknown => Some(format!(
+                "{shown}, a name the pinned clippy listing does not show as a group; \
+                 treated as lowering every table lint"
+            )),
+            Cover::Exact | Cover::Group => Some(shown),
+        };
     }
     (cap_value(token, next) == Some(true)).then(|| token.to_string())
 }
@@ -1280,14 +1688,23 @@ fn member_workspace(
         .find(|table| table.get("workspace").is_some())
 }
 
-fn group_lowered(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
-    let allowed = |group: &str| {
-        ["clippy", "rust"].iter().any(|tool| {
-            manifest_level(manifest, tool, group).as_deref() == Some("allow")
-                || manifest_level(workspace, tool, group).as_deref() == Some("allow")
-        })
-    };
-    LOWERING_GROUPS.iter().any(|group| allowed(group)) || allowed("warnings")
+/// Whether a manifest group at `allow` lowers `lint`. Only the groups the
+/// pinned listing shows contain the lint, so `all = "allow"` leaves the
+/// pedantic, restriction and nursery rows alone and `cargo = "allow"` lowers
+/// nothing. A key the listing does not know is a lint that cargo ignores, not
+/// a group, so it lowers nothing here.
+fn group_lowered(
+    lint: &str,
+    manifest: Option<&toml::Table>,
+    workspace: Option<&toml::Table>,
+) -> bool {
+    GROUP_NAMES.iter().any(|group| {
+        group_member(group, lint)
+            && ["clippy", "rust"].iter().any(|tool| {
+                manifest_level(manifest, tool, group).as_deref() == Some("allow")
+                    || manifest_level(workspace, tool, group).as_deref() == Some("allow")
+            })
+    })
 }
 
 /// `all` at warn or deny in the instance or workspace table enables the group
@@ -1306,7 +1723,6 @@ fn all_group_enabled(manifest: Option<&toml::Table>, workspace: Option<&toml::Ta
 struct FloorTables<'a> {
     named: &'a BTreeSet<String>,
     all_enabled: bool,
-    by_group: bool,
     flags: &'a [FlagOrigin],
     manifest: Option<&'a toml::Table>,
     workspace: Option<&'a toml::Table>,
@@ -1339,7 +1755,8 @@ fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
 
 fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
     let source = lowering_source(lint, tables);
-    if lint_enabled(lint, tables) && source.is_none() && !tables.by_group {
+    let grouped = group_lowered(lint, tables.manifest, tables.workspace);
+    if lint_enabled(lint, tables) && source.is_none() && !grouped {
         return None;
     }
     Some(problem_line(lint, source.as_deref(), class))
@@ -1375,7 +1792,6 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
     let tables = FloorTables {
         named: &named,
         all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
-        by_group: group_lowered(manifest.as_ref(), workspace.as_ref()),
         flags: &flags,
         manifest: manifest.as_ref(),
         workspace: workspace.as_ref(),
@@ -1851,15 +2267,279 @@ mod tests {
     }
     #[test]
     fn a_group_allow_covers_the_table_lints() {
-        let flags = origins("-A clippy::all");
-        assert!(lint_lowering(&flags, "unwrap_used").is_some());
+        let all = origins("-A clippy::all");
+        assert!(lint_lowering(&all, "ptr_arg").is_some());
+        assert_eq!(lint_lowering(&all, "unwrap_used"), None);
         let joined = origins("--allow=warnings");
-        assert!(lint_lowering(&joined, "unwrap_used").is_some());
+        assert!(lint_lowering(&joined, "ptr_arg").is_some());
+        assert_eq!(lint_lowering(&joined, "unwrap_used"), None);
         let short = origins("-Aclippy::unwrap_used");
         assert!(lint_lowering(&short, "unwrap_used").is_some());
         let other = origins("-A clippy::unwrap_used");
         assert!(lint_lowering(&other, "panic").is_none());
     }
+    #[test]
+    fn a_group_covers_only_its_own_lints() {
+        assert!(!group_member("cargo", "unwrap_used"));
+        assert!(!group_member("pedantic", "unwrap_used"));
+        assert!(group_member("pedantic", "needless_pass_by_value"));
+        assert!(group_member("restriction", "unwrap_used"));
+        assert!(!group_member("nursery", "unwrap_used"));
+        assert!(group_member("all", "ptr_arg"));
+        assert!(!group_member("all", "unwrap_used"));
+        assert!(group_member("warnings", "ptr_arg"));
+        assert!(!group_member("warnings", "unwrap_used"));
+        let cargo = origins("-A clippy::cargo");
+        assert_eq!(lint_lowering(&cargo, "unwrap_used"), None);
+        let pedantic = origins("-A clippy::pedantic");
+        assert_eq!(lint_lowering(&pedantic, "unwrap_used"), None);
+        assert!(lint_lowering(&pedantic, "needless_pass_by_value").is_some());
+    }
+
+    #[test]
+    fn the_group_table_matches_the_pinned_listing() {
+        assert!(group_member("nursery", "redundant_clone"));
+        assert!(group_member("nursery", "needless_collect"));
+        assert!(!group_member("perf", "redundant_clone"));
+        assert!(!group_member("pedantic", "redundant_clone"));
+        assert!(group_member("restriction", "missing_assert_message"));
+        assert!(!group_member("pedantic", "missing_assert_message"));
+        let nursery = origins("-A clippy::nursery");
+        assert!(lint_lowering(&nursery, "redundant_clone").is_some());
+        assert!(lint_lowering(&nursery, "needless_collect").is_some());
+        assert_eq!(lint_lowering(&nursery, "unwrap_used"), None);
+        let all = origins("-A clippy::all");
+        assert_eq!(lint_lowering(&all, "redundant_clone"), None);
+        assert_eq!(lint_lowering(&all, "needless_collect"), None);
+        let warnings = origins("-A warnings");
+        assert_eq!(lint_lowering(&warnings, "redundant_clone"), None);
+        assert!(lint_lowering(&warnings, "ptr_arg").is_some());
+    }
+
+    #[test]
+    fn an_unknown_group_name_lowers_every_table_lint_and_says_so() {
+        let unknown = origins("-A clippy::futuregroup");
+        let (source, token) = lint_lowering(&unknown, "unwrap_used").expect("fail-closed");
+        assert_eq!(source, "RUSTFLAGS");
+        assert!(token.contains("futuregroup"), "{token}");
+        assert!(token.contains("does not show as a group"), "{token}");
+        assert!(lint_lowering(&unknown, "ptr_arg").is_some());
+    }
+
+    #[test]
+    fn the_committed_group_table_equals_the_pinned_clippy_listing() {
+        let Some(listing) = pinned_clippy_help() else {
+            eprintln!("skipped: `cargo clippy -- -W help` is not available");
+            return;
+        };
+        let (groups, levels) = parse_clippy_listing(&listing);
+        assert!(!groups.is_empty(), "no group rows parsed");
+        let listed: std::collections::BTreeSet<String> = levels
+            .keys()
+            .map(|name| name.trim_start_matches("clippy::").to_string())
+            .collect();
+        let committed: std::collections::BTreeSet<String> = CLIPPY_LINTS
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(committed, listed, "the committed lint-name list");
+        assert!(known_lint("clippy::unwrap_used"));
+        assert!(known_lint("dead_code"));
+        assert!(!known_lint("clippy::futuregroup"));
+        for library_only in [true, false] {
+            for lint in crate::strict_lints::enabled_clippy_lints(
+                crate::profiles::TOPS_STRICT,
+                library_only,
+            ) {
+                assert_table_entry(&groups, &levels, &lint);
+            }
+        }
+    }
+
+    /// One table lint against the listing: its groups and its default level.
+    fn assert_table_entry(
+        groups: &[(String, std::collections::BTreeSet<String>)],
+        levels: &std::collections::BTreeMap<String, String>,
+        lint: &str,
+    ) {
+        let kebab = format!("clippy::{}", lint.replace('_', "-"));
+        let mut want: Vec<String> = groups
+            .iter()
+            .filter(|(name, members)| name.starts_with("clippy::") && members.contains(&kebab))
+            .map(|(name, _)| name.trim_start_matches("clippy::").to_string())
+            .collect();
+        want.sort();
+        let entry = LINT_GROUPS
+            .iter()
+            .find(|(name, ..)| *name == lint)
+            .unwrap_or_else(|| panic!("{lint} needs a LINT_GROUPS entry"));
+        let mut committed: Vec<String> = entry.1.iter().map(|name| name.to_string()).collect();
+        committed.sort();
+        assert_eq!(committed, want, "group membership of {lint}");
+        assert_eq!(
+            entry.2,
+            levels.get(&kebab).map(String::as_str) == Some("warn"),
+            "default level of {lint}"
+        );
+    }
+
+    /// The pinned listing's group rows (name, sub-lints) and each lint's
+    /// default level. A row whose second token is a level is the lint table; a
+    /// row whose first token is one of clippy's groups starts a group; any
+    /// other `clippy::` row continues the group above it.
+    const GROUP_ROWS: [&str; 10] = [
+        "clippy::all",
+        "clippy::cargo",
+        "clippy::complexity",
+        "clippy::correctness",
+        "clippy::nursery",
+        "clippy::pedantic",
+        "clippy::perf",
+        "clippy::restriction",
+        "clippy::style",
+        "clippy::suspicious",
+    ];
+
+    type GroupRows = Vec<(String, std::collections::BTreeSet<String>)>;
+    type Levels = std::collections::BTreeMap<String, String>;
+
+    fn parse_clippy_listing(text: &str) -> (GroupRows, Levels) {
+        let mut groups: GroupRows = Vec::new();
+        let mut levels = Levels::new();
+        for line in text.lines() {
+            let tokens: Vec<&str> = line.split([' ', ',']).filter(|t| !t.is_empty()).collect();
+            let Some(first) = tokens.first().copied() else {
+                continue;
+            };
+            if let Some(level) = tokens.get(1).copied() {
+                if matches!(level, "allow" | "warn" | "deny") {
+                    levels.insert(first.to_string(), level.to_string());
+                    continue;
+                }
+            }
+            if GROUP_ROWS.contains(&first) {
+                groups.push((first.to_string(), std::collections::BTreeSet::new()));
+            }
+            let Some((_, members)) = groups.last_mut() else {
+                continue;
+            };
+            members.extend(
+                tokens
+                    .iter()
+                    .filter(|t| t.starts_with("clippy::"))
+                    .map(|t| t.to_string()),
+            );
+        }
+        for (name, members) in &mut groups {
+            members.remove(name);
+        }
+        (groups, levels)
+    }
+
+    /// `cargo clippy -- -W help` in a scratch crate, so no build lock is taken.
+    fn pinned_clippy_help() -> Option<String> {
+        let dir = std::env::temp_dir().join(format!("tops-clippy-help-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("src")).ok()?;
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"h\"\nversion=\"0.0.0\"\nedition=\"2021\"\n",
+        )
+        .ok()?;
+        std::fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").ok()?;
+        let out = std::process::Command::new("cargo")
+            .args(["clippy", "--offline", "--", "-W", "help"])
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .output()
+            .ok()?;
+        std::fs::remove_dir_all(&dir).ok();
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.contains("Lint groups loaded by this crate:")
+            .then_some(text)
+    }
+
+    #[test]
+    fn an_encoded_only_lowering_names_its_variable() {
+        let vars = vec![(
+            "CARGO_ENCODED_RUSTFLAGS".to_string(),
+            "-A\u{1f}clippy::unwrap_used".to_string(),
+        )];
+        let flags = env_flags_from(vars);
+        let (source, token) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        assert_eq!(source, "CARGO_ENCODED_RUSTFLAGS");
+        assert_eq!(token, "-A clippy::unwrap_used");
+    }
+
+    #[test]
+    fn build_and_target_variables_lower_like_rustflags() {
+        assert!(env_flag_var("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"));
+        assert!(!env_flag_var(
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTDOCFLAGS"
+        ));
+        assert!(!env_flag_var("RUSTDOCFLAGS"));
+        let vars = vec![
+            (
+                "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "CARGO_BUILD_RUSTFLAGS".to_string(),
+                "-D clippy::unwrap_used".to_string(),
+            ),
+        ];
+        let flags = env_flags_from(vars);
+        let (source, _) = lint_lowering(&flags, "unwrap_used").expect("lowered");
+        assert_eq!(source, "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS");
+        let build_only = env_flags_from(vec![(
+            "CARGO_BUILD_RUSTFLAGS".to_string(),
+            "-A clippy::unwrap_used".to_string(),
+        )]);
+        assert!(lint_lowering(&build_only, "unwrap_used").is_some());
+    }
+
+    #[test]
+    fn only_cargo_rustflags_variables_are_read() {
+        assert!(!env_flag_var("CARGO_TARGET_FOO"));
+        assert!(!env_flag_var("OTHER_RUSTFLAGS"));
+        let vars = vec![
+            (
+                "CARGO_TARGET_FOO".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "RUSTDOCFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+            (
+                "OTHER_RUSTFLAGS".to_string(),
+                "-A clippy::unwrap_used".to_string(),
+            ),
+        ];
+        assert!(
+            lint_lowering(&env_flags_from(vars), "unwrap_used").is_none(),
+            "a variable cargo does not read lowers nothing"
+        );
+    }
+
+    #[test]
+    fn every_table_lint_has_a_group_entry() {
+        for library_only in [true, false] {
+            for lint in crate::strict_lints::enabled_clippy_lints(
+                crate::profiles::TOPS_STRICT,
+                library_only,
+            ) {
+                assert!(
+                    LINT_GROUPS.iter().any(|(name, ..)| *name == lint),
+                    "{lint} needs a LINT_GROUPS entry"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cap_allow_lowers_every_lint() {
         let flags = origins("--cap-lints allow --cap-lints warn");

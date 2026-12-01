@@ -820,21 +820,27 @@ mod tests {
             coverage: None,
             lints: Some(BTreeMap::from([(
                 "src/lib.rs::clippy::todo".to_string(),
-                serde_json::json!(0),
+                serde_json::json!(1),
             )])),
             suppressions: None,
             exemptions: None,
             regressions: None,
         };
         let baseline_path = baseline::path(&dir, &cfg(None, None));
-        fs::write(&baseline_path, serde_json::to_string(&v2).expect("json")).expect("baseline");
+        fs::write(
+            &baseline_path,
+            crate::baseline::canonical_bytes(&v2).expect("json"),
+        )
+        .expect("baseline");
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
         fs::write(
             report.join(lint_ratchet::CLIPPY_STREAM),
             format!(
                 r#"{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
+{{"reason":"compiler-message","message":{{"level":"warning","code":{{"code":"clippy::todo"}},"message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}
 "#,
+                dir.display(),
                 dir.display()
             ),
         )
@@ -859,7 +865,7 @@ mod tests {
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(
             dir.join("src/lib.rs"),
-            "#![allow(clippy::todo)]\npub fn ok() {}\n",
+            "#![allow(clippy::todo)]\n#![allow(clippy::todo)]\npub fn ok() {}\n",
         )
         .expect("lib");
         fs::write(
@@ -881,14 +887,14 @@ mod tests {
             lints: None,
             suppressions: Some(BTreeMap::from([(
                 "src/lib.rs::allow(clippy::todo)".to_string(),
-                serde_json::json!(0),
+                serde_json::json!(1),
             )])),
             exemptions: None,
             regressions: None,
         };
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            serde_json::to_string(&v2_supp).expect("json"),
+            crate::baseline::canonical_bytes(&v2_supp).expect("json"),
         )
         .expect("baseline");
         let report = dir.join("target/rust-tops");
@@ -931,7 +937,7 @@ mod tests {
         };
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            serde_json::to_string(&v2_two).expect("json"),
+            crate::baseline::canonical_bytes(&v2_two).expect("json"),
         )
         .expect("baseline");
         let report = dir.join("target/rust-tops");
@@ -978,7 +984,7 @@ mod tests {
         .expect("yaml");
         fs::write(
             baseline::path(&dir, &cfg(None, None)),
-            r#"{"version":2,"crate":"demo","functions":{}}"#,
+            "{\n  \"version\": 2,\n  \"crate\": \"demo\",\n  \"functions\": {}\n}\n",
         )
         .expect("baseline");
         Command::new("git")
