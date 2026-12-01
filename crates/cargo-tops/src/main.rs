@@ -485,7 +485,7 @@ fn init(args: &InitArgs) -> Result<()> {
     // Every target is staged beside itself first and renamed into place after,
     // so a write that fails anywhere leaves the directory as it was.
     let written = write_all_or_nothing(dir, &targets, args)?;
-    if laws && written.iter().any(|path| path.ends_with(laws::FETCH)) {
+    if written.iter().any(|path| path.ends_with(laws::FETCH)) {
         make_executable(&dir.join(laws::FETCH))?;
     }
     if skills {
@@ -1078,6 +1078,28 @@ mod tests {
         parse_config(Path::new("rust-tops.yaml"), raw).expect("golden parses")
     }
 
+    /// The flags a test run of the write path needs: nothing forced but the
+    /// staging itself.
+    fn staging_args(dir: &Path) -> InitArgs {
+        InitArgs {
+            class: "library-core".to_string(),
+            path: dir.to_path_buf(),
+            name: None,
+            force: true,
+            skills: false,
+            laws: false,
+        }
+    }
+
+    /// The mode a file carries, or 0 where there is none.
+    #[cfg(unix)]
+    fn unix_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .unwrap_or(0)
+    }
+
     #[test]
     fn a_rename_that_fails_puts_every_target_back() {
         let dir = std::env::temp_dir().join(format!("cargo-tops-atomic-{}", std::process::id()));
@@ -1085,21 +1107,20 @@ mod tests {
         fs::create_dir_all(dir.join("deep")).expect("dir");
         fs::write(dir.join("kept"), "old-kept").expect("kept");
         fs::write(dir.join("deep/old"), "old-deep").expect("deep");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("kept"), fs::Permissions::from_mode(0o640))
+                .expect("chmod");
+        }
+        let mode_before = unix_mode(&dir.join("kept"));
         let before = snapshot_tree(&dir);
         let targets = vec![
             Target::quiet("kept", "new-kept".to_string()),
             Target::quiet("deep/old", "new-deep".to_string()),
             Target::quiet("deep/fresh", "new-fresh".to_string()),
         ];
-        let args = InitArgs {
-            class: "library-core".to_string(),
-            path: dir.clone(),
-            name: None,
-            force: true,
-            skills: false,
-            laws: false,
-        };
-        let staged = stage_targets(&dir, &targets, &args).expect("stage");
+        let staged = stage_targets(&dir, &targets, &staging_args(&dir)).expect("stage");
         let mut calls = 0;
         let error = commit_staged(&dir, &staged, |from, to| {
             calls += 1;
@@ -1111,6 +1132,11 @@ mod tests {
         .expect_err("the third rename fails");
         assert!(format!("{error}").contains("fresh"), "{error}");
         assert_eq!(snapshot_tree(&dir), before, "every target and temp is back");
+        assert_eq!(
+            unix_mode(&dir.join("kept")),
+            mode_before,
+            "the mode comes back with the bytes"
+        );
         drop(fs::remove_dir_all(&dir));
     }
 
