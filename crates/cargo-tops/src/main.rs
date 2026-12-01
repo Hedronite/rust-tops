@@ -341,11 +341,11 @@ fn check_lock(path: &Path) -> Result<()> {
 fn check_command(path: &Path) -> Result<ExitCode> {
     let cfg = load_config(path)?;
     check(&cfg)?;
-    if let Some(problem) = facts::strict_lint_floor_problems(path, &cfg)
-        .into_iter()
-        .next()
-    {
-        return Err(anyhow!(problem));
+    let problems = facts::strict_lint_floor_problems(path, &cfg);
+    if !problems.is_empty() {
+        // Every missing or lowered row is named once: a table with no rust
+        // rows and no clippy rows is two families of debt, not one.
+        return Err(anyhow!(problems.join("\n\nerror: ")));
     }
     check_lock(path)?;
     for problem in gate::judge::expired_problems(&cfg) {
@@ -508,7 +508,7 @@ fn init(args: &InitArgs) -> Result<()> {
         );
     }
     print_init_notes(&plan, &yaml);
-    print_merge_notes(dir, class)?;
+    print_merge_notes(dir, class, &yaml)?;
 
     println!(
         "initialized rust-tops for {crate_name} ({class}) in {}",
@@ -519,8 +519,9 @@ fn init(args: &InitArgs) -> Result<()> {
 }
 
 /// The strict-table merge and its notes, kept out of `init`'s own length.
-fn print_merge_notes(dir: &Path, class: &str) -> Result<()> {
-    for note in init_meta::merge_strict_lints(dir, class)?.notes() {
+fn print_merge_notes(dir: &Path, class: &str, yaml: &str) -> Result<()> {
+    let cfg = parse_config(Path::new("rust-tops.yaml"), yaml)?;
+    for note in init_meta::merge_strict_lints(dir, class, &cfg)?.notes {
         println!("{note}");
     }
     Ok(())

@@ -14,72 +14,36 @@ pub(crate) struct Diag {
 /// Lints `clippy::all` turns on that this kit also configures.
 /// `too_many_lines` is pedantic and `cognitive_complexity` is nursery, so
 /// `all` does not enable them. Name those in the table, or drop their keys.
-const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
+pub(crate) const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
 
-/// Lints the `[lints.clippy]` table turns on for a class.
-/// `[lib]` lints are off when `library_only` is false.
-/// `all` at warn or deny also enables the threshold lints the kit configures.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-pub(crate) fn enabled_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
-    let (mut enabled, all_on) = scan_clippy_lints(table, library_only);
-    if all_on {
-        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
-    }
-    enabled
+/// Which tool table a row lives in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LintTool {
+    Rust,
+    Clippy,
 }
 
-/// The lint names the table sets itself at warn or deny, without the group
-/// members `enabled_clippy_lints` adds for `all`.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-pub(crate) fn named_clippy_lints(table: &str, library_only: bool) -> BTreeSet<String> {
-    scan_clippy_lints(table, library_only).0
-}
-
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-fn scan_clippy_lints(table: &str, library_only: bool) -> (BTreeSet<String>, bool) {
-    let mut enabled = BTreeSet::new();
-    let mut all_on = false;
-    for raw in clippy_section(table) {
-        let Some((name, on)) = clippy_row(raw, library_only) else {
-            continue;
-        };
-        if name == "all" {
-            all_on = on;
-            continue;
-        }
-        if on {
-            enabled.insert(name);
+impl LintTool {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            LintTool::Rust => "rust",
+            LintTool::Clippy => "clippy",
         }
     }
-    (enabled, all_on)
 }
 
-/// One table row as `init` writes it into a manifest: the key, the whole
-/// `key = value` line without the template's trailing comment, and the level
-/// the row sets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One row of the table: the tool it belongs to, the key, the level it sets,
+/// the `key = value` line `init` writes into a manifest, and whether the
+/// template marks it `[lib]`-only.
+#[derive(Clone, Debug)]
 pub(crate) struct TableRow {
+    pub tool: LintTool,
     pub key: String,
     pub line: String,
     pub level: String,
-}
-
-/// The class-filtered `[lints.rust]` and `[lints.clippy]` rows, in the
-/// template's order. The `[lib]` rows are dropped for a non-library class.
-pub(crate) fn table_rows(table: &str, class: ClassLints) -> (Vec<TableRow>, Vec<TableRow>) {
-    (
-        section_rows(table, "[lints.rust]", class),
-        section_rows(table, "[lints.clippy]", class),
-    )
+    /// The row's value, decor-free, for a manifest edit.
+    pub value: toml_edit::Value,
+    pub lib_only: bool,
 }
 
 /// Whether a class keeps the table's `[lib]` rows.
@@ -89,87 +53,104 @@ pub(crate) enum ClassLints {
     Application,
 }
 
-fn section_rows(table: &str, header: &str, class: ClassLints) -> Vec<TableRow> {
-    section_lines(table, header)
+/// Every row of the table, class-filtered, in the template's order: the rust
+/// table then the clippy one.
+pub(crate) fn table_rows(table: &str, class: ClassLints) -> Vec<TableRow> {
+    table_rows_in(table)
         .into_iter()
-        .filter_map(|raw| table_row(raw, class))
+        .filter(|row| class == ClassLints::Library || !row.lib_only)
         .collect()
 }
 
-/// One row, or `None` for a blank line, a comment or a `[lib]` row a binary
-/// class drops.
-fn table_row(raw: &str, class: ClassLints) -> Option<TableRow> {
-    let line = raw.trim();
-    if line.is_empty() || line.starts_with('#') {
-        return None;
+/// Lints the `[lints.clippy]` table turns on for a class, `[lib]` rows
+/// included only for a library. `all` at warn, deny or forbid also enables the
+/// threshold lints the kit configures.
+pub(crate) fn enabled_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
+    let mut enabled: BTreeSet<String> = table_rows_in(table)
+        .into_iter()
+        .filter(|row| row.tool == LintTool::Clippy)
+        .filter(|row| class == ClassLints::Library || !row.lib_only)
+        .filter(|row| row.key != "all" && raised(&row.level))
+        .map(|row| row.key)
+        .collect();
+    if table_rows_in(table)
+        .iter()
+        .any(|row| row.tool == LintTool::Clippy && row.key == "all" && raised(&row.level))
+    {
+        enabled.extend(ALL_GROUP_LINTS.map(str::to_string));
     }
-    let (key, rest) = line.split_once('=')?;
-    let (value, comment) = split_comment(rest.trim());
-    if class == ClassLints::Application && comment.contains("[lib]") {
-        return None;
+    enabled
+}
+
+/// The lint names the table sets itself at warn, deny or forbid, without the
+/// group members `enabled_clippy_lints` adds for `all`.
+pub(crate) fn named_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
+    table_rows_in(table)
+        .into_iter()
+        .filter(|row| row.tool == LintTool::Clippy)
+        .filter(|row| class == ClassLints::Library || !row.lib_only)
+        .filter(|row| row.key != "all" && raised(&row.level))
+        .map(|row| row.key)
+        .collect()
+}
+
+/// Whether a level turns a lint on rather than off.
+fn raised(level: &str) -> bool {
+    matches!(level, "warn" | "deny" | "forbid")
+}
+
+/// Every row of the template, before the class filter.
+fn table_rows_in(table: &str) -> Vec<TableRow> {
+    let Ok(document) = table.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    let Some(lints) = document.get("lints").and_then(toml_edit::Item::as_table) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for tool in [LintTool::Rust, LintTool::Clippy] {
+        let Some(entries) = lints.get(tool.name()).and_then(toml_edit::Item::as_table) else {
+            continue;
+        };
+        rows.extend(entries.iter().filter_map(|(key, item)| {
+            let value = item.as_value()?;
+            let bare = bare_value(value);
+            Some(TableRow {
+                tool,
+                key: key.to_string(),
+                line: format!("{key} = {bare}"),
+                level: item_level(item)?,
+                value: value.clone(),
+                lib_only: marked_lib(item),
+            })
+        }));
     }
-    Some(TableRow {
-        key: key.trim().to_string(),
-        line: format!("{} = {}", key.trim(), value.trim()),
-        level: row_level(value)?,
+    rows
+}
+
+/// The level a row sets: a bare string, or the `level` of an inline table.
+fn item_level(item: &toml_edit::Item) -> Option<String> {
+    item.as_str().map(str::to_string).or_else(|| {
+        item.as_inline_table()
+            .and_then(|table| table.get("level"))
+            .and_then(toml_edit::Value::as_str)
+            .map(str::to_string)
     })
 }
 
-/// The value before a trailing comment, and the comment.
-fn split_comment(rest: &str) -> (&str, &str) {
-    let mut quoted = false;
-    for (index, ch) in rest.char_indices() {
-        quoted = match ch {
-            '"' => !quoted,
-            '#' if !quoted => return (&rest[..index], &rest[index..]),
-            _ => quoted,
-        };
-    }
-    (rest, "")
+/// A value's text with no surrounding decoration (spaces, comments).
+fn bare_value(value: &toml_edit::Value) -> String {
+    let mut value = value.clone();
+    *value.decor_mut() = toml_edit::Decor::default();
+    value.to_string()
 }
 
-/// The level a value sets: the quoted string, or the `level = "…"` of an
-/// inline table.
-fn row_level(value: &str) -> Option<String> {
-    let value = value.trim();
-    if let Some(rest) = value.strip_prefix('{') {
-        let inside = rest.split('}').next().unwrap_or(rest);
-        for entry in inside.split(',') {
-            let (name, level) = entry.split_once('=')?;
-            if name.trim() == "level" {
-                return unquote(level.trim());
-            }
-        }
-        return None;
-    }
-    unquote(value)
-}
-
-fn unquote(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let (quote, rest) = match trimmed.chars().next()? {
-        '"' => ('"', &trimmed[1..]),
-        '\'' => ('\'', &trimmed[1..]),
-        _ => return None,
-    };
-    rest.split(quote).next().map(str::to_string)
-}
-
-/// The lines of one `[table]` section.
-fn section_lines<'a>(table: &'a str, header: &str) -> Vec<&'a str> {
-    let mut lines = Vec::new();
-    let mut inside = false;
-    for raw in table.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            inside = line == header;
-            continue;
-        }
-        if inside {
-            lines.push(raw);
-        }
-    }
-    lines
+/// Whether the row's own comment marks it `[lib]`-only.
+fn marked_lib(item: &toml_edit::Item) -> bool {
+    item.as_value()
+        .and_then(|value| value.decor().suffix())
+        .and_then(|suffix| suffix.as_str())
+        .is_some_and(|suffix| suffix.contains("[lib]"))
 }
 
 /// The raw lines of the `[lints.clippy]` table.
@@ -254,7 +235,11 @@ pub(crate) fn key_lint_name(key: &str) -> Option<&'static str> {
 )]
 /// Keys that do not name an enabled lint for this class.
 pub(crate) fn unexplained_keys(table: &str, clippy_toml: &str, library_only: bool) -> Vec<String> {
-    let enabled = enabled_clippy_lints(table, library_only);
+    let class = match library_only {
+        true => ClassLints::Library,
+        false => ClassLints::Application,
+    };
+    let enabled = enabled_clippy_lints(table, class);
     clippy_toml_keys(clippy_toml)
         .into_iter()
         .filter(|key| match key_lint_name(key) {
@@ -410,87 +395,80 @@ pub(crate) fn unknown_lints(rules: &[LintRule], rejected: &BTreeSet<String>) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_row_is_its_key_value_and_level() {
-        assert_eq!(
-            table_row(
-                "unwrap_used = \"warn\"   # use ? instead",
-                ClassLints::Library
-            ),
-            Some(TableRow {
-                key: "unwrap_used".into(),
-                line: "unwrap_used = \"warn\"".into(),
-                level: "warn".into(),
-            })
-        );
-        assert_eq!(
-            table_row(
-                "rust_2018_idioms = { level = \"warn\", priority = -1 }",
-                ClassLints::Library
-            )
-            .map(|row| row.level),
-            Some("warn".into())
-        );
-        assert_eq!(table_row("", ClassLints::Library), None);
-        assert_eq!(table_row("   # a comment", ClassLints::Library), None);
-        assert_eq!(
-            table_row("# unwrap_used = \"allow\"", ClassLints::Library),
-            None,
-            "a commented-out row is not a row"
-        );
-        assert_eq!(
-            table_row("#[lib] unwrap_used = \"warn\"", ClassLints::Application),
-            None
-        );
-        assert_eq!(table_row("no equals sign", ClassLints::Library), None);
-    }
-
-    #[test]
-    fn a_lib_row_is_dropped_for_an_application() {
-        let row = "missing_docs = \"warn\"    # [lib] document every public item";
-        assert!(table_row(row, ClassLints::Application).is_none());
-        assert!(table_row(row, ClassLints::Library).is_some());
-    }
-
-    #[test]
-    fn a_hash_inside_a_string_is_not_a_comment() {
-        assert_eq!(
-            split_comment("\"warn#x\" # trailing"),
-            ("\"warn#x\" ", "# trailing")
-        );
-        assert_eq!(split_comment("\"warn\""), ("\"warn\"", ""));
-        assert_eq!(split_comment("plain"), ("plain", ""));
-    }
-
-    #[test]
-    fn a_level_is_a_quoted_string_or_the_level_of_an_inline_table() {
-        assert_eq!(row_level("\"warn\""), Some("warn".into()));
-        assert_eq!(
-            row_level("{ level = \"deny\", priority = -1 }"),
-            Some("deny".into())
-        );
-        assert_eq!(row_level("{}"), None);
-        assert_eq!(row_level("warn"), None);
-        assert_eq!(row_level("{ priority = -1 }"), None);
-    }
-
-    #[test]
-    fn a_quoted_value_keeps_its_text() {
-        assert_eq!(unquote("\"warn\""), Some("warn".into()));
-        assert_eq!(unquote("'warn'"), Some("warn".into()));
-        assert_eq!(unquote("warn"), None);
-        assert_eq!(unquote(""), None);
-    }
-
-    use super::{
-        expect_markers, lint_rules, missing_probe_lines, prove_markers, rejected_lints,
-        unexplained_keys, unknown_lints, Diag,
-    };
-
-    const TABLE: &str = include_str!("../templates/lints/tops-strict.toml");
+    const TOPS_STRICT: &str = include_str!("../templates/lints/tops-strict.toml");
+    const TABLE: &str = TOPS_STRICT;
     const CLIPPY: &str = include_str!("../templates/drop-in/clippy.toml");
     const CATALOG: &str = include_str!("../templates/skills/rust-tops-style/rules.toml");
     const PROBE: &str = include_str!("../templates/lints/tops-strict-probe.inc");
+
+    #[test]
+    fn every_row_keeps_its_tool_key_level_and_line() {
+        let rows = table_rows(TOPS_STRICT, ClassLints::Library);
+        let row = |key: &str| rows.iter().find(|row| row.key == key).cloned();
+        let unwrap = row("unwrap_used").expect("unwrap_used");
+        assert_eq!(unwrap.tool, LintTool::Clippy);
+        assert_eq!(unwrap.level, "warn");
+        assert_eq!(unwrap.line, "unwrap_used = \"warn\"");
+        assert!(!unwrap.lib_only);
+        let idioms = row("rust_2018_idioms").expect("rust_2018_idioms");
+        assert_eq!(idioms.tool, LintTool::Rust);
+        assert_eq!(idioms.level, "warn");
+        assert!(
+            idioms
+                .line
+                .starts_with("rust_2018_idioms = { level = \"warn\""),
+            "{}",
+            idioms.line
+        );
+        let docs = row("missing_docs").expect("missing_docs");
+        assert_eq!(docs.tool, LintTool::Rust);
+        assert!(docs.lib_only, "missing_docs is a [lib] row");
+        assert!(
+            !unwrap.line.contains('#'),
+            "the template's comment is not carried: {}",
+            unwrap.line
+        );
+    }
+
+    #[test]
+    fn an_application_drops_exactly_the_lib_rows() {
+        let library = table_rows(TOPS_STRICT, ClassLints::Library);
+        let application = table_rows(TOPS_STRICT, ClassLints::Application);
+        let lib: Vec<&str> = library
+            .iter()
+            .filter(|row| row.lib_only)
+            .map(|row| row.key.as_str())
+            .collect();
+        assert_eq!(
+            lib,
+            [
+                "missing_docs",
+                "missing_errors_doc",
+                "expect_used",
+                "missing_panics_doc",
+                "exhaustive_enums",
+                "print_stdout",
+                "print_stderr"
+            ],
+            "the seven [lib] rows"
+        );
+        assert_eq!(application.len() + lib.len(), library.len());
+        assert!(application.iter().all(|row| !row.lib_only));
+    }
+
+    #[test]
+    fn the_enabled_set_is_the_rows_the_floor_reads() {
+        let enabled = enabled_clippy_lints(TOPS_STRICT, ClassLints::Library);
+        assert!(enabled.contains("unwrap_used"));
+        assert!(enabled.contains("too_many_arguments"), "all's members");
+        assert!(enabled.contains("ptr_arg"));
+        let named = named_clippy_lints(TOPS_STRICT, ClassLints::Library);
+        assert!(named.contains("unwrap_used"));
+        assert!(!named.contains("too_many_arguments"), "a group member");
+        let binary = enabled_clippy_lints(TOPS_STRICT, ClassLints::Application);
+        assert!(!binary.contains("expect_used"), "[lib] row");
+        assert!(binary.contains("panic"));
+    }
 
     #[test]
     fn shipped_clippy_toml_keys_name_enabled_lints_in_every_class() {
@@ -527,7 +505,7 @@ mod tests {
     fn a_comment_that_contains_equals_is_not_a_lint_or_a_key() {
         let enabled = super::enabled_clippy_lints(
             "[lints.rust]\noutside = \"warn\"\n[lints.clippy]\n# not = \"warn\"\n\nunwrap_used = \"warn\"\n",
-            true,
+            ClassLints::Library,
         );
         assert_eq!(
             enabled,
@@ -744,8 +722,8 @@ mod tests {
 
     #[test]
     fn library_profiles_keep_lib_lints_and_binaries_drop_them() {
-        let libs = super::enabled_clippy_lints(TABLE, true);
-        let bins = super::enabled_clippy_lints(TABLE, false);
+        let libs = super::enabled_clippy_lints(TABLE, ClassLints::Library);
+        let bins = super::enabled_clippy_lints(TABLE, ClassLints::Application);
         assert!(libs.contains("missing_errors_doc"), "{libs:?}");
         assert!(libs.contains("expect_used"));
         assert!(libs.contains("print_stdout"));
@@ -780,7 +758,7 @@ mod tests {
     fn clippy_all_does_not_enable_pedantic_or_nursery_lints() {
         let enabled = super::enabled_clippy_lints(
             "[lints.clippy]\nall = { level = \"warn\", priority = -1 }\n",
-            true,
+            ClassLints::Library,
         );
         assert!(enabled.contains("too_many_arguments"), "{enabled:?}");
         assert!(enabled.contains("ptr_arg"));
@@ -792,8 +770,8 @@ mod tests {
     #[test]
     fn an_allow_level_and_a_line_without_equals_are_not_enabled() {
         let enabled = super::enabled_clippy_lints(
-            "[lints.clippy]\nnot a lint\nunwrap_used = \"allow\"\nexpect_used = \"deny\"\n",
-            false,
+            "[lints.clippy]\n# not a lint\nunwrap_used = \"allow\"\nexpect_used = \"deny\"\n",
+            ClassLints::Library,
         );
         assert_eq!(
             enabled,

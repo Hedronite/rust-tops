@@ -436,11 +436,8 @@ fn init_normalizes_paths_keeps_max_score_and_refuses_second_init() {
     assert_eq!(doc.get("version"), Some(&json!(2)));
     assert_eq!(doc.get("functions"), Some(&json!({"src/a.rs::dup": 14.2})));
     assert!(doc.get("coverage").is_none(), "{raw}");
-    assert_eq!(
-        tops(&f, &["gate"]).0.status.code(),
-        Some(0),
-        "passes after init"
-    );
+    let (gate, gate_text) = tops(&f, &["gate"]);
+    assert_eq!(gate.status.code(), Some(0), "{gate_text}");
     assert_eq!(
         tops(&f, &["baseline", "--init"]).0.status.code(),
         Some(1),

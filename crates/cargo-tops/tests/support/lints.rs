@@ -2,7 +2,6 @@
 //! `tops-strict` table into the manifest that owns it, which `init` will do
 //! from G3 on. One helper, so every fixture writes the same table the floor
 //! reads.
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +14,10 @@ const TOPS_STRICT: &str = include_str!("../../templates/lints/tops-strict.toml")
 /// `[lints.clippy]` rows. A member whose `[lints]` defers with
 /// `workspace = true` writes the workspace root's table instead.
 pub(crate) fn write_strict_table(dir: &Path) {
-    write_rows(dir, &strict_lints::enabled_clippy_lints(TOPS_STRICT, true));
+    write_rows(
+        dir,
+        &strict_lints::table_rows(TOPS_STRICT, strict_lints::ClassLints::Library),
+    );
 }
 
 /// The lints the table names itself, without the `all` group members: the two
@@ -29,10 +31,18 @@ pub(crate) fn write_strict_table(dir: &Path) {
     reason = "only the lint-floor test binary calls the named-only writer"
 )]
 pub(crate) fn write_named_table(dir: &Path) {
-    write_rows(dir, &strict_lints::named_clippy_lints(TOPS_STRICT, true));
+    let named = strict_lints::named_clippy_lints(TOPS_STRICT, strict_lints::ClassLints::Library);
+    let rows: Vec<strict_lints::TableRow> =
+        strict_lints::table_rows(TOPS_STRICT, strict_lints::ClassLints::Library)
+            .into_iter()
+            .filter(|row| named.contains(&row.key) || row.tool == strict_lints::LintTool::Rust)
+            .collect();
+    write_rows(dir, &rows);
 }
 
-fn write_rows(dir: &Path, lints: &BTreeSet<String>) {
+/// Writes the table's rows: every clippy row that is turned on, plus every
+/// rust row, into the manifest that owns them.
+fn write_rows(dir: &Path, rows: &[strict_lints::TableRow]) {
     let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
         return;
     };
@@ -41,12 +51,23 @@ fn write_rows(dir: &Path, lints: &BTreeSet<String>) {
         .collect::<String>()
         .contains("[lints]workspace=true");
     let virtual_root = manifest.contains("[workspace]") && !manifest.contains("[package]");
-    let (target, header) = if defers || virtual_root {
-        (workspace_manifest(dir), "[workspace.lints.clippy]")
+    let (target, prefix) = if defers || virtual_root {
+        (workspace_manifest(dir), "workspace.")
     } else {
-        (dir.join("Cargo.toml"), "[lints.clippy]")
+        (dir.join("Cargo.toml"), "")
     };
-    upsert(&target, header, lints);
+    let clippy: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.tool == strict_lints::LintTool::Clippy)
+        .map(|row| (row.key.clone(), row.level.clone()))
+        .collect();
+    let rust: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.tool == strict_lints::LintTool::Rust)
+        .map(|row| (row.key.clone(), row.level.clone()))
+        .collect();
+    upsert(&target, &format!("[{prefix}lints.clippy]"), &clippy);
+    upsert(&target, &format!("[{prefix}lints.rust]"), &rust);
 }
 
 fn workspace_manifest(dir: &Path) -> PathBuf {
@@ -60,14 +81,14 @@ fn workspace_manifest(dir: &Path) -> PathBuf {
         .expect("a workspace root manifest")
 }
 
-fn upsert(path: &Path, header: &str, lints: &BTreeSet<String>) {
+fn upsert(path: &Path, header: &str, lints: &[(String, String)]) {
     let text = fs::read_to_string(path).expect("manifest");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let rows = |existing: &[String]| -> Vec<String> {
         lints
             .iter()
-            .filter(|lint| !existing.iter().any(|key| key == *lint))
-            .map(|lint| format!("{lint} = \"warn\""))
+            .filter(|(lint, _)| !existing.iter().any(|key| key == lint))
+            .map(|(lint, level)| format!("{lint} = \"{level}\""))
             .collect()
     };
     match lines.iter().position(|line| line.trim() == header) {

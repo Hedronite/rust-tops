@@ -8,7 +8,6 @@
 //! nothing in this module knows it.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -493,29 +492,28 @@ fn read_toml(dir: &Path, rel: &str, read: &mut Vec<String>) -> Option<toml::Tabl
 /// of `levels`, as a string or as `{ level = ... }`.
 pub(crate) fn manifest_lint(
     manifest: &toml::Table,
+    workspace_lints: Option<&toml::Table>,
     tool: &str,
     names: &[&str],
     levels: &[&str],
 ) -> bool {
     let tables = [
-        manifest.get("lints"),
-        manifest.get("workspace").and_then(|ws| ws.get("lints")),
-    ];
-    tables
-        .iter()
-        .flatten()
-        .filter_map(|lints| lints.get(tool))
-        .any(|lints| {
-            names
-                .iter()
-                .filter_map(|name| lints.get(name))
-                .any(|value| {
-                    let level = value
-                        .as_str()
-                        .or_else(|| value.get("level").and_then(toml::Value::as_str));
-                    level.is_some_and(|level| levels.contains(&level))
-                })
-        })
+        manifest.get("lints").and_then(toml::Value::as_table),
+        workspace_lints,
+    ]
+    .into_iter()
+    .flatten();
+    tables.filter_map(|lints| lints.get(tool)).any(|lints| {
+        names
+            .iter()
+            .filter_map(|name| lints.get(name))
+            .any(|value| {
+                let level = value
+                    .as_str()
+                    .or_else(|| value.get("level").and_then(toml::Value::as_str));
+                level.is_some_and(|level| levels.contains(&level))
+            })
+    })
 }
 
 /// Every `rustflags` value in a Cargo config, as flag tokens.
@@ -781,6 +779,7 @@ fn no_pedantic_group(ctx: &Ctx) -> Choice {
     if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
         group |= manifest_lint(
             &manifest,
+            None,
             "clippy",
             &["pedantic", "restriction"],
             &["warn", "deny", "forbid"],
@@ -1034,7 +1033,7 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
     let mut read = Vec::new();
     let mut extra = false;
     if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
-        extra |= manifest_lint(&manifest, "rust", &["warnings"], &["deny", "forbid"]);
+        extra |= manifest_lint(&manifest, None, "rust", &["warnings"], &["deny", "forbid"]);
     }
     extra |= sets_level(&cargo_config_tokens(ctx.dir, &mut read), DENY, "warnings");
     match &ctx.workflows {
@@ -1641,8 +1640,20 @@ fn lint_lowering(flags: &[FlagOrigin], lint: &str) -> Option<(String, String)> {
     })
 }
 
+/// How strict a lint level is. The table's rows are `warn` or `deny`; a
+/// manifest at the same rank or above satisfies the row, so `forbid` does.
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "allow" => 0,
+        "warn" => 1,
+        "deny" => 2,
+        _ => 3,
+    }
+}
+
 /// The level `[lints.<tool>]` or `[workspace.lints.<tool>]` gives `name`, as
-/// a string or as `{ level = ... }`.
+/// a string or as `{ level = ... }`. The one reader: the floor, `init` and the
+/// laws all take a level from here.
 pub(crate) fn manifest_level(
     manifest: Option<&toml::Table>,
     tool: &str,
@@ -1664,6 +1675,27 @@ pub(crate) fn manifest_level(
                 .or_else(|| value.get("level").and_then(toml::Value::as_str))
                 .map(str::to_string)
         })
+}
+
+/// The `[workspace.lints]` table that applies to the instance: a virtual
+/// root's own table (it has no package to contradict, and its members inherit
+/// it), or the table of the root a package defers to with
+/// `[lints] workspace = true`.
+fn workspace_table(
+    dir: &Path,
+    manifest: Option<&toml::Table>,
+    read: &mut Vec<String>,
+) -> Option<toml::Table> {
+    let own = manifest?;
+    let virtual_root = own.get("workspace").is_some() && own.get("package").is_none();
+    match virtual_root {
+        true => own
+            .get("workspace")
+            .and_then(|workspace| workspace.get("lints"))
+            .and_then(toml::Value::as_table)
+            .cloned(),
+        false => member_workspace(dir, manifest, read),
+    }
 }
 
 /// The workspace root manifest, when `dir`'s own manifest defers its table
@@ -1688,51 +1720,41 @@ fn member_workspace(
         .find(|table| table.get("workspace").is_some())
 }
 
-/// Whether a manifest group at `allow` lowers `lint`. Only the groups the
-/// pinned listing shows contain the lint, so `all = "allow"` leaves the
-/// pedantic, restriction and nursery rows alone and `cargo = "allow"` lowers
-/// nothing. A key the listing does not know is a lint that cargo ignores, not
-/// a group, so it lowers nothing here.
-fn group_lowered(
-    lint: &str,
-    manifest: Option<&toml::Table>,
-    workspace: Option<&toml::Table>,
-) -> bool {
-    GROUP_NAMES.iter().any(|group| {
-        group_member(group, lint)
-            && ["clippy", "rust"].iter().any(|tool| {
-                manifest_level(manifest, tool, group).as_deref() == Some("allow")
-                    || manifest_level(workspace, tool, group).as_deref() == Some("allow")
-            })
-    })
-}
-
-/// `all` at warn or deny in the instance or workspace table enables the group
-/// members the table does not name itself.
-fn all_group_enabled(manifest: Option<&toml::Table>, workspace: Option<&toml::Table>) -> bool {
-    ["clippy", "rust"].iter().any(|tool| {
-        matches!(
-            manifest_level(manifest, tool, "all")
-                .or_else(|| manifest_level(workspace, tool, "all"))
-                .as_deref(),
-            Some("warn" | "deny")
-        )
-    })
-}
-
 struct FloorTables<'a> {
-    named: &'a BTreeSet<String>,
-    all_enabled: bool,
     flags: &'a [FlagOrigin],
     manifest: Option<&'a toml::Table>,
     workspace: Option<&'a toml::Table>,
 }
 
-fn lint_enabled(lint: &str, tables: &FloorTables<'_>) -> bool {
-    let level = manifest_level(tables.manifest, "clippy", lint)
-        .or_else(|| manifest_level(tables.workspace, "clippy", lint));
-    matches!(level.as_deref(), Some("warn" | "deny"))
-        || (!tables.named.contains(lint) && tables.all_enabled)
+/// The level the manifest gives `name` in `tool`'s table, from its own table
+/// or, when it defers, the workspace root's.
+fn manifest_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
+    let own = manifest_level(tables.manifest, tool, name)
+        .or_else(|| manifest_level(tables.workspace, tool, name));
+    if let Some(level) = own {
+        // An entry of the lint's own beats every group: `all = "warn"` with
+        // `unwrap_used = "allow"` is an allow.
+        return Some(level_rank(&level));
+    }
+    group_rank(tables, tool, name)
+}
+
+/// The rank the enabled group that contains `name` gives it, when the lint has
+/// no entry of its own. `all` does not contain the pedantic, restriction or
+/// nursery rows, so enabling it leaves them missing (PROTOCOL.md §2.3).
+fn group_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
+    if tool != "clippy" {
+        return None;
+    }
+    let (_, groups, _) = LINT_GROUPS.iter().find(|(lint, _, _)| *lint == name)?;
+    groups
+        .iter()
+        .filter_map(|group| {
+            manifest_level(tables.manifest, tool, group)
+                .or_else(|| manifest_level(tables.workspace, tool, group))
+        })
+        .map(|level| level_rank(&level))
+        .max()
 }
 
 /// What lowers `lint` and where: the file or variable and the token.
@@ -1740,26 +1762,75 @@ fn lowering_source(lint: &str, tables: &FloorTables<'_>) -> Option<String> {
     lint_lowering(tables.flags, lint).map(|(source, token)| format!("{source} (`{token}`)"))
 }
 
-fn problem_line(lint: &str, source: Option<&str>, class: &str) -> String {
+fn problem_line(tool: &str, lint: &str, source: Option<&str>, class: &str) -> String {
+    let name = match tool {
+        "clippy" => format!("clippy::{lint}"),
+        _ => lint.to_string(),
+    };
     match source {
         Some(source) => format!(
-            "gates.lint: clippy::{lint} is lowered by {source} below the tops-strict table \
+            "gates.lint: {name} is lowered by {source} below the tops-strict table \
              for class {class} (PROTOCOL.md §2.3)"
         ),
         None => format!(
-            "gates.lint: clippy::{lint} is missing, allowed or capped below the tops-strict table \
-             for class {class} (PROTOCOL.md §2.3)"
+            "gates.lint: {name} is at a level below the tops-strict table's, or the table is \
+             missing it, for class {class} (PROTOCOL.md §2.3)"
         ),
     }
 }
 
-fn lint_problem(lint: &str, tables: &FloorTables<'_>, class: &str) -> Option<String> {
+/// One row of the table against the manifest: a row at a rank above what the
+/// manifest sets, or lowered by a flag, is a problem.
+fn row_problem(
+    tool: &str,
+    lint: &str,
+    want: &str,
+    tables: &FloorTables<'_>,
+    class: &str,
+) -> Option<String> {
     let source = lowering_source(lint, tables);
-    let grouped = group_lowered(lint, tables.manifest, tables.workspace);
-    if lint_enabled(lint, tables) && source.is_none() && !grouped {
+    let present = manifest_rank(tables, tool, lint);
+    if source.is_none() && present.is_some_and(|rank| rank >= level_rank(want)) {
         return None;
     }
-    Some(problem_line(lint, source.as_deref(), class))
+    Some(problem_line(tool, lint, source.as_deref(), class))
+}
+
+/// The rows the floor requires for a class: the class-filtered template rows
+/// plus every lint `clippy::all` carries, because one `-A warnings` lowers
+/// the group's members along with the rows the template names
+/// (PROTOCOL.md §2.3).
+fn required_rows(class: crate::strict_lints::ClassLints) -> Vec<crate::strict_lints::TableRow> {
+    // Rows the table sets to `allow` are opt-outs, not requirements: the
+    // floor asks for the lints the table turns on.
+    let mut required: Vec<_> = crate::strict_lints::table_rows(profiles::TOPS_STRICT, class)
+        .into_iter()
+        .filter(|row| level_rank(&row.level) > 0)
+        .collect();
+    let all_level = required
+        .iter()
+        .find(|row| row.tool == crate::strict_lints::LintTool::Clippy && row.key == "all")
+        .map(|row| row.level.clone())
+        .unwrap_or_else(|| "warn".to_string());
+    let known: std::collections::BTreeSet<String> = required
+        .iter()
+        .filter(|row| row.tool == crate::strict_lints::LintTool::Clippy)
+        .map(|row| row.key.clone())
+        .collect();
+    for lint in crate::strict_lints::ALL_GROUP_LINTS {
+        if !known.contains(lint) {
+            let level = all_level.clone();
+            required.push(crate::strict_lints::TableRow {
+                tool: crate::strict_lints::LintTool::Clippy,
+                key: lint.to_string(),
+                line: format!("{lint} = \"{level}\""),
+                level: level.clone(),
+                value: toml_edit::Value::from(level.as_str()),
+                lib_only: false,
+            });
+        }
+    }
+    required
 }
 
 /// Strict-table lint floor (L3): refuses a lint the class-filtered table sets
@@ -1782,29 +1853,41 @@ pub(crate) fn strict_lint_floor_problems(dir: &Path, cfg: &TopsConfig) -> Vec<St
         )];
     };
     let library_only = profiles::library_only(&cfg.crate_.class);
-    let required = crate::strict_lints::enabled_clippy_lints(profiles::TOPS_STRICT, library_only);
-    let named = crate::strict_lints::named_clippy_lints(profiles::TOPS_STRICT, library_only);
+    let class = match library_only {
+        true => crate::strict_lints::ClassLints::Library,
+        false => crate::strict_lints::ClassLints::Application,
+    };
+    let required = required_rows(class);
     let exempt = crate::lint_ratchet::live_exemptions(cfg, &crate::exemptions::today());
     let mut read = Vec::new();
     let manifest = read_toml(&start, "Cargo.toml", &mut read);
-    let workspace = member_workspace(&start, manifest.as_ref(), &mut read);
+    let workspace = workspace_table(&start, manifest.as_ref(), &mut read);
     let flags = lowering_flags(&start);
     let tables = FloorTables {
-        named: &named,
-        all_enabled: all_group_enabled(manifest.as_ref(), workspace.as_ref()),
         flags: &flags,
         manifest: manifest.as_ref(),
         workspace: workspace.as_ref(),
     };
     required
         .iter()
-        .filter(|lint| {
-            !exempt
-                .iter()
-                .any(|e| e.symbol.as_deref() == Some(lint.as_str()) && e.path == "**")
+        .filter(|row| !exempted(&exempt, &row.key))
+        .filter_map(|row| {
+            row_problem(
+                row.tool.name(),
+                &row.key,
+                &row.level,
+                &tables,
+                &cfg.crate_.class,
+            )
         })
-        .filter_map(|lint| lint_problem(lint, &tables, &cfg.crate_.class))
         .collect()
+}
+
+/// A live whole-crate exemption naming the lint lifts its row.
+fn exempted(exempt: &[crate::exemptions::Exemption], lint: &str) -> bool {
+    exempt
+        .iter()
+        .any(|record| record.symbol.as_deref() == Some(lint) && record.path == "**")
 }
 
 #[cfg(test)]
@@ -2159,31 +2242,52 @@ mod tests {
     }
 
     #[test]
+    fn manifest_lints_from_an_inline_table() {
+        let manifest: toml::Table = "[lints.clippy]\npedantic = \"allow\"\n"
+            .parse()
+            .expect("toml");
+        assert!(!manifest_lint(
+            &manifest,
+            None,
+            "clippy",
+            &["pedantic"],
+            &["warn", "deny", "forbid"]
+        ));
+    }
+
+    #[test]
     fn manifest_lints_as_strings_and_tables() {
         let manifest: toml::Table =
             "[workspace.lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\n[lints.rust]\nwarnings = \"deny\"\n"
                 .parse()
                 .expect("toml");
+        // A package's own `[workspace.lints]` does not apply to itself.
+        assert!(!manifest_lint(
+            &manifest,
+            None,
+            "clippy",
+            &["pedantic"],
+            &["warn", "deny", "forbid"]
+        ));
+        let workspace_lints = manifest
+            .get("workspace")
+            .and_then(toml::Value::as_table)
+            .and_then(|workspace| workspace.get("lints"))
+            .and_then(toml::Value::as_table)
+            .expect("workspace lints");
         assert!(manifest_lint(
             &manifest,
+            Some(workspace_lints),
             "clippy",
             &["pedantic"],
             &["warn", "deny", "forbid"]
         ));
         assert!(manifest_lint(
             &manifest,
+            None,
             "rust",
             &["warnings"],
             &["deny", "forbid"]
-        ));
-        let allowed: toml::Table = "[lints.clippy]\npedantic = \"allow\"\n"
-            .parse()
-            .expect("toml");
-        assert!(!manifest_lint(
-            &allowed,
-            "clippy",
-            &["pedantic"],
-            &["warn", "deny", "forbid"]
         ));
     }
 
@@ -2349,7 +2453,10 @@ mod tests {
         for library_only in [true, false] {
             for lint in crate::strict_lints::enabled_clippy_lints(
                 crate::profiles::TOPS_STRICT,
-                library_only,
+                match library_only {
+                    true => crate::strict_lints::ClassLints::Library,
+                    false => crate::strict_lints::ClassLints::Application,
+                },
             ) {
                 assert_table_entry(&groups, &levels, &lint);
             }
@@ -2530,7 +2637,10 @@ mod tests {
         for library_only in [true, false] {
             for lint in crate::strict_lints::enabled_clippy_lints(
                 crate::profiles::TOPS_STRICT,
-                library_only,
+                match library_only {
+                    true => crate::strict_lints::ClassLints::Library,
+                    false => crate::strict_lints::ClassLints::Application,
+                },
             ) {
                 assert!(
                     LINT_GROUPS.iter().any(|(name, ..)| *name == lint),

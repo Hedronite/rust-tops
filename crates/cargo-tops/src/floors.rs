@@ -1042,13 +1042,15 @@ mod tests {
         );
     }
     fn write_strict_table(dir: &std::path::Path) {
-        use crate::strict_lints::enabled_clippy_lints;
+        use crate::strict_lints::{table_rows, ClassLints, LintTool};
         use std::fs;
-        let lints = enabled_clippy_lints(crate::profiles::TOPS_STRICT, true);
+        let rows = table_rows(crate::profiles::TOPS_STRICT, ClassLints::Library);
         let mut text = fs::read_to_string(dir.join("Cargo.toml")).expect("toml");
-        text.push_str("\n[lints.clippy]\n");
-        for lint in lints {
-            text.push_str(&format!("{lint} = \"warn\"\n"));
+        for tool in [LintTool::Clippy, LintTool::Rust] {
+            text.push_str(&format!("\n[lints.{}]\n", tool.name()));
+            for row in rows.iter().filter(|row| row.tool == tool) {
+                text.push_str(&format!("{} = \"{}\"\n", row.key, row.level));
+            }
         }
         fs::write(dir.join("Cargo.toml"), text).expect("toml");
     }
