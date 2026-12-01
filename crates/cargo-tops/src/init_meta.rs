@@ -277,10 +277,10 @@ fn target_of(
         (None, Some(root)) if defers(own) => (root.clone(), "workspace."),
         (None, Some(root)) => match (root_manifest_has_lints(root)?, can_defer(own)) {
             (true, true) => {
-                defer_to_root(&manifest, root, rust, clippy)?;
+                let added = defer_to_root(&manifest, root, rust, clippy)?;
                 return Ok(MergeReport {
                     target: Some(root.clone()),
-                    added: merged_rows(root, rust, clippy)?,
+                    added,
                     workspace: true,
                     ..MergeReport::default()
                 });
@@ -312,7 +312,7 @@ fn defer_to_root(
     root: &Path,
     rust: &[strict_lints::TableRow],
     clippy: &[strict_lints::TableRow],
-) -> Result<()> {
+) -> Result<usize> {
     let text =
         fs::read_to_string(manifest).with_context(|| format!("read {}", manifest.display()))?;
     let updated = match text.contains("[lints]") {
@@ -325,7 +325,7 @@ fn defer_to_root(
     if updated != text {
         fs::write(manifest, &updated).with_context(|| format!("write {}", manifest.display()))?;
     }
-    merge_into(root, "workspace.", rust, clippy).map(|_| ())
+    merge_into(root, "workspace.", rust, clippy).map(|report| report.added)
 }
 
 /// Adds `workspace = true` to an existing `[lints]` table that lacks it.
@@ -348,18 +348,6 @@ fn add_workspace_key(text: &str) -> String {
     let mut out = lines.join("\n");
     out.push('\n');
     out
-}
-
-/// How many rows a merge into `target` would add, without writing.
-fn merged_rows(
-    target: &Path,
-    rust: &[strict_lints::TableRow],
-    clippy: &[strict_lints::TableRow],
-) -> Result<usize> {
-    let text = fs::read_to_string(target).with_context(|| format!("read {}", target.display()))?;
-    let (after_rust, added_rust, _) = merge_table(&text, "[workspace.lints.rust]", rust);
-    let (_, added_clippy, _) = merge_table(&after_rust, "[workspace.lints.clippy]", clippy);
-    Ok(added_rust + added_clippy)
 }
 
 /// The workspace root manifest above `dir`, when there is one.
@@ -413,12 +401,7 @@ fn merge_into(
     let (after_both, added_clippy, below_clippy) =
         merge_table(&after_rust, &format!("[{prefix}lints.clippy]"), clippy);
     let added = added_rust + added_clippy;
-    match added {
-        0 => {}
-        _ => {
-            fs::write(target, &after_both).with_context(|| format!("write {}", target.display()))?
-        }
-    }
+    fs::write(target, &after_both).with_context(|| format!("write {}", target.display()))?;
     Ok(MergeReport {
         target: Some(target.to_path_buf()),
         added,
@@ -1419,6 +1402,18 @@ mod tests {
         let member = root.join("m");
         let report = super::merge_strict_lints(&member, "library-core").expect("merge");
         assert!(report.workspace, "{report:?}");
+        assert!(report.added > 0, "the root gained rows: {report:?}");
+        assert!(
+            report
+                .notes()
+                .iter()
+                .any(|note| note.contains("gained ") && note.contains("[workspace.lints]")),
+            "{report:?}"
+        );
+        assert!(
+            report.target.as_deref() == Some(root.join("Cargo.toml").as_path()),
+            "{report:?}"
+        );
         let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
         assert!(
             member_text.contains("[lints]\nworkspace = true"),
@@ -1430,16 +1425,35 @@ mod tests {
             root_text.contains("indexing_slicing = \"warn\""),
             "{root_text}"
         );
-        assert!(
-            report.target.as_deref() == Some(root.join("Cargo.toml").as_path()),
-            "{report:?}"
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_deferring_run_adds_and_writes_nothing() {
+        let root =
+            std::env::temp_dir().join(format!("cargo-tops-merge-defer2-{}", std::process::id()));
+        workspace_fixture(
+            &root,
+            "\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\n",
+            &member_manifest(),
         );
-        // a second run leaves both manifests as they are
+        let member = root.join("m");
+        super::merge_strict_lints(&member, "library-core").expect("merge");
+        let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
+        let root_text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
         let again = super::merge_strict_lints(&member, "library-core").expect("merge");
         assert_eq!(again.added, 0, "{again:?}");
         assert_eq!(
             member_text,
             fs::read_to_string(member.join("Cargo.toml")).expect("read")
+        );
+        assert_eq!(
+            root_text,
+            fs::read_to_string(root.join("Cargo.toml")).expect("read")
         );
         #[expect(
             clippy::let_underscore_must_use,
