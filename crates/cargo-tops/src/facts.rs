@@ -1834,23 +1834,20 @@ fn required_rows(
         .find(|row| row.tool == crate::strict_lints::LintTool::Clippy && row.key == "all")
         .map(|row| row.level.clone())
         .unwrap_or_else(|| "warn".to_string());
-    let known: std::collections::BTreeSet<String> = required
-        .iter()
-        .filter(|row| row.tool == crate::strict_lints::LintTool::Clippy)
-        .map(|row| row.key.clone())
-        .collect();
     for lint in crate::strict_lints::ALL_GROUP_LINTS {
-        if !known.contains(lint) {
-            let level = all_level.clone();
-            required.push(crate::strict_lints::TableRow {
-                tool: crate::strict_lints::LintTool::Clippy,
-                key: lint.to_string(),
-                line: format!("{lint} = \"{level}\""),
-                level: level.clone(),
-                value: toml_edit::Value::from(level.as_str()),
-                lib_only: false,
-            });
+        // Rows the table names itself are already there; the two the group
+        // gains are exactly the ones it does not.
+        if required.iter().any(|row| row.key == lint) {
+            continue;
         }
+        required.push(crate::strict_lints::TableRow {
+            tool: crate::strict_lints::LintTool::Clippy,
+            key: lint.to_string(),
+            line: format!("{lint} = \"{all_level}\""),
+            level: all_level.clone(),
+            value: toml_edit::Value::from(all_level.as_str()),
+            lib_only: false,
+        });
     }
     required
 }
