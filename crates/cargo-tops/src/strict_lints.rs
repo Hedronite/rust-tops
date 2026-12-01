@@ -408,6 +408,71 @@ pub(crate) fn unknown_lints(rules: &[LintRule], rejected: &BTreeSet<String>) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_its_key_value_and_level() {
+        assert_eq!(
+            table_row(
+                "unwrap_used = \"warn\"   # use ? instead",
+                ClassLints::Library
+            ),
+            Some(TableRow {
+                key: "unwrap_used".into(),
+                line: "unwrap_used = \"warn\"".into(),
+                level: "warn".into(),
+            })
+        );
+        assert_eq!(
+            table_row(
+                "rust_2018_idioms = { level = \"warn\", priority = -1 }",
+                ClassLints::Library
+            )
+            .map(|row| row.level),
+            Some("warn".into())
+        );
+        assert_eq!(table_row("", ClassLints::Library), None);
+        assert_eq!(table_row("   # a comment", ClassLints::Library), None);
+        assert_eq!(table_row("no equals sign", ClassLints::Library), None);
+    }
+
+    #[test]
+    fn a_lib_row_is_dropped_for_an_application() {
+        let row = "missing_docs = \"warn\"    # [lib] document every public item";
+        assert!(table_row(row, ClassLints::Application).is_none());
+        assert!(table_row(row, ClassLints::Library).is_some());
+    }
+
+    #[test]
+    fn a_hash_inside_a_string_is_not_a_comment() {
+        assert_eq!(
+            split_comment("\"warn#x\" # trailing"),
+            ("\"warn#x\" ", "# trailing")
+        );
+        assert_eq!(split_comment("\"warn\""), ("\"warn\"", ""));
+        assert_eq!(split_comment("plain"), ("plain", ""));
+    }
+
+    #[test]
+    fn a_level_is_a_quoted_string_or_the_level_of_an_inline_table() {
+        assert_eq!(row_level("\"warn\""), Some("warn".into()));
+        assert_eq!(
+            row_level("{ level = \"deny\", priority = -1 }"),
+            Some("deny".into())
+        );
+        assert_eq!(row_level("{}"), None);
+        assert_eq!(row_level("warn"), None);
+        assert_eq!(row_level("{ priority = -1 }"), None);
+    }
+
+    #[test]
+    fn a_quoted_value_keeps_its_text() {
+        assert_eq!(unquote("\"warn\""), Some("warn".into()));
+        assert_eq!(unquote("'warn'"), Some("warn".into()));
+        assert_eq!(unquote("warn"), None);
+        assert_eq!(unquote(""), None);
+    }
+
     use super::{
         expect_markers, lint_rules, missing_probe_lines, prove_markers, rejected_lints,
         unexplained_keys, unknown_lints, Diag,

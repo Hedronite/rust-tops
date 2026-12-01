@@ -206,13 +206,15 @@ impl MergeReport {
                 "note: no Cargo.toml here, so the strict lint table has nowhere to go; add it to the crate manifest when one exists".into(),
             );
         }
-        if let (Some(target), true) = (&self.target, self.added > 0) {
-            notes.push(format!(
-                "note: {} gained {} strict lint row(s) in [{}lints]",
-                target.display(),
-                self.added,
-                if self.workspace { "workspace." } else { "" }
-            ));
+        if let Some(target) = &self.target {
+            match self.added {
+                0 => {}
+                added => notes.push(format!(
+                    "note: {} gained {added} strict lint row(s) in [{}lints]",
+                    target.display(),
+                    if self.workspace { "workspace." } else { "" }
+                )),
+            }
         }
         for key in &self.below {
             notes.push(format!(
@@ -248,26 +250,116 @@ pub(crate) fn merge_strict_lints(dir: &Path, class: &str) -> Result<MergeReport>
         true => strict_lints::ClassLints::Library,
         false => strict_lints::ClassLints::Application,
     };
-    let (rust, clippy) = strict_lints::table_rows(profiles::TOPS_STRICT, class);
+    let rows = strict_lints::table_rows(profiles::TOPS_STRICT, class);
     let root = workspace_root_of(dir, &own);
-    let is_root = own.get("workspace").is_some();
-    let (target, workspace) = match (&root, is_root) {
-        (_, true) => (manifest, true),
-        (Some(root), false) if defers(&own) => (root.clone(), true),
-        (Some(root), false) => {
-            let root_has = root_manifest_has_lints(root)?;
-            if !root_has {
+    target_of(
+        &manifest,
+        own.get("workspace").is_some().then(|| manifest.clone()),
+        &own,
+        &root,
+        &rows,
+    )
+}
+
+/// Where the rows go: the crate itself, or the workspace root when the crate
+/// defers to one that has the table.
+fn target_of(
+    manifest: &Path,
+    own_root: Option<PathBuf>,
+    own: &toml::Table,
+    root: &Option<PathBuf>,
+    rows: &(Vec<strict_lints::TableRow>, Vec<strict_lints::TableRow>),
+) -> Result<MergeReport> {
+    let (rust, clippy) = rows;
+    let manifest = manifest.to_path_buf();
+    let (target, prefix) = match (own_root, root) {
+        (Some(own_root), _) => (own_root, "workspace."),
+        (None, Some(root)) if defers(own) => (root.clone(), "workspace."),
+        (None, Some(root)) => match (root_manifest_has_lints(root)?, can_defer(own)) {
+            (true, true) => {
+                defer_to_root(&manifest, root, rust, clippy)?;
                 return Ok(MergeReport {
-                    wanted_line: Some(("[lints] workspace = true").to_string()),
+                    target: Some(root.clone()),
+                    added: merged_rows(root, rust, clippy)?,
+                    workspace: true,
                     ..MergeReport::default()
                 });
             }
-            (manifest, false)
-        }
-        (None, false) => (manifest, false),
+            (true, false) => (manifest, ""),
+            (false, _) => {
+                return Ok(MergeReport {
+                    wanted_line: Some("[lints] workspace = true".to_string()),
+                    ..MergeReport::default()
+                });
+            }
+        },
+        (None, None) => (manifest, ""),
     };
-    let prefix = if workspace { "workspace." } else { "" };
-    merge_into(&target, prefix, &rust, &clippy)
+    merge_into(&target, prefix, rust, clippy)
+}
+
+/// Whether the member can defer: `[lints] workspace = true` cannot sit beside
+/// the member's own `[lints.*]` tables, so a member that has any keeps them.
+fn can_defer(own: &toml::Table) -> bool {
+    own.get("lints")
+        .is_none_or(|lints| lints.as_table().is_some_and(toml::Table::is_empty))
+}
+
+/// A member of a root that already has the table: it gains the one line that
+/// defers to it, and the root's table gains any missing rows.
+fn defer_to_root(
+    manifest: &Path,
+    root: &Path,
+    rust: &[strict_lints::TableRow],
+    clippy: &[strict_lints::TableRow],
+) -> Result<()> {
+    let text =
+        fs::read_to_string(manifest).with_context(|| format!("read {}", manifest.display()))?;
+    let updated = match text.contains("[lints]") {
+        true => add_workspace_key(&text),
+        false => format!(
+            "{}\n[lints]\nworkspace = true\n",
+            text.trim_end_matches('\n')
+        ),
+    };
+    if updated != text {
+        fs::write(manifest, &updated).with_context(|| format!("write {}", manifest.display()))?;
+    }
+    merge_into(root, "workspace.", rust, clippy).map(|_| ())
+}
+
+/// Adds `workspace = true` to an existing `[lints]` table that lacks it.
+fn add_workspace_key(text: &str) -> String {
+    if text.contains("workspace = true") {
+        return text.to_string();
+    }
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(start) = lines.iter().position(|line| line.trim() == "[lints]") else {
+        return text.to_string();
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| line.trim_start().starts_with('['))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len());
+    lines.insert(end, "workspace = true".to_string());
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// How many rows a merge into `target` would add, without writing.
+fn merged_rows(
+    target: &Path,
+    rust: &[strict_lints::TableRow],
+    clippy: &[strict_lints::TableRow],
+) -> Result<usize> {
+    let text = fs::read_to_string(target).with_context(|| format!("read {}", target.display()))?;
+    let (after_rust, added_rust, _) = merge_table(&text, "[workspace.lints.rust]", rust);
+    let (_, added_clippy, _) = merge_table(&after_rust, "[workspace.lints.clippy]", clippy);
+    Ok(added_rust + added_clippy)
 }
 
 /// The workspace root manifest above `dir`, when there is one.
@@ -321,8 +413,11 @@ fn merge_into(
     let (after_both, added_clippy, below_clippy) =
         merge_table(&after_rust, &format!("[{prefix}lints.clippy]"), clippy);
     let added = added_rust + added_clippy;
-    if added > 0 {
-        fs::write(target, &after_both).with_context(|| format!("write {}", target.display()))?;
+    match added {
+        0 => {}
+        _ => {
+            fs::write(target, &after_both).with_context(|| format!("write {}", target.display()))?
+        }
     }
     Ok(MergeReport {
         target: Some(target.to_path_buf()),
@@ -364,8 +459,11 @@ fn merge_table(
         .map(|row| row.line.clone())
         .collect();
     let added = missing.len();
-    if added > 0 {
-        lines.splice(insert_at..insert_at, missing);
+    match missing.is_empty() {
+        true => {}
+        false => {
+            lines.splice(insert_at..insert_at, missing);
+        }
     }
     let mut out = lines.join("\n");
     out.push('\n');
@@ -399,12 +497,21 @@ fn append_table(
     header: &str,
     rows: &[strict_lints::TableRow],
 ) -> (String, usize, Vec<String>) {
-    let mut block: Vec<String> = vec![String::new(), header.to_string()];
-    block.extend(rows.iter().map(|row| row.line.clone()));
     let mut out = text.to_string();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+    let mut block: Vec<String> = Vec::new();
+    match out.ends_with('\n') {
+        true => {}
+        false => {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+        }
     }
+    if !out.is_empty() {
+        block.push(String::new());
+    }
+    block.push(header.to_string());
+    block.extend(rows.iter().map(|row| row.line.clone()));
     out.push_str(&block.join("\n"));
     out.push('\n');
     (out, rows.len(), Vec::new())
@@ -1147,6 +1254,216 @@ mod tests {
             reason = "already in this crate when the strict table was turned on"
         )]
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A report with the parts a note reads.
+    fn report(target: Option<&str>, added: usize) -> super::MergeReport {
+        super::MergeReport {
+            target: target.map(PathBuf::from),
+            added,
+            workspace: true,
+            ..super::MergeReport::default()
+        }
+    }
+
+    #[test]
+    fn the_notes_name_what_changed_and_nothing_else() {
+        assert!(
+            report(Some("Cargo.toml"), 0).notes().is_empty(),
+            "a no-op prints nothing"
+        );
+        let gained = report(Some("Cargo.toml"), 3).notes();
+        assert_eq!(gained.len(), 1, "{gained:?}");
+        let first = gained.first().expect("one note");
+        assert!(first.contains("gained 3 strict lint row(s)"), "{gained:?}");
+        assert!(first.contains("[workspace.lints]"), "{gained:?}");
+        let bare = super::MergeReport {
+            bare: true,
+            ..super::MergeReport::default()
+        };
+        assert!(bare
+            .notes()
+            .first()
+            .is_some_and(|note| note.contains("no Cargo.toml here")));
+    }
+
+    #[test]
+    fn the_notes_list_a_key_below_the_table_and_the_wanted_line() {
+        let below = super::MergeReport {
+            below: vec!["[lints.clippy] unwrap_used = \"allow\"".into()],
+            wanted_line: Some("[lints] workspace = true".into()),
+            ..super::MergeReport::default()
+        };
+        let notes = below.notes();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes
+                .first()
+                .is_some_and(|note| note.contains("below the strict table")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .get(1)
+                .is_some_and(|note| note.contains("[lints] workspace = true")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_complete_table_is_left_exactly_as_it_was() {
+        let text = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n\n";
+        let (dir, first) = merged("idem", text);
+        assert!(first.added > 0, "{first:?}");
+        let once = fs::read_to_string(dir.join("Cargo.toml")).expect("read");
+        let (_, second) = merged("idem", &once);
+        assert_eq!(second.added, 0, "{second:?}");
+        assert_eq!(
+            once,
+            fs::read_to_string(dir.join("Cargo.toml")).expect("read")
+        );
+        assert!(
+            once.contains("[lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n"),
+            "{once}"
+        );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_comment_inside_a_table_is_not_a_key() {
+        let text = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints.clippy]\n# unwrap_used = \"allow\"\n\n";
+        let (dir, report) = merged("comment", text);
+        assert!(
+            report.below.is_empty(),
+            "a commented-out row is not a level: {report:?}"
+        );
+        let body = vec![
+            String::new(),
+            "# unwrap_used = \"allow\"".to_string(),
+            "unwrap_used = \"allow\"".to_string(),
+        ];
+        let levels = super::table_levels(&body);
+        assert_eq!(levels.len(), 1, "{levels:?}");
+        assert_eq!(levels.get("unwrap_used").map(String::as_str), Some("allow"));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_inline_level_is_read_and_a_plain_value_too() {
+        assert_eq!(
+            super::inline_level("{ level = \"warn\", priority = -1 }"),
+            "warn"
+        );
+        assert_eq!(super::inline_level("{ priority = -1 }"), "");
+        let body = vec![
+            "all = { level = \"warn\", priority = -1 }".to_string(),
+            "unwrap_used = \"allow\"".to_string(),
+        ];
+        let levels = super::table_levels(&body);
+        assert_eq!(levels.get("all").map(String::as_str), Some("warn"));
+        assert_eq!(levels.get("unwrap_used").map(String::as_str), Some("allow"));
+    }
+
+    #[test]
+    fn new_rows_land_after_the_last_key_and_before_a_trailing_blank() {
+        let text = "[lints.clippy]\nunwrap_used = \"allow\"\n\n[profile.release]\nlto = true\n";
+        let rows = vec![strict_lints::TableRow {
+            key: "todo".into(),
+            line: "todo = \"warn\"".into(),
+            level: "warn".into(),
+        }];
+        let (merged_text, added, below) = super::merge_table(text, "[lints.clippy]", &rows);
+        assert_eq!(added, 1, "{merged_text}");
+        assert!(below.is_empty(), "{below:?}");
+        assert!(
+            merged_text.contains("unwrap_used = \"allow\"\ntodo = \"warn\"\n\n[profile.release]"),
+            "{merged_text}"
+        );
+    }
+
+    #[test]
+    fn an_absent_table_is_appended_once_with_its_blank_line() {
+        let rows = vec![strict_lints::TableRow {
+            key: "todo".into(),
+            line: "todo = \"warn\"".into(),
+            level: "warn".into(),
+        }];
+        let (appended, added, _) =
+            super::append_table("[package]\nname = \"m\"\n", "[lints.clippy]", &rows);
+        assert_eq!(added, 1);
+        assert_eq!(
+            appended,
+            "[package]\nname = \"m\"\n\n[lints.clippy]\ntodo = \"warn\"\n"
+        );
+        let (empty, _, _) = super::append_table("", "[lints.clippy]", &rows);
+        assert_eq!(empty, "[lints.clippy]\ntodo = \"warn\"\n");
+    }
+
+    #[test]
+    fn a_member_of_a_root_with_the_table_defers_to_it() {
+        let root =
+            std::env::temp_dir().join(format!("cargo-tops-merge-defer-{}", std::process::id()));
+        workspace_fixture(
+            &root,
+            "\n[workspace.lints.clippy]\nunwrap_used = \"warn\"\n",
+            &member_manifest(),
+        );
+        let member = root.join("m");
+        let report = super::merge_strict_lints(&member, "library-core").expect("merge");
+        assert!(report.workspace, "{report:?}");
+        let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
+        assert!(
+            member_text.contains("[lints]\nworkspace = true"),
+            "{member_text}"
+        );
+        assert!(!member_text.contains("indexing_slicing"), "{member_text}");
+        let root_text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
+        assert!(
+            root_text.contains("indexing_slicing = \"warn\""),
+            "{root_text}"
+        );
+        assert!(
+            report.target.as_deref() == Some(root.join("Cargo.toml").as_path()),
+            "{report:?}"
+        );
+        // a second run leaves both manifests as they are
+        let again = super::merge_strict_lints(&member, "library-core").expect("merge");
+        assert_eq!(again.added, 0, "{again:?}");
+        assert_eq!(
+            member_text,
+            fs::read_to_string(member.join("Cargo.toml")).expect("read")
+        );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "already in this crate when the strict table was turned on"
+        )]
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_member_with_a_lints_table_gains_the_workspace_key() {
+        let text = "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints]\n";
+        let updated = super::add_workspace_key(text);
+        assert_eq!(
+            updated,
+            "[package]\nname = \"m\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lints]\nworkspace = true\n"
+        );
+        assert_eq!(super::add_workspace_key(&updated), updated, "already there");
+        assert_eq!(super::add_workspace_key("no table\n"), "no table\n");
+        let own: toml::Table = "[lints]\nworkspace = true\n".parse().expect("table");
+        assert!(!super::can_defer(&own));
+        let empty: toml::Table = "[lints]\n".parse().expect("table");
+        assert!(super::can_defer(&empty));
+        let none: toml::Table = "[package]\nname = \"m\"\n".parse().expect("table");
+        assert!(super::can_defer(&none));
     }
 
     #[test]
