@@ -614,25 +614,9 @@ fn stage_targets(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let mut staged: Vec<Staged> = Vec::new();
     for (index, target) in targets.iter().enumerate() {
-        let path = dir.join(&target.rel);
-        let at_target = fs::symlink_metadata(&path).ok();
-        if at_target
-            .as_ref()
-            .is_some_and(|meta| meta.file_type().is_symlink())
-        {
-            discard_staged(dir, &staged);
-            return Err(anyhow!(
-                "refusing to write {}: it is a symlink, and init does not follow one",
-                path.display()
-            ));
-        }
-        if at_target.is_some() && !args.force && !target.replace {
-            println!("skip existing {}", path.display());
-            continue;
-        }
-        let temp_rel = format!("{}.rust-tops-init-{index}.tmp", target.rel);
-        match stage_one(dir, &temp_rel, &path, target) {
-            Ok(staged_one) => staged.extend(staged_one),
+        match stage_target(dir, index, target, args) {
+            Ok(Some(file)) => staged.push(file),
+            Ok(None) => {}
             Err(err) => {
                 discard_staged(dir, &staged);
                 return Err(err);
@@ -640,6 +624,33 @@ fn stage_targets(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<
         }
     }
     Ok(staged)
+}
+
+/// One target: a link at it is refused, an existing file is kept unless the
+/// run may replace it, and a read-only file is refused.
+fn stage_target(
+    dir: &Path,
+    index: usize,
+    target: &Target,
+    args: &InitArgs,
+) -> Result<Option<Staged>> {
+    let path = dir.join(&target.rel);
+    let at_target = fs::symlink_metadata(&path).ok();
+    if at_target
+        .as_ref()
+        .is_some_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(anyhow!(
+            "refusing to write {}: it is a symlink, and init does not follow one",
+            path.display()
+        ));
+    }
+    if at_target.is_some() && !args.force && !target.replace {
+        println!("skip existing {}", path.display());
+        return Ok(None);
+    }
+    let temp_rel = format!("{}.rust-tops-init-{index}.tmp", target.rel);
+    stage_one(dir, &temp_rel, &path, target)
 }
 
 /// One target: refuse a read-only file, then write the temp beside it.
