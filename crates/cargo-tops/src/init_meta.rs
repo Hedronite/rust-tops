@@ -285,20 +285,30 @@ fn target_of(
     let manifest = manifest.to_path_buf();
     let (target, prefix) = match (own_root, root) {
         (Some(own_root), _) => (own_root, "workspace."),
-        (None, Some(root)) if defers(own) => (root.clone(), "workspace."),
-        (None, Some(root)) => match root_manifest_has_lints(root)? {
-            true if can_defer(own) => return defer_to_root(&manifest, root, rust, clippy),
-            true => (manifest, ""),
-            false => {
-                return Ok(MergeReport {
-                    wanted_line: Some("[lints] workspace = true".to_string()),
-                    ..MergeReport::default()
-                });
-            }
-        },
+        (None, Some(root)) => return member_target(&manifest, own, root, rust, clippy),
         (None, None) => (manifest, ""),
     };
     merge_into(&target, prefix, rust, clippy)
+}
+
+/// A crate inside a workspace: the root's table when the crate defers to it,
+/// the crate's own when it keeps one, and a note when the root has none.
+fn member_target(
+    manifest: &Path,
+    own: &toml::Table,
+    root: &Path,
+    rust: &[strict_lints::TableRow],
+    clippy: &[strict_lints::TableRow],
+) -> Result<MergeReport> {
+    match (defers(own), root_manifest_has_lints(root)?) {
+        (true, _) => merge_into(root, "workspace.", rust, clippy),
+        (false, false) => Ok(MergeReport {
+            wanted_line: Some("[lints] workspace = true".to_string()),
+            ..MergeReport::default()
+        }),
+        (false, true) if can_defer(own) => defer_to_root(manifest, root, rust, clippy),
+        (false, true) => merge_into(manifest, "", rust, clippy),
+    }
 }
 
 /// Whether the member can defer: `[lints] workspace = true` cannot sit beside
@@ -1049,11 +1059,7 @@ mod tests {
     fn merged(tag: &str, manifest: &str) -> (PathBuf, super::MergeReport) {
         let dir =
             std::env::temp_dir().join(format!("cargo-tops-merge-{tag}-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("Cargo.toml"), manifest).expect("manifest");
         let report = super::merge_strict_lints(&dir, "library-core").expect("merge");
@@ -1082,11 +1088,7 @@ mod tests {
         );
         let (_, again) = merged("add", &text);
         assert_eq!(again.added, 0, "a second merge adds nothing");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -1104,11 +1106,7 @@ mod tests {
             "{text}"
         );
         assert!(report.below.is_empty(), "{report:?}");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -1125,20 +1123,12 @@ mod tests {
         );
         assert!(text.contains("[workspace.lints.clippy]\n"), "{text}");
         assert!(!text.contains("\n[lints.clippy]"), "{text}");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// A workspace with a member that may defer, written at `root`.
     fn workspace_fixture(root: &Path, root_table: &str, member: &str) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(root);
+        drop(fs::remove_dir_all(root));
         fs::create_dir_all(root.join("m/src")).expect("src");
         fs::write(
             root.join("Cargo.toml"),
@@ -1165,11 +1155,7 @@ mod tests {
         assert!(!fs::read_to_string(member.join("Cargo.toml"))
             .expect("read")
             .contains("lints"));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1196,21 +1182,13 @@ mod tests {
         );
         let member_text = fs::read_to_string(member.join("Cargo.toml")).expect("read");
         assert!(!member_text.contains("indexing_slicing"), "{member_text}");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
     fn a_binary_class_drops_the_lib_rows() {
         let dir = std::env::temp_dir().join(format!("cargo-tops-merge-bin-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(
             dir.join("Cargo.toml"),
@@ -1222,31 +1200,19 @@ mod tests {
         assert!(!text.contains("missing_docs"), "{text}");
         assert!(!text.contains("exhaustive_enums"), "{text}");
         assert!(text.contains("unwrap_used = \"warn\""), "{text}");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
     fn a_directory_with_no_manifest_has_nowhere_to_merge() {
         let dir =
             std::env::temp_dir().join(format!("cargo-tops-merge-bare-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("dir");
         let report = super::merge_strict_lints(&dir, "library-core").expect("merge");
         assert!(report.bare, "{report:?}");
         assert!(!dir.join("Cargo.toml").exists());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     /// A report with the parts a note reads.
@@ -1319,11 +1285,7 @@ mod tests {
             once.contains("[lints.clippy]\nall = { level = \"warn\", priority = -1 }\nunwrap_used = \"warn\"\n"),
             "{once}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -1342,11 +1304,7 @@ mod tests {
         let levels = super::table_levels(&body);
         assert_eq!(levels.len(), 1, "{levels:?}");
         assert_eq!(levels.get("unwrap_used").map(String::as_str), Some("allow"));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
@@ -1435,11 +1393,7 @@ mod tests {
             root_text.contains("indexing_slicing = \"warn\""),
             "{root_text}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1465,11 +1419,7 @@ mod tests {
             root_text,
             fs::read_to_string(root.join("Cargo.toml")).expect("read")
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1500,11 +1450,7 @@ mod tests {
         assert!(!member_text.contains("workspace = true"), "{member_text}");
         let root_text = fs::read_to_string(root.join("Cargo.toml")).expect("read");
         assert!(!root_text.contains("indexing_slicing"), "{root_text}");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
