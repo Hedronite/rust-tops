@@ -9,10 +9,6 @@
 
 use std::path::Path;
 
-use anyhow::Result;
-
-use crate::{write_file, Report};
-
 /// Skill roots `init --skills` fills with the same files.
 const SKILL_ROOTS: &[&str] = &[
     ".agents/skills",
@@ -68,46 +64,34 @@ const SKILLS: &[Skill] = &[
     },
 ];
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-pub(crate) fn emit(dir: &Path, force: bool) -> Result<()> {
+/// Every file `init --skills` writes, with its contents. Nothing is written
+/// here: the run stages these with the protocol files and the manifest, so all
+/// of it lands together or none of it does.
+pub(crate) fn plan() -> Vec<(String, String)> {
+    let mut files = Vec::new();
     for skill in SKILLS {
-        write_skill(dir, skill, force)?;
-    }
-    write_file(dir, "CLAUDE.md", CLAUDE_MD, force, Report::Named)?;
-    write_file(dir, "docs/REVIEW.md", REVIEW_MD, force, Report::Named)?;
-    Ok(())
-}
-
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-fn write_skill(dir: &Path, skill: &Skill, force: bool) -> Result<()> {
-    let script = format!("{}.nu", skill.name);
-    for root in SKILL_ROOTS {
-        let skill_dir = Path::new(root).join(skill.name);
-        write_file(
-            dir,
-            skill_dir.join("SKILL.md"),
-            skill.skill_md,
-            force,
-            Report::Named,
-        )?;
-        write_file(
-            dir,
-            skill_dir.join(&script),
-            skill.script,
-            force,
-            Report::Named,
-        )?;
-        for (name, body) in skill.data {
-            write_file(dir, skill_dir.join(name), body, force, Report::Named)?;
+        let script = format!("{}.nu", skill.name);
+        for root in SKILL_ROOTS {
+            let skill_dir = Path::new(root).join(skill.name);
+            files.push((
+                skill_dir.join("SKILL.md").display().to_string(),
+                skill.skill_md.to_string(),
+            ));
+            files.push((
+                skill_dir.join(&script).display().to_string(),
+                skill.script.to_string(),
+            ));
+            for (name, body) in skill.data {
+                files.push((
+                    skill_dir.join(name).display().to_string(),
+                    (*body).to_string(),
+                ));
+            }
         }
     }
-    Ok(())
+    files.push(("CLAUDE.md".to_string(), CLAUDE_MD.to_string()));
+    files.push(("docs/REVIEW.md".to_string(), REVIEW_MD.to_string()));
+    files
 }
 
 #[cfg(test)]

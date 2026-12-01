@@ -474,7 +474,7 @@ fn init(args: &InitArgs) -> Result<()> {
         .map(|(rel, contents)| Target::announced(rel, contents))
         .collect();
     if laws {
-        targets.push(Target::announced(
+        targets.push(Target::script(
             laws::FETCH,
             profiles::FETCH_BEND_SH.to_string(),
         ));
@@ -482,13 +482,22 @@ fn init(args: &InitArgs) -> Result<()> {
     if let Some((_, merged)) = merge.into_write() {
         targets.push(Target::quiet("Cargo.toml", merged));
     }
-    // Every target is staged beside itself first and renamed into place after,
-    // so a write that fails anywhere leaves the directory as it was.
-    let written = write_all_or_nothing(dir, &targets, args)?;
-    if written.iter().any(|path| path.ends_with(laws::FETCH)) {
-        make_executable(&dir.join(laws::FETCH))?;
+    if args.skills {
+        targets.extend(
+            skills::plan()
+                .into_iter()
+                .map(|(rel, contents)| Target::announced(&rel, contents)),
+        );
     }
-    write_skills(dir, args)?;
+    // Every target, the skills tree included, is staged beside itself first
+    // and renamed into place after, so a write that fails anywhere leaves the
+    // directory as it was.
+    write_all_or_nothing(dir, &targets, args)?;
+    if args.skills {
+        println!(
+            "note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README"
+        );
+    }
     print_notes(dir, &cfg, &plan, &yaml, &merge_notes);
 
     println!(
@@ -496,16 +505,6 @@ fn init(args: &InitArgs) -> Result<()> {
         dir.display()
     );
     println!("next: cargo tops check && cargo tops gate");
-    Ok(())
-}
-
-/// The skills tree, when the run asked for it.
-fn write_skills(dir: &Path, args: &InitArgs) -> Result<()> {
-    if !args.skills {
-        return Ok(());
-    }
-    skills::emit(dir, args.force)?;
-    println!("note: the skills run on Nushell (nu) 0.108.0, a required dependency; see the README");
     Ok(())
 }
 
@@ -563,15 +562,16 @@ fn init_files(
     Ok(files)
 }
 
-/// One target of an atomic write: where the bytes go, what they are, and
-/// whether the run names the file on stdout as it lands.
+/// One target of an atomic write: where the bytes go, what they are, whether
+/// the run names the file on stdout as it lands, whether it replaces an
+/// existing file without `--force` (the merged manifest), and whether it is a
+/// script the run makes executable.
 struct Target {
     rel: String,
     contents: String,
     announce: bool,
-    /// The merge replaces its target even without `--force`: it is an edit of
-    /// a file the crate already has.
     replace: bool,
+    executable: bool,
 }
 
 impl Target {
@@ -581,6 +581,7 @@ impl Target {
             contents,
             announce: true,
             replace: false,
+            executable: false,
         }
     }
 
@@ -591,6 +592,41 @@ impl Target {
             contents,
             announce: false,
             replace: true,
+            executable: false,
+        }
+    }
+
+    /// A script the run leaves executable.
+    fn script(rel: &str, contents: String) -> Target {
+        Target {
+            rel: rel.to_string(),
+            contents,
+            announce: true,
+            replace: false,
+            executable: true,
+        }
+    }
+}
+
+/// What this run made, so a rollback removes exactly that and nothing else:
+/// the temp files it created, and the directories it created, in the order it
+/// created them.
+#[derive(Default)]
+struct Created {
+    dirs: Vec<PathBuf>,
+    temps: Vec<PathBuf>,
+}
+
+impl Created {
+    /// Removes this run's temps and then its directories, deepest first. A
+    /// directory that was there before the run is not in the list, so no
+    /// rollback can remove it.
+    fn discard(&mut self) {
+        for temp in self.temps.drain(..) {
+            drop(fs::remove_file(temp));
+        }
+        for dir in self.dirs.drain(..).rev() {
+            drop(fs::remove_dir(dir));
         }
     }
 }
@@ -609,14 +645,36 @@ struct Original {
     mode: u32,
 }
 
-/// Writes every target or none of them: the new bytes go to a temp beside each
-/// target first, then each temp is renamed into place. A failure at any step
-/// removes the temps, restores the targets already renamed, and removes the
-/// directories this run created.
-fn write_all_or_nothing(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<PathBuf>> {
-    let staged = stage_targets(dir, targets, args)?;
-    commit_staged(dir, &staged, rename_into_place)?;
-    Ok(staged.into_iter().map(|file| file.target).collect())
+/// Writes every target or none of them: each target's bytes go to a fresh temp
+/// beside it first, then each temp is renamed into place. A failure at any
+/// step removes this run's temps and directories and puts back every target it
+/// had already replaced.
+fn write_all_or_nothing(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<()> {
+    write_all_or_nothing_with(dir, targets, args, rename_into_place)
+}
+
+/// [`write_all_or_nothing`], with the rename as a parameter: the tests fail it
+/// at a chosen target.
+fn write_all_or_nothing_with(
+    dir: &Path,
+    targets: &[Target],
+    args: &InitArgs,
+    rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let mut created = Created::default();
+    let mut staged: Vec<Staged> = Vec::new();
+    for target in targets {
+        match stage_target(dir, target, args, &mut created) {
+            Ok(Some(file)) => staged.push(file),
+            Ok(None) => {}
+            Err(err) => {
+                created.discard();
+                return Err(err);
+            }
+        }
+    }
+    commit_staged(&staged, &mut created, rename)
 }
 
 /// Renames a staged temp over its target.
@@ -624,77 +682,229 @@ fn rename_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Writes each target's bytes to a temp beside it, creating the directories on
-/// the way. A read-only target, a read-only directory or a full disk fails
-/// here, before anything is replaced.
-fn stage_targets(dir: &Path, targets: &[Target], args: &InitArgs) -> Result<Vec<Staged>> {
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let mut staged: Vec<Staged> = Vec::new();
-    for (index, target) in targets.iter().enumerate() {
-        match stage_target(dir, index, target, args) {
-            Ok(Some(file)) => staged.push(file),
-            Ok(None) => {}
-            Err(err) => {
-                discard_staged(dir, &staged);
-                return Err(err);
-            }
-        }
-    }
-    Ok(staged)
-}
-
 /// One target: a link at it is refused, an existing file is kept unless the
-/// run may replace it, and a read-only file is refused.
+/// run may replace it, a read-only file is refused, and the bytes go to a
+/// fresh temp beside it.
 fn stage_target(
     dir: &Path,
-    index: usize,
     target: &Target,
     args: &InitArgs,
+    created: &mut Created,
 ) -> Result<Option<Staged>> {
     let path = dir.join(&target.rel);
     let at_target = fs::symlink_metadata(&path).ok();
-    if at_target
-        .as_ref()
-        .is_some_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(anyhow!(
-            "refusing to write {}: it is a symlink, and init does not follow one",
-            path.display()
-        ));
-    }
-    if at_target.is_some() && !args.force && !target.replace {
-        println!("skip existing {}", path.display());
+    if !clear_to_write(&path, at_target.as_ref(), target, args)? {
         return Ok(None);
     }
-    let temp_rel = format!("{}.rust-tops-init-{index}.tmp", target.rel);
-    stage_one(dir, &temp_rel, &path, target)
-}
-
-/// One target: refuse a read-only file, then write the temp beside it.
-fn stage_one(dir: &Path, temp_rel: &str, path: &Path, target: &Target) -> Result<Option<Staged>> {
-    #[cfg(unix)]
-    if is_read_only(path) {
-        return Err(anyhow!(
-            "refusing to write {}: it is read-only",
-            path.display()
-        ));
-    }
-    let temp = dir.join(temp_rel);
-    // A refusal names the file the run asked for, not the temp beside it.
-    write_file(dir, temp_rel, &target.contents, true, Report::Quiet).map_err(|err| {
-        let text =
-            format!("{err:#}").replace(&temp.display().to_string(), &path.display().to_string());
-        anyhow!("{text}")
-    })?;
+    let parent_rel = Path::new(&target.rel)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    ensure_dirs(dir, &parent_rel, &path, created)?;
+    let (temp, mut file) = create_temp(dir, Path::new(&target.rel), &path, created)?;
+    std::io::Write::write_all(&mut file, target.contents.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    drop(file);
+    set_mode(&temp, at_target.as_ref(), target)?;
     Ok(Some(Staged {
         temp,
-        target: path.to_path_buf(),
+        target: path,
         announce: target.announce,
     }))
 }
 
-/// Whether an existing regular file has no write bit set. Only a Unix mode
-/// carries that bit, so the check is Unix-only.
+/// Whether this target may be written now, and whether it is skipped: a link
+/// or a directory at it is refused, an existing file is kept unless the run
+/// may replace it, and a read-only file is refused.
+fn clear_to_write(
+    path: &Path,
+    at_target: Option<&fs::Metadata>,
+    target: &Target,
+    args: &InitArgs,
+) -> Result<bool> {
+    refuse_link(path, at_target)?;
+    refuse_dir(path, at_target)?;
+    if at_target.is_some() && !may_replace(target, args) {
+        println!("skip existing {}", path.display());
+        return Ok(false);
+    }
+    refuse_read_only(path)?;
+    Ok(true)
+}
+
+/// A link at a target is refused: the write would land wherever it points.
+fn refuse_link(path: &Path, at_target: Option<&fs::Metadata>) -> Result<()> {
+    match at_target.is_some_and(|meta| meta.file_type().is_symlink()) {
+        true => Err(anyhow!(
+            "refusing to write {}: it is a symlink, and init does not follow one",
+            path.display()
+        )),
+        false => Ok(()),
+    }
+}
+
+/// A directory at a target is refused: a rename cannot replace one.
+fn refuse_dir(path: &Path, at_target: Option<&fs::Metadata>) -> Result<()> {
+    match at_target.is_some_and(fs::Metadata::is_dir) {
+        true => Err(anyhow!(
+            "refusing to write {}: it is a directory",
+            path.display()
+        )),
+        false => Ok(()),
+    }
+}
+
+/// A read-only file the run would replace is refused before it is staged.
+fn refuse_read_only(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    match is_read_only(path) {
+        true => Err(anyhow!(
+            "refusing to write {}: it is read-only",
+            path.display()
+        )),
+        false => Ok(()),
+    }
+    #[cfg(not(unix))]
+    Ok(())
+}
+
+/// Whether an existing file may be replaced: by `--force`, or because the
+/// merge edits a file the crate already has.
+fn may_replace(target: &Target, args: &InitArgs) -> bool {
+    args.force || target.replace
+}
+
+/// Makes each directory on the way to a target, recording the ones this run
+/// created. A link or a file where a directory belongs is refused, as before.
+fn ensure_dirs(dir: &Path, parent_rel: &Path, target: &Path, created: &mut Created) -> Result<()> {
+    ensure_dirs_with(dir, parent_rel, target, created, |at| fs::create_dir(at))
+}
+
+/// [`ensure_dirs`], with `mkdir` as a parameter: the tests take the name away
+/// between one attempt and the next.
+fn ensure_dirs_with(
+    dir: &Path,
+    parent_rel: &Path,
+    target: &Path,
+    created: &mut Created,
+    mkdir: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let mut at = dir.to_path_buf();
+    for part in parent_rel.components() {
+        at.push(part);
+        ensure_dir(&at, target, created, &mkdir)?;
+    }
+    Ok(())
+}
+
+/// Makes one directory, recording it when this run created it. A link, a file,
+/// or a name that will not stay put where a directory belongs is refused: init
+/// does not follow one.
+fn ensure_dir(
+    at: &Path,
+    target: &Path,
+    created: &mut Created,
+    mkdir: &impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    for _ in 0..64 {
+        if try_make(at, target, created, mkdir)? {
+            return Ok(());
+        }
+    }
+    Err(refused(target, at))
+}
+
+/// One attempt: makes the directory and records it, or settles for one that
+/// already holds the name. `false` means the name moved while the run looked
+/// at it, and the next attempt is worth making.
+fn try_make(
+    at: &Path,
+    target: &Path,
+    created: &mut Created,
+    mkdir: &impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<bool> {
+    match mkdir(at) {
+        Ok(()) => {
+            created.dirs.push(at.to_path_buf());
+            Ok(true)
+        }
+        Err(err) => match settle(at, target, &err)? {
+            Settle::Held => Ok(true),
+            Settle::Moving => Ok(false),
+        },
+    }
+}
+
+/// What a failed `mkdir` means for the name: a directory holds it, it is gone
+/// again, or it cannot be made at all.
+enum Settle {
+    Held,
+    Moving,
+}
+
+fn settle(at: &Path, target: &Path, err: &std::io::Error) -> Result<Settle> {
+    match err.kind() {
+        std::io::ErrorKind::AlreadyExists => held_or_gone(at, target),
+        std::io::ErrorKind::NotFound => Ok(Settle::Moving),
+        _ => Err(anyhow!("create {}: {err}", at.display())),
+    }
+}
+
+/// The name is taken: by a directory, or by something this run refuses, or by
+/// nothing at all.
+fn held_or_gone(at: &Path, target: &Path) -> Result<Settle> {
+    match fs::symlink_metadata(at) {
+        Ok(meta) => settle_meta(&meta, at, target),
+        Err(_) => Ok(Settle::Moving),
+    }
+}
+
+fn settle_meta(meta: &fs::Metadata, at: &Path, target: &Path) -> Result<Settle> {
+    match meta.file_type().is_symlink() || !meta.is_dir() {
+        true => Err(refused(target, at)),
+        false => Ok(Settle::Held),
+    }
+}
+
+/// Creates a fresh temp file beside the target, exclusively, so a file that
+/// already holds that name is never touched. The name carries the process id
+/// and an attempt number, and a collision simply tries the next one.
+fn create_temp(
+    dir: &Path,
+    rel: &Path,
+    target: &Path,
+    created: &mut Created,
+) -> Result<(PathBuf, std::fs::File)> {
+    let parent = Parent::open(dir, rel, target)?;
+    for attempt in 0..64 {
+        let name = temp_name(target, attempt);
+        let path = dir.join(rel).with_file_name(&name);
+        match parent.create_new(&name) {
+            Ok(file) => {
+                created.temps.push(path.clone());
+                return Ok((path, file));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(anyhow!("create {}: {err}", path.display())),
+        }
+    }
+    Err(anyhow!(
+        "refusing to write {}: the run found no free temp name",
+        target.display()
+    ))
+}
+
+/// The name of a target's temp file: the target's own name, an attempt
+/// number, and a suffix that says who made it.
+fn temp_name(target: &Path, attempt: u32) -> std::ffi::OsString {
+    let stem = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::ffi::OsString::from(format!("{stem}.rust-tops-init-{attempt}.tmp"))
+}
+
+/// Whether a file exists and none of its permission bits allow a write.
 #[cfg(unix)]
 fn is_read_only(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -704,12 +914,34 @@ fn is_read_only(path: &Path) -> bool {
     }
 }
 
-/// Renames every temp into place. On a failure the targets already renamed
-/// get their old bytes back, a target that did not exist is removed, and the
-/// remaining temps go; the directory ends as it started.
+/// The temp takes the mode of the file it replaces, so a replace keeps that
+/// file's permission bits; a file the run creates gets the default, and a
+/// script is left executable.
+fn set_mode(temp: &Path, at_target: Option<&fs::Metadata>, target: &Target) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match at_target {
+            Some(meta) => meta.permissions().mode(),
+            None if target.executable => 0o755,
+            None => return Ok(()),
+        };
+        fs::set_permissions(temp, fs::Permissions::from_mode(mode))
+            .with_context(|| format!("set the mode of {}", temp.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (temp, at_target, target);
+    }
+    Ok(())
+}
+
+/// Renames every temp into place. On a failure the targets already renamed get
+/// their bytes and modes back, the remaining temps go, and so do the
+/// directories this run made: the tree ends as it started.
 fn commit_staged(
-    dir: &Path,
     staged: &[Staged],
+    created: &mut Created,
     mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
     let originals: Vec<Option<Original>> = staged
@@ -718,7 +950,13 @@ fn commit_staged(
         .collect();
     for (index, file) in staged.iter().enumerate() {
         if let Err(err) = rename(&file.temp, &file.target) {
-            restore_all(dir, staged, &originals, index);
+            // A rename that fails may still have landed, so the target it was
+            // for is restored too: adding back a file that was there, or
+            // removing one that was not.
+            for (done, original) in staged.iter().zip(&originals).take(index + 1).rev() {
+                restore(&done.target, original);
+            }
+            created.discard();
             return Err(anyhow!("write {}: {err}", file.target.display()));
         }
         if file.announce {
@@ -742,13 +980,6 @@ fn read_original(target: &Path) -> Option<Original> {
     }
 }
 
-fn restore_all(dir: &Path, staged: &[Staged], originals: &[Option<Original>], failed: usize) {
-    for (file, original) in staged.iter().zip(originals).take(failed).rev() {
-        restore(&file.target, original);
-    }
-    discard_staged(dir, staged.get(failed..).unwrap_or_default());
-}
-
 fn restore(target: &Path, original: &Option<Original>) {
     match original {
         Some(original) => {
@@ -763,28 +994,6 @@ fn restore(target: &Path, original: &Option<Original>) {
             }
         }
         None => drop(fs::remove_file(target)),
-    }
-}
-
-/// Removes the temps this run staged, and any directory it made for them that
-/// is now empty.
-fn discard_staged(dir: &Path, staged: &[Staged]) {
-    for file in staged {
-        drop(fs::remove_file(&file.temp));
-        prune_created_dirs(dir, &file.target);
-    }
-}
-
-/// Removes the directories above `target` that this run created, as far as
-/// each is empty; a directory that was already there holds other files and
-/// survives.
-fn prune_created_dirs(dir: &Path, target: &Path) {
-    let mut at = target.parent();
-    while let Some(directory) = at {
-        if directory == dir || fs::remove_dir(directory).is_err() {
-            break;
-        }
-        at = directory.parent();
     }
 }
 
@@ -829,123 +1038,8 @@ fn dir_name(dir: &Path) -> Option<String> {
     full.file_name().map(|s| s.to_string_lossy().into_owned())
 }
 
-/// Writes `root/rel`. Returns whether the file was written (false when it
-/// existed and `force` was off).
-///
-/// A symlink at the file is refused, with or without `force`, and so is a
-/// dangling one: the write never follows a link. So is a link at any
-/// directory between `root` and the file. `force` removes the old file and
-/// writes a new one with `create_new`, which fails rather than follow a link
-/// that appears in between.
-///
-/// [`Parent::open`] says how the directories are made and how far that
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-/// holds against a link swapped in while init runs.
-pub(crate) fn write_file(
-    root: &Path,
-    rel: impl AsRef<Path>,
-    contents: &str,
-    force: bool,
-    report: Report,
-) -> Result<bool> {
-    let rel = rel.as_ref();
-    let path = root.join(rel);
-    let (parent, name) = parent_and_name(root, rel, &path)?;
-    if !prepare_entry(&parent, name, &path, force.into())? {
-        return Ok(false);
-    }
-    write_new(&parent, name, &path, contents, report)?;
-    Ok(true)
-}
-
-/// The directory a write lands in, held open, and the file's own name.
-fn parent_and_name<'a>(
-    root: &Path,
-    rel: &'a Path,
-    path: &Path,
-) -> Result<(Parent, &'a std::ffi::OsStr)> {
-    let name = rel
-        .file_name()
-        .ok_or_else(|| anyhow!("refusing to write {}: no file name", path.display()))?;
-    let parent = Parent::open(root, rel, path)?;
-    Ok((parent, name))
-}
-
-/// Clears the way for a write: a link is refused, an existing file is kept
-/// unless `force` says otherwise, and a writable name is ready.
-fn prepare_entry(
-    parent: &Parent,
-    name: &std::ffi::OsStr,
-    path: &Path,
-    overwrite: Overwrite,
-) -> Result<bool> {
-    match (parent.entry(name), overwrite) {
-        (Entry::Symlink, _) => Err(anyhow!(
-            "refusing to write {}: it is a symlink, and init does not follow one",
-            path.display()
-        )),
-        (Entry::Other, Overwrite::No) => {
-            println!("skip existing {}", path.display());
-            Ok(false)
-        }
-        (Entry::Other, Overwrite::Yes) => parent
-            .remove(name)
-            .with_context(|| format!("remove {}", path.display()))
-            .map(|()| true),
-        // Nothing there, or nothing that can be read: `create_new` either
-        // makes the file or fails, and never follows a link.
-        (Entry::Absent, _) => Ok(true),
-    }
-}
-
-/// Whether an existing file may be replaced.
-#[derive(Clone, Copy)]
-enum Overwrite {
-    Yes,
-    No,
-}
-
-impl From<bool> for Overwrite {
-    fn from(force: bool) -> Overwrite {
-        match force {
-            true => Overwrite::Yes,
-            false => Overwrite::No,
-        }
-    }
-}
-
-/// Writes the bytes to a name the caller has cleared, and names the file when
-/// the run reports its writes.
-fn write_new(
-    parent: &Parent,
-    name: &std::ffi::OsStr,
-    path: &Path,
-    contents: &str,
-    report: Report,
-) -> Result<()> {
-    let mut file = parent
-        .create_new(name)
-        .with_context(|| format!("create {}", path.display()))?;
-    std::io::Write::write_all(&mut file, contents.as_bytes())
-        .with_context(|| format!("write {}", path.display()))?;
-    match report {
-        Report::Named => println!("wrote {}", path.display()),
-        Report::Quiet => {}
-    }
-    Ok(())
-}
-
-/// Whether a write names the file it landed on stdout.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Report {
-    Named,
-    Quiet,
-}
-
 /// What is at a name in a [`Parent`], without following a link there.
+#[cfg(test)]
 enum Entry {
     Absent,
     Symlink,
@@ -966,18 +1060,17 @@ struct Parent(std::os::fd::OwnedFd);
 
 #[cfg(unix)]
 impl Parent {
-    /// Opens `root`, then each directory between it and `rel`'s file,
-    /// making the ones that are missing.
+    /// Opens `root`, then each directory between it and `rel`'s file.
     ///
+    /// The directories are made and recorded by [`ensure_dirs`] first; here
     /// `root` is opened by path, so a link at `root` itself is followed.
-    /// Below it nothing is looked up by path again: each directory is made
-    /// with `mkdirat` and opened with `O_NOFOLLOW` relative to the one
-    /// above, and the file is made relative to the last. A link at any of
-    /// those names, there before the walk or swapped in during it, fails
-    /// the open and the write is refused. So does a name that is gone again
-    /// by the time it is opened.
+    /// Below it nothing is looked up by path again: each directory is opened
+    /// with `O_NOFOLLOW` relative to the one above, and the file is made
+    /// relative to the last. A link at any of those names, there before the
+    /// walk or swapped in during it, fails the open and the write is
+    /// refused. So does a name that is gone again by the time it is opened.
     fn open(root: &Path, rel: &Path, path: &Path) -> Result<Self> {
-        use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+        use rustix::fs::{openat, Mode, OFlags, CWD};
         use rustix::io::Errno;
         // `union`, not `|`: on disjoint bits a mutated `^` is the same set,
         // a mutant no test can catch.
@@ -990,10 +1083,6 @@ impl Parent {
         for part in rel.parent().map(Path::components).into_iter().flatten() {
             let name = part.as_os_str();
             dir.push(name);
-            match mkdirat(&fd, name, Mode::from_raw_mode(0o777)) {
-                Ok(()) | Err(Errno::EXIST) => {}
-                Err(err) => return Err(err).with_context(|| format!("create {}", dir.display())),
-            }
             fd = match openat(&fd, name, flags.union(OFlags::NOFOLLOW), Mode::empty()) {
                 Ok(next) => next,
                 Err(Errno::LOOP | Errno::NOTDIR | Errno::NOENT) => return Err(refused(path, &dir)),
@@ -1003,6 +1092,7 @@ impl Parent {
         Ok(Self(fd))
     }
 
+    #[cfg(test)]
     fn entry(&self, name: &std::ffi::OsStr) -> Entry {
         use rustix::fs::{statat, AtFlags, FileType};
         match statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -1012,10 +1102,6 @@ impl Parent {
             Ok(_) => Entry::Other,
             Err(_) => Entry::Absent,
         }
-    }
-
-    fn remove(&self, name: &std::ffi::OsStr) -> std::io::Result<()> {
-        rustix::fs::unlinkat(&self.0, name, rustix::fs::AtFlags::empty()).map_err(Into::into)
     }
 
     fn create_new(&self, name: &std::ffi::OsStr) -> std::io::Result<fs::File> {
@@ -1058,6 +1144,7 @@ impl PathParent {
         Ok(Self(dir))
     }
 
+    #[cfg(test)]
     fn entry(&self, name: &std::ffi::OsStr) -> Entry {
         match fs::symlink_metadata(self.0.join(name)) {
             Ok(meta) if meta.file_type().is_symlink() => Entry::Symlink,
@@ -1076,18 +1163,6 @@ impl PathParent {
             .create_new(true)
             .open(self.0.join(name))
     }
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("chmod {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 /// The tool pins a repo keeps at its root, beside `rust-tops.yaml`. `init`
@@ -1167,8 +1242,14 @@ mod tests {
             laws: false,
         }
     }
-
-    /// The mode a file carries, or 0 where there is none.
+    /// The same flags with the skills tree on.
+    fn staging_args_with_skills(dir: &Path) -> InitArgs {
+        InitArgs {
+            skills: true,
+            ..staging_args(dir)
+        }
+    }
+    /// The bits `path` carries, or 0 where there is none or no modes.
     #[cfg(unix)]
     fn unix_mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -1176,50 +1257,233 @@ mod tests {
             .map(|meta| meta.permissions().mode() & 0o777)
             .unwrap_or(0)
     }
+    #[cfg(not(unix))]
+    fn unix_mode(_path: &Path) -> u32 {
+        0
+    }
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    #[cfg(not(unix))]
+    fn chmod(_path: &Path, _mode: u32) {}
+    fn test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cargo-tops-{tag}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+    /// The targets an init run writes: protocol files at the root and below
+    /// it, a script, the merge's manifest, and the skills tree when asked.
+    fn init_like_targets() -> Vec<Target> {
+        vec![
+            Target::announced("rust-tops.yaml", "id: rust-tops\n".to_string()),
+            Target::announced(".github/workflows/rust-tops.yml", "on: push\n".to_string()),
+            Target::announced(".config/tops/rules.txt", "rules\n".to_string()),
+            Target::script("scripts/fetch.sh", "#!/bin/sh\n".to_string()),
+            Target::quiet("Cargo.toml", "[package]\nname = \"x\"\n".to_string()),
+        ]
+    }
+    /// The same targets with the skills tree, which `init --skills` stages too.
+    fn init_like_targets_with_skills() -> Vec<Target> {
+        let mut targets = init_like_targets();
+        targets.extend(
+            skills::plan()
+                .into_iter()
+                .map(|(rel, contents)| Target::announced(&rel, contents)),
+        );
+        targets
+    }
+    /// A rename that fails at the first, a middle or the last target puts
+    /// every file, every directory and every mode back, with and without the
+    /// skills tree, and a user's file at a temp name is never touched.
+    /// Fails a rename at the first, a middle and the last target, and the
+    /// last two cases let the rename land before the error; every file, every
+    /// directory and every mode must come back.
+    fn faults_leave_the_tree_alone(
+        dir: &Path,
+        targets: &[Target],
+        args: &InitArgs,
+        before: &Snapshot,
+    ) {
+        let last = targets.len();
+        let faults = [
+            (1, false),
+            (last / 2, false),
+            (last, false),
+            (last / 2, true),
+            (last, true),
+        ];
+        for (fault_at, lands_first) in faults {
+            let mut calls = 0;
+            let error = write_all_or_nothing_with(dir, targets, args, |from, to| {
+                calls += 1;
+                if calls != fault_at {
+                    return fs::rename(from, to);
+                }
+                if lands_first {
+                    fs::rename(from, to)?;
+                }
+                Err(std::io::Error::from(std::io::ErrorKind::Other))
+            })
+            .expect_err("a rename fails");
+            assert!(
+                format!("{error}").contains("write "),
+                "the error names the path: {error}"
+            );
+            assert_eq!(
+                snapshot_tree(dir),
+                *before,
+                "fault {fault_at} of {last}, landed {lands_first}: files, dirs and modes are back"
+            );
+        }
+    }
 
     #[test]
-    fn a_rename_that_fails_puts_every_target_back() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-atomic-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(dir.join("deep")).expect("dir");
-        fs::write(dir.join("kept"), "old-kept").expect("kept");
-        fs::write(dir.join("deep/old"), "old-deep").expect("deep");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir.join("kept"), fs::Permissions::from_mode(0o640))
-                .expect("chmod");
-        }
-        let mode_before = unix_mode(&dir.join("kept"));
+    fn a_failed_rename_at_any_position_leaves_the_tree_as_it_was() {
+        let dir = test_dir("atomic-seam");
+        fs::create_dir_all(dir.join(".config/tops")).expect("pre-existing dirs");
+        fs::create_dir_all(dir.join(".github")).expect("github");
+        fs::create_dir_all(dir.join("docs")).expect("docs");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"old\"\n").expect("manifest");
+        chmod(&dir.join("Cargo.toml"), 0o600);
+        let user_temp = dir.join(temp_name(Path::new("rust-tops.yaml"), 0));
+        fs::write(&user_temp, "user bytes").expect("user temp");
         let before = snapshot_tree(&dir);
-        let targets = vec![
-            Target::quiet("kept", "new-kept".to_string()),
-            Target::quiet("deep/old", "new-deep".to_string()),
-            Target::quiet("deep/fresh", "new-fresh".to_string()),
-        ];
-        let staged = stage_targets(&dir, &targets, &staging_args(&dir)).expect("stage");
-        let mut calls = 0;
-        let error = commit_staged(&dir, &staged, |from, to| {
-            calls += 1;
-            match calls == 3 {
-                true => Err(std::io::Error::from(std::io::ErrorKind::Other)),
-                false => fs::rename(from, to),
+        for (targets, args) in [
+            (init_like_targets(), staging_args(&dir)),
+            (
+                init_like_targets_with_skills(),
+                staging_args_with_skills(&dir),
+            ),
+        ] {
+            faults_leave_the_tree_alone(&dir, &targets, &args, &before);
+        }
+        drop(fs::remove_dir_all(&dir));
+    }
+    /// A name that is gone again when the run looks at it is tried again,
+    /// and the directory that finally lands is recorded as this run's.
+    #[test]
+    fn a_directory_that_vanishes_while_it_is_made_is_tried_again() {
+        let dir = test_dir("atomic-vanish");
+        let mut created = Created::default();
+        let calls = std::cell::Cell::new(0_u32);
+        let target = dir.join("deep/one/x");
+        ensure_dirs_with(&dir, Path::new("deep/one"), &target, &mut created, |at| {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                _ => fs::create_dir(at),
             }
         })
-        .expect_err("the third rename fails");
-        assert!(format!("{error}").contains("fresh"), "{error}");
-        assert_eq!(snapshot_tree(&dir), before, "every target and temp is back");
-        assert_eq!(
-            unix_mode(&dir.join("kept")),
-            mode_before,
-            "the mode comes back with the bytes"
+        .expect("the vanished attempt is tried again");
+        assert!(dir.join("deep/one").is_dir());
+        assert!(
+            created.dirs.iter().any(|at| at.ends_with("one")),
+            "the directory this run made is recorded: {:?}",
+            created.dirs
         );
         drop(fs::remove_dir_all(&dir));
     }
 
-    /// Every file's bytes and every directory under `root`, sorted.
-    fn snapshot_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
-        fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    /// A read-only target file is refused at the stage: nothing lands.
+    #[test]
+    fn a_read_only_target_file_is_refused_and_nothing_lands() {
+        let dir = test_dir("atomic-rofile");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"old\"\n").expect("manifest");
+        chmod(&dir.join("Cargo.toml"), 0o444);
+        let before = snapshot_tree(&dir);
+        let error = write_all_or_nothing(&dir, &init_like_targets(), &staging_args(&dir))
+            .expect_err("a read-only manifest fails the write");
+        assert!(format!("{error}").contains("is read-only"), "{error}");
+        assert_eq!(snapshot_tree(&dir), before);
+        chmod(&dir.join("Cargo.toml"), 0o644);
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    /// A directory at a target is refused in staging: nothing is written and
+    /// nothing this run would have made is left behind.
+    #[test]
+    fn a_directory_at_a_target_is_refused_before_any_write() {
+        let dir = test_dir("atomic-targetdir");
+        fs::create_dir(dir.join("rust-tops.yaml")).expect("target dir");
+        let before = snapshot_tree(&dir);
+        let error = write_all_or_nothing(&dir, &init_like_targets(), &staging_args(&dir))
+            .expect_err("a directory at a target fails the write");
+        assert!(format!("{error}").contains("is a directory"), "{error}");
+        assert_eq!(snapshot_tree(&dir), before);
+        drop(fs::remove_dir_all(&dir));
+    }
+    /// A read-only skills root stops the run before any of it lands.
+    #[test]
+    fn a_read_only_skills_root_fails_the_whole_write() {
+        for root in [".claude", "docs"] {
+            let dir = test_dir(&format!("atomic-ro-{}", root.trim_start_matches('.')));
+            fs::create_dir(dir.join(root)).expect("root");
+            chmod(&dir.join(root), 0o555);
+            let before = snapshot_tree(&dir);
+            let error = write_all_or_nothing(
+                &dir,
+                &init_like_targets_with_skills(),
+                &staging_args_with_skills(&dir),
+            )
+            .expect_err("a read-only root fails the write");
+            let text = format!("{error}");
+            assert!(text.contains(root), "{text}");
+            assert!(
+                text.contains("Permission denied"),
+                "the refusal names the cause: {text}"
+            );
+            assert_eq!(
+                snapshot_tree(&dir),
+                before,
+                "{root}: nothing landed, nothing stayed"
+            );
+            chmod(&dir.join(root), 0o755);
+            drop(fs::remove_dir_all(&dir));
+        }
+    }
+    /// A replaced file keeps its permission bits, a script lands executable,
+    /// and a user's file at a temp name survives the write.
+    #[test]
+    fn a_replace_keeps_its_mode_and_a_script_is_executable() {
+        let dir = test_dir("atomic-modes");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"old\"\n").expect("manifest");
+        chmod(&dir.join("Cargo.toml"), 0o600);
+        let user_temp = dir.join(temp_name(Path::new("rust-tops.yaml"), 0));
+        fs::write(&user_temp, "user bytes").expect("user temp");
+        write_all_or_nothing(&dir, &init_like_targets(), &staging_args(&dir)).expect("write");
+        assert_eq!(
+            fs::read_to_string(dir.join("Cargo.toml")).expect("read"),
+            "[package]\nname = \"x\"\n"
+        );
+        assert_eq!(unix_mode(&dir.join("Cargo.toml")), 0o600, "the mode stays");
+        assert_eq!(
+            unix_mode(&dir.join("scripts/fetch.sh")),
+            0o755,
+            "a script runs"
+        );
+        assert_eq!(
+            unix_mode(&dir.join("rust-tops.yaml")) & 0o111,
+            0,
+            "a plain file the run creates is not executable"
+        );
+        assert_eq!(
+            fs::read_to_string(&user_temp).expect("read"),
+            "user bytes",
+            "a user's file at a temp name is left alone"
+        );
+        drop(fs::remove_dir_all(&dir));
+    }
+    /// A tree's files and directories, each with its bytes (none for a
+    /// directory) and its mode.
+    type Snapshot = Vec<(String, Vec<u8>, u32)>;
+
+    /// Every file's bytes and mode, and every directory's name and mode,
+    /// under `root`, sorted.
+    fn snapshot_tree(root: &Path) -> Snapshot {
+        fn walk(root: &Path, at: &Path, out: &mut Snapshot) {
             let Ok(entries) = fs::read_dir(at) else {
                 return;
             };
@@ -1233,10 +1497,10 @@ mod tests {
                     .to_string();
                 match path.is_dir() {
                     true => {
-                        out.push((format!("{rel}/"), Vec::new()));
+                        out.push((format!("{rel}/"), Vec::new(), unix_mode(&path)));
                         walk(root, &path, out);
                     }
-                    false => out.push((rel, fs::read(&path).expect("read"))),
+                    false => out.push((rel, fs::read(&path).expect("read"), unix_mode(&path))),
                 }
             }
         }
@@ -1245,7 +1509,6 @@ mod tests {
         out.sort();
         out
     }
-
     #[test]
     fn check_accepts_the_golden_and_names_each_typed_fault() {
         assert!(check(&golden_cfg()).is_ok());
@@ -1388,7 +1651,7 @@ mod tests {
         let repo = root.join("repo");
         let outside = root.join("outside");
         fs::create_dir_all(outside.join("workflows")).expect("mkdir outside");
-        fs::create_dir_all(&repo).expect("mkdir repo");
+        fs::create_dir_all(repo.join(".github/workflows")).expect("mkdir repo");
         let rel = Path::new(".github/workflows/rust-tops.yml");
         let parent = Parent::open(&repo, rel, &repo.join(rel)).expect("walk");
         fs::rename(repo.join(".github"), repo.join("github-aside")).expect("move aside");
@@ -1464,6 +1727,7 @@ mod tests {
             let repo = root.join(if held { "held" } else { "path" });
             fs::create_dir_all(&repo).expect("mkdir repo");
             let dir = repo.join("docs");
+            fs::create_dir_all(&dir).expect("mkdir docs");
             if held {
                 let parent = Parent::open(&repo, rel, &repo.join(rel)).expect("walk");
                 taken_names_fail(&dir, &outside, |name| parent.create_new(name));
