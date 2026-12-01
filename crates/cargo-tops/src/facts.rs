@@ -1646,8 +1646,12 @@ fn level_rank(level: &str) -> u8 {
     match level {
         "allow" => 0,
         "warn" => 1,
-        "deny" => 2,
-        _ => 3,
+        // `forbid` is a `deny` that also refuses a nested lowering, and the
+        // floor asks whether the manifest is below the row, not which of the
+        // two the row spells.
+        "deny" | "forbid" => 2,
+        // A level the floor does not know is not a pass.
+        _ => 0,
     }
 }
 
