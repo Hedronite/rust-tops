@@ -1662,22 +1662,37 @@ pub(crate) fn manifest_level(
     tool: &str,
     name: &str,
 ) -> Option<String> {
-    let manifest = manifest?;
-    let tables = [
-        manifest.get("lints"),
-        manifest.get("workspace").and_then(|ws| ws.get("lints")),
-    ];
-    tables
-        .iter()
-        .flatten()
-        .filter_map(|lints| lints.get(tool))
-        .find_map(|lints| {
-            let value = lints.get(name)?;
-            value
-                .as_str()
-                .or_else(|| value.get("level").and_then(toml::Value::as_str))
-                .map(str::to_string)
-        })
+    // Only the crate's own `[lints] table applies to it: a package that is
+    // also a root inherits `[workspace.lints]` through its own defer line,
+    // which `workspace_table` resolves.
+    table_level(
+        manifest
+            .and_then(|manifest| manifest.get("lints"))
+            .and_then(toml::Value::as_table),
+        tool,
+        name,
+    )
+}
+
+/// The level a `[lints]` table gives `name` in `tool`, as a string or as
+/// `{ level = ... }`. `workspace_table` hands out the `[lints]` table itself,
+/// so this reader serves both a manifest's own table and a workspace's.
+fn table_level(lints: Option<&toml::Table>, tool: &str, name: &str) -> Option<String> {
+    let value = lints?.get(tool)?.get(name)?;
+    value
+        .as_str()
+        .or_else(|| value.get("level").and_then(toml::Value::as_str))
+        .map(str::to_string)
+}
+
+/// Whether this manifest defers its lints to the workspace: the one line
+/// cargo needs before `[workspace.lints]` applies to a package.
+fn defers(manifest: &toml::Table) -> bool {
+    manifest
+        .get("lints")
+        .and_then(|lints| lints.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
 }
 
 /// The `[workspace.lints]` table that applies to the instance: a virtual
@@ -1690,8 +1705,11 @@ fn workspace_table(
     read: &mut Vec<String>,
 ) -> Option<toml::Table> {
     let own = manifest?;
+    // A virtual root's table is for its members, and a package that is also a
+    // root takes its own through the defer line it carries for itself.
     let virtual_root = own.get("workspace").is_some() && own.get("package").is_none();
-    match virtual_root {
+    let own_root = own.get("workspace").is_some() && defers(own);
+    match virtual_root || own_root {
         true => own
             .get("workspace")
             .and_then(|workspace| workspace.get("lints"))
@@ -1709,18 +1727,19 @@ fn member_workspace(
     manifest: Option<&toml::Table>,
     read: &mut Vec<String>,
 ) -> Option<toml::Table> {
-    let deferred = manifest
-        .and_then(|m| m.get("lints"))
-        .and_then(|lints| lints.get("workspace"))
-        .and_then(toml::Value::as_bool)
-        == Some(true);
-    if !deferred {
+    if !manifest.is_some_and(defers) {
         return None;
     }
     dir.ancestors()
         .skip(1)
         .filter_map(|ancestor| read_toml(ancestor, "Cargo.toml", read))
         .find(|table| table.get("workspace").is_some())
+        .and_then(|root| {
+            root.get("workspace")
+                .and_then(|workspace| workspace.get("lints"))
+                .and_then(toml::Value::as_table)
+                .cloned()
+        })
 }
 
 struct FloorTables<'a> {
@@ -1733,7 +1752,7 @@ struct FloorTables<'a> {
 /// or, when it defers, the workspace root's.
 fn manifest_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
     let own = manifest_level(tables.manifest, tool, name)
-        .or_else(|| manifest_level(tables.workspace, tool, name));
+        .or_else(|| table_level(tables.workspace, tool, name));
     if let Some(level) = own {
         // An entry of the lint's own beats every group: `all = "warn"` with
         // `unwrap_used = "allow"` is an allow.
@@ -1751,7 +1770,7 @@ fn group_rank(tables: &FloorTables<'_>, tool: &str, name: &str) -> Option<u8> {
         .iter()
         .filter_map(|group| {
             manifest_level(tables.manifest, tool, group)
-                .or_else(|| manifest_level(tables.workspace, tool, group))
+                .or_else(|| table_level(tables.workspace, tool, group))
         })
         .map(|level| level_rank(&level))
         .max()

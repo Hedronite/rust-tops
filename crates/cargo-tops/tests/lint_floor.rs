@@ -115,6 +115,33 @@ fn manifest_allow_trips_check_exit_2() {
 }
 
 #[test]
+fn a_root_package_without_the_defer_line_fails() {
+    // A package that is also a workspace root inherits `[workspace.lints]`
+    // only through its own `[lints] workspace = true`.
+    let base = scratch("root-package-no-defer");
+    fs::create_dir_all(base.join("src")).expect("src");
+    fs::write(base.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+    fs::write(
+        base.join("Cargo.toml"),
+        "[package]\nname = \"root\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .expect("manifest");
+    lints::write_strict_table(&base);
+    let manifest = fs::read_to_string(base.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        base.join("Cargo.toml"),
+        manifest.replace("[lints.", "[workspace.lints."),
+    )
+    .expect("workspace table");
+    let yaml =
+        include_str!("golden/init/library-core/rust-tops.yaml").replace("golden-crate", "root");
+    fs::write(base.join("rust-tops.yaml"), yaml).expect("yaml");
+    let out = tops(&["check"], &base);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(text_of(&out).contains("gates.lint"), "{}", text_of(&out));
+}
+
+#[test]
 fn an_unknown_level_is_not_a_pass() {
     let dir = scratch("unknown-level");
     write_clean_repo(&dir, "ratchet", "");
