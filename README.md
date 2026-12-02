@@ -42,7 +42,7 @@ Rust-TOPS (Rust Testing and Optimization Protocol Suite) is a protocol: a writte
 
 It is for Rust library and binary authors, and for the people who own their CI, who want one gate order: lint, tests, coverage, CRAP, mutation on the diff, then the extra layers the crate class names.
 
-Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, and a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1). It checks an adopting crate against the Bend2 laws pack under [`laws/`](laws/). For each law, the runner reads one fact from the crate's files or this gate run's reports and picks a case. `bend` then judges the case file, one program that imports `LAWS.bend`. A `Refuse` fails the gate. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. On this repository, required CI also proves all 53 laws with Bend 2.0.36 (TOFU-pinned) and rechecks them with Lean 4.34.0.
+Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1). It checks an adopting crate against the Bend2 laws pack under [`laws/`](laws/). For each law, the runner reads one fact from the crate's files or this gate run's reports and picks a case. `bend` then judges the case file, one program that imports `LAWS.bend`. A `Refuse` fails the gate. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. On this repository, required CI also proves all 53 laws with Bend 2.0.36 (TOFU-pinned) and rechecks them with Lean 4.34.0.
 
 ## Pins
 
@@ -91,7 +91,7 @@ cargo tops baseline --init  # records what is over the CRAP cap or under a cover
 cargo tops gate
 ```
 
-`--class` accepts `library-core` (the default), `parser-codec`, `no-std-embedded`, `unsafe-kernel`, `binary-cli`, `library-util`, `ffi-bridge`, or `workspace-root`. `init` reads `cargo metadata` for the package it runs in and writes that package's `crate.name`, `crate.edition` and `crate.msrv` into `rust-tops.yaml` (protocol 1.5.0, `enforce: ratchet`). `msrv` is the package's `rust-version`; with none, it is the `rustc` pin in `rust-tops.lock`, and stdout says so. `hot_paths` is empty. `unsafe_policy` is `forbid`; stdout notes it when the crate's lint table does not set `unsafe_code = "forbid"`. `init` writes `rust-toolchain.toml` (`channel` = `crate.msrv`) only when no `rust-toolchain.toml` or `rust-toolchain` exists in the crate directory or any parent up to the workspace root; an existing file stays byte-identical, with `--force` too. It also writes `rust-tops.lock`, `AGENTS.md`, `RUST-TOPS.md` (the adoption record, filled from the instance), the drop-in configs, and a class workflow at `.github/workflows/rust-tops.yml`. The `laws` layer is written at tier 0 and disabled. `cargo tops init --laws` also writes `LAWS.bend`, `laws/bend.lock`, and `scripts/fetch-bend.sh`, and sets the layer to `enabled: true`.
+`--class` accepts `library-core` (the default), `parser-codec`, `no-std-embedded`, `unsafe-kernel`, `binary-cli`, `library-util`, `ffi-bridge`, or `workspace-root`. `init` reads `cargo metadata` for the package it runs in and writes that package's `crate.name`, `crate.edition` and `crate.msrv` into `rust-tops.yaml` (protocol 1.5.0, `enforce: ratchet`). It also merges the class-filtered strict lint table into `Cargo.toml`: `[lints]` for a standalone crate, `[workspace.lints]` plus `[lints] workspace = true` for a workspace root, and `[lints] workspace = true` for a member of a root that carries the table. A key the manifest already sets is never rewritten; a key below the table is reported. Comments, line endings and a byte-order mark survive, and a manifest that cannot be merged into is refused with nothing written. `msrv` is the package's `rust-version`; with none, it is the `rustc` pin in `rust-tops.lock`, and stdout says so. `hot_paths` is empty. `unsafe_policy` is `forbid`; stdout notes it when the crate's lint table does not set `unsafe_code = "forbid"`. `init` writes `rust-toolchain.toml` (`channel` = `crate.msrv`) only when no `rust-toolchain.toml` or `rust-toolchain` exists in the crate directory or any parent up to the workspace root; an existing file stays byte-identical, with `--force` too. It also writes `rust-tops.lock`, `AGENTS.md`, `RUST-TOPS.md` (the adoption record, filled from the instance), the drop-in configs, and a class workflow at `.github/workflows/rust-tops.yml`. The `laws` layer is written at tier 0 and disabled. `cargo tops init --laws` also writes `LAWS.bend`, `laws/bend.lock`, and `scripts/fetch-bend.sh`, and sets the layer to `enabled: true`.
 
 `check` reads `rust-tops.yaml` and checks protocol id, a non-empty version, a crate name, `gates.crap.threshold_agent >= 1`, a well-formed `advisory` block under `enforce: advisory`, and that class `library-core` keeps `unexplained_survivors_max` at 0.
 
@@ -105,7 +105,39 @@ Under `enforce: ratchet` the gate holds existing code to `rust-tops-baseline.jso
 - `cargo tops baseline` refreshes it after a passing gate. It lowers or removes function entries and raises or removes coverage entries, and refuses new or worse debt.
 - `cargo tops baseline --check` refuses debt that grew without a `regressions` record. In a pull request run `cargo tops baseline --check --base origin/main`.
 
-The rules are [`PROTOCOL.md`](PROTOCOL.md) §2.3, §7.5, §16.1 and §16.2.
+The ledger also holds two count sections. `lints` counts clippy diagnostics by file and lint code, such as `src/parse.rs::clippy::unwrap_used` or `src/main.rs::dead_code`; `suppressions` counts the crate's own `#[allow]`/`#[expect]` attributes by lint, its `#[mutants::skip]`, and the strings in `.cargo-crap.toml`'s `exclude` array. Both are written by `gate` under `ratchet`, and by a live `advisory` once a ledger exists. An absent section means the ratchet is not adopted for it and the gate says so; `{}` means zero debt, and any count then fails. Each key is a path as git lists it plus the lint or suppression form, byte for byte: a `./` prefix or a line marker matches nothing.
+
+Adopt the ratchet on an existing crate:
+
+1. `cargo tops init` merges the class-filtered lint table into your manifest (or your workspace root's `[workspace.lints]`), and writes `enforce: ratchet`.
+2. `cargo tops gate` fails: there is no ledger yet.
+3. `cargo tops baseline --init` records the functions over the cap, the coverage below its floors, and the `lints` and `suppressions` counts the same run measured.
+4. `cargo tops gate` passes. Commit `rust-tops-baseline.json` with the change.
+5. In pull requests, run `cargo tops baseline --check --base origin/main` on a branch up to date with the target.
+
+A rise is refused, not absorbed: the gate applies the counts in the ledger and fails on a count above its entry or a key with no entry. A justified rise is written by hand, as the new count plus a `regressions` record naming `kind` (`lints` or `suppressions`), `key`, `from`, `to`, a `reason`, an `owner` and a `date`. `--check` accepts exactly that record and refuses two identical ones. Deleting a section the compared ledger adopted fails; adopting one it lacks is accepted and printed.
+
+The rules are [`PROTOCOL.md`](PROTOCOL.md) §2.3, §7.5, §16.1, §16.2 and §16.3.
+
+#### The lint floor
+
+Every instance that sets `enforce` is held to the lint table `init` merges ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). `cargo tops check` and `cargo tops gate` fail when a lint the table sets to `warn` or `deny` is missing from the manifest, set to `allow`, lowered by a group (clippy or rustc) the pinned toolchain lists below that row, or lowered by rustflags anywhere: `RUSTFLAGS`, the `CARGO_*RUSTFLAGS` variables, or a `rustflags` key in either `.cargo/config` name in `CARGO_HOME` (or `$HOME/.cargo`) and in every ancestor directory of the crate from the filesystem root down. A `--cap-lints` below a row's level lowers it: `warn` caps a `deny` row. A row the table sets to `allow` is an opt-out; `forbid` satisfies a `deny` row, and a lint or group name matches with `-` and `_` as one character, in the manifest and in rustflags alike. The floor is fail-closed, so a group lowering at any priority fails and a later raising token does not cancel an earlier lowering.
+
+Exempt one lint with a live, dated `static-lint` exemption whose `path` is `**` and whose `symbol` is the lint's own name:
+
+```yaml
+exemptions:
+  - path: "**"
+    symbol: unwrap_used
+    layer: static-lint
+    reason: these constructors take the only argument that can fail, and each caller is a typed test
+    owner: parsing
+    expires: "2027-01-01"
+```
+
+`unwrap_used` is a restriction row the table sets for every class; `print_stdout` is a `[lib]` row, so a binary class does not require it and its record would lift nothing.
+
+A record for one file, or one without a `symbol`, does not lift a row.
 
 `crap-baseline` is deprecated. It still serves instances that omit `enforce`: it copies the last gate run's CRAP report to `gates.crap.baseline` when the instance names one, otherwise `crap-baseline.json` in the Cargo target directory. For those instances, without a baseline every function is judged as new.
 
@@ -202,7 +234,7 @@ Write the oracle from the contract, then the smallest production code that meets
 
 Order for a gated change, from [`PROTOCOL.md`](PROTOCOL.md):
 
-1. `cargo fmt`, Clippy with `-D warnings`, `cargo deny check`.
+1. `cargo fmt`, Clippy with `-D warnings` (under `ratchet`, or a live `advisory` with a ledger, the gate's clippy step is the counting form: `--message-format=json -- --cap-lints warn`), `cargo deny check`.
 2. `cargo nextest` (profile `ci`) and `cargo test --doc`.
 3. `cargo llvm-cov` writing LCOV, then `test -s` on that file.
 4. `cargo crap --lcov` against that LCOV. The drop-in threshold is 6.0. Pass `--lcov` on the CLI. `fail = true` is not a cargo-crap config field. `cargo tops gate` reads the JSON report and fails on a new function over the threshold or, under `ratchet`, a function that got worse than its ledger entry. Coverage floors ratchet the same way (§7.5).

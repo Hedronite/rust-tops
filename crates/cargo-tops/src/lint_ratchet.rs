@@ -171,9 +171,7 @@ pub(crate) fn judge_counts(
     let Some(section) = section else {
         return (
             Vec::new(),
-            vec![format!(
-                "baseline has no {what} section yet (pre-2.4 ledger); not judged"
-            )],
+            vec![format!("baseline has no {what} section yet; not judged")],
         );
     };
     if section.is_empty() {

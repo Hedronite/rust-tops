@@ -223,12 +223,19 @@ fn manifest_warn_satisfies_the_floor_for_that_lint_only() {
 
 #[test]
 fn group_allow_in_rustflags_trips_check() {
+    // `warnings` and a clippy group the table's rows sit in lower them; the
+    // table's own `all` row is lowered by `-A clippy::all` as well.
     for flags in ["-A warnings", "-A clippy::all", "--allow=warnings"] {
         let dir = scratch("group");
         write_clean_repo(&dir, "ratchet", "");
         let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", flags)]);
         assert_eq!(out.status.code(), Some(2), "{flags}: {}", text_of(&out));
     }
+    // A group that holds no table row lowers nothing.
+    let none = scratch("group-empty");
+    write_clean_repo(&none, "ratchet", "");
+    let out = tops_with_env(&["check"], &none, &[("RUSTFLAGS", "-A clippy::cargo")]);
+    assert!(out.status.success(), "{}", text_of(&out));
 }
 
 #[test]
@@ -237,6 +244,159 @@ fn group_allow_in_the_manifest_trips_check() {
     write_clean_repo(&dir, "ratchet", "[lints.clippy]\nall = \"allow\"\n");
     let out = tops(&["check"], &dir);
     assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+}
+
+/// A binary-cli fixture: the table's `[lib]` rows are written but not
+/// required, so the deny row `expect_used` is not judged there.
+fn binary_repo(dir: &Path) {
+    let yaml =
+        include_str!("golden/init/binary-cli/rust-tops.yaml").replace("golden-crate", "demo");
+    write_clean_repo_with_yaml(dir, &yaml, "");
+}
+
+#[test]
+fn a_cap_below_a_rows_level_fails_the_deny_row_end_to_end() {
+    let lib = scratch("cap-lib");
+    write_clean_repo(&lib, "ratchet", "");
+    let out = tops_with_env(&["check"], &lib, &[("RUSTFLAGS", "--cap-lints warn")]);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("expect_used"),
+        "the deny row is named: {}",
+        text_of(&out)
+    );
+
+    let bin = scratch("cap-bin");
+    binary_repo(&bin);
+    let out = tops_with_env(&["check"], &bin, &[("RUSTFLAGS", "--cap-lints warn")]);
+    assert!(out.status.success(), "{}", text_of(&out));
+}
+
+#[test]
+fn an_unknown_name_fails_every_row_in_lints_and_in_rustflags() {
+    for (tag, manifest_extra, flags) in [
+        (
+            "unknown-rust-lints",
+            "[lints.rust]\nno_such_group = \"allow\"\n",
+            None,
+        ),
+        (
+            "unknown-clippy-lints",
+            "[lints.clippy]\nno_such_group = \"allow\"\n",
+            None,
+        ),
+        ("unknown-rust-flags", "", Some("-A no_such_group")),
+        ("unknown-clippy-flags", "", Some("-A clippy::no_such_group")),
+    ] {
+        let dir = scratch(tag);
+        write_clean_repo(&dir, "ratchet", manifest_extra);
+        let env: Vec<(&str, &str)> = flags.map(|f| ("RUSTFLAGS", f)).into_iter().collect();
+        let out = tops_with_env(&["check"], &dir, &env);
+        assert_eq!(out.status.code(), Some(2), "{tag}: {}", text_of(&out));
+        assert!(
+            text_of(&out).contains("missing_docs"),
+            "{tag}: every row is named: {}",
+            text_of(&out)
+        );
+    }
+}
+
+#[test]
+fn a_rustc_group_is_judged_by_its_listing_in_lints_and_in_rustflags() {
+    let in_lints = scratch("compat-lints");
+    write_clean_repo(
+        &in_lints,
+        "ratchet",
+        "[lints.rust]\nrust_2024_compatibility = \"allow\"\n",
+    );
+    let out = tops(&["check"], &in_lints);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("unsafe_op_in_unsafe_fn"),
+        "{}",
+        text_of(&out)
+    );
+    assert!(
+        !text_of(&out).contains("missing_docs"),
+        "a group names only its own rows: {}",
+        text_of(&out)
+    );
+
+    let in_flags = scratch("compat-flags");
+    write_clean_repo(&in_flags, "ratchet", "");
+    let out = tops_with_env(
+        &["check"],
+        &in_flags,
+        &[("RUSTFLAGS", "-A rust_2024_compatibility")],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("unsafe_op_in_unsafe_fn"),
+        "{}",
+        text_of(&out)
+    );
+    assert!(
+        !text_of(&out).contains("missing_docs"),
+        "a snake-case group is not an unknown name: {}",
+        text_of(&out)
+    );
+}
+
+#[test]
+fn a_kebab_case_lint_in_rustflags_lowers_the_row() {
+    for (tag, flag, row) in [
+        ("idioms", "-A rust-2018-idioms", "rust_2018_idioms"),
+        ("unwrap", "-A clippy::unwrap-used", "clippy::unwrap_used"),
+        ("docs", "-A missing-docs", "missing_docs"),
+    ] {
+        let dir = scratch(&format!("kebab-{tag}"));
+        write_clean_repo(&dir, "ratchet", "");
+        let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", flag)]);
+        assert_eq!(out.status.code(), Some(2), "{tag}: {}", text_of(&out));
+        assert!(text_of(&out).contains(row), "{tag}: {}", text_of(&out));
+    }
+}
+
+#[test]
+fn a_snake_case_rustc_group_in_rustflags_is_judged_by_its_listing() {
+    for group in ["nonstandard_style", "future_incompatible", "let_underscore"] {
+        let dir = scratch(&format!("snake-{group}"));
+        write_clean_repo(&dir, "ratchet", "");
+        let out = tops_with_env(&["check"], &dir, &[("RUSTFLAGS", &format!("-A {group}"))]);
+        assert!(out.status.success(), "{group}: {}", text_of(&out));
+    }
+}
+
+#[test]
+fn a_kebab_case_manifest_key_lowers_the_row_too() {
+    for (tag, manifest_extra, row) in [
+        (
+            "kebab-idioms",
+            "[lints.rust]\nrust-2018-idioms = \"allow\"\n",
+            "rust_2018_idioms",
+        ),
+        (
+            "kebab-unwrap",
+            "[lints.clippy]\nunwrap-used = \"allow\"\n",
+            "clippy::unwrap_used",
+        ),
+        (
+            "kebab-both",
+            "[lints.clippy]\nunwrap_used = \"warn\"\nunwrap-used = \"allow\"\n",
+            "clippy::unwrap_used",
+        ),
+        (
+            "kebab-first-warn",
+            "[lints.clippy]\nunwrap-used = \"warn\"\nunwrap_used = \"allow\"\n",
+            "clippy::unwrap_used",
+        ),
+    ] {
+        let dir = scratch(tag);
+        write_clean_repo(&dir, "ratchet", manifest_extra);
+        let out = tops(&["check"], &dir);
+        assert_eq!(out.status.code(), Some(2), "{tag}: {}", text_of(&out));
+        assert!(text_of(&out).contains(row), "{tag}: {}", text_of(&out));
+    }
 }
 
 fn tops_at(args: &[&str], cwd: &Path, path: &Path) -> std::process::Output {
@@ -361,25 +521,36 @@ fn tops_at_env(
 }
 
 #[test]
-fn the_group_added_lints_need_all_or_their_own_entry() {
-    let dir = scratch("group-added-missing");
+fn an_all_member_the_table_does_not_name_is_not_required() {
+    // `ptr_arg` and `too_many_arguments` are members of `clippy::all` that
+    // the table does not name: the table's own rows are the required set.
+    let dir = scratch("group-member-absent");
     write_min_repo(&dir, "ratchet", "");
     lints::write_named_table(&dir);
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("[lints.clippy]\n", "[lints.clippy]\nall = \"warn\"\n"),
+    )
+    .expect("all warn");
     let out = tops(&["check"], &dir);
-    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
-    assert!(text_of(&out).contains("ptr_arg"), "{}", text_of(&out));
+    assert!(out.status.success(), "{}", text_of(&out));
 
-    let supplied = scratch("group-added-all");
+    let supplied = scratch("group-member-named");
     write_min_repo(&supplied, "ratchet", "");
     lints::write_named_table(&supplied);
     let manifest = fs::read_to_string(supplied.join("Cargo.toml")).expect("manifest");
     fs::write(
         supplied.join("Cargo.toml"),
-        manifest.replace("[lints.clippy]\n", "[lints.clippy]\nall = \"warn\"\n"),
+        manifest.replace(
+            "[lints.clippy]\n",
+            "[lints.clippy]\nall = \"warn\"\nptr_arg = \"allow\"\n",
+        ),
     )
-    .expect("all warn");
+    .expect("ptr_arg allow");
     let out = tops(&["check"], &supplied);
     assert!(out.status.success(), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("ptr_arg"), "{}", text_of(&out));
 }
 
 #[test]

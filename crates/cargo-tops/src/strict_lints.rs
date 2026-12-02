@@ -17,6 +17,7 @@ pub(crate) struct Diag {
 /// Lints `clippy::all` turns on that this kit also configures.
 /// `too_many_lines` is pedantic and `cognitive_complexity` is nursery, so
 /// `all` does not enable them. Name those in the table, or drop their keys.
+#[cfg(test)]
 pub(crate) const ALL_GROUP_LINTS: [&str; 2] = ["too_many_arguments", "ptr_arg"];
 
 /// Which tool table a row lives in.
