@@ -1029,7 +1029,7 @@ fn single_deny_site(ctx: &Ctx) -> Choice {
 /// rustc groups. `warnings` is the only one that holds every lint set to
 /// warn; a group holds the table lints its listing names, and a name here is
 /// a group that may hold none.
-const GROUP_NAMES: [&str; 24] = [
+const GROUP_NAMES: [&str; 23] = [
     "warnings",
     "all",
     "cargo",
@@ -1053,7 +1053,6 @@ const GROUP_NAMES: [&str; 24] = [
     "rust-2024-compatibility",
     "unknown-or-malformed-diagnostic-attributes",
     "unused",
-    "unexpected-cfgs",
 ];
 
 /// Clippy's group membership for every lint the strict table turns on, and
@@ -1445,12 +1444,18 @@ enum Cover {
 }
 
 fn cover(name: &str, lint: &str, full: &str) -> Option<Cover> {
-    if name == lint || name == full {
+    // rustc and clippy treat `-` and `_` as the same character in a lint name:
+    // `-A clippy::unwrap-used` lowers `unwrap_used`, and `-A rust-2018-idioms`
+    // lowers `rust_2018_idioms`. `lint` is the table's snake-case spelling and
+    // `full` its `clippy::` form, so both sides are normalised once.
+    let as_written = name.replace('-', "_");
+    let bare = name.strip_prefix("clippy::").unwrap_or(name);
+    if as_written == full || bare.replace('-', "_") == lint {
         return Some(Cover::Exact);
     }
-    let group = name.strip_prefix("clippy::").unwrap_or(name);
-    if GROUP_NAMES.contains(&group) {
-        return group_member(group, lint).then_some(Cover::Group);
+    let group = bare.replace('_', "-");
+    if GROUP_NAMES.contains(&group.as_str()) {
+        return group_member(&group, lint).then_some(Cover::Group);
     }
     if known_lint(name) {
         return None;
@@ -1682,7 +1687,18 @@ pub(crate) fn manifest_level(
 /// `{ level = ... }`. `workspace_table` hands out the `[lints]` table itself,
 /// so this reader serves both a manifest's own table and a workspace's.
 pub(crate) fn table_level(lints: Option<&toml::Table>, tool: &str, name: &str) -> Option<String> {
-    level_of(lints?.get(tool)?.get(name)?)
+    // A key is matched under either spelling: `missing-docs` and `missing_docs`
+    // name the same lint, and so do `rust-2018-idioms` and `rust_2018_idioms`.
+    // Cargo accepts both spellings in one table, so a row held at `allow` in
+    // one spelling and `warn` in the other is the lower level: the floor takes
+    // the lowest rank it finds.
+    let entries = lints?.get(tool)?.as_table()?;
+    let want = name.replace('-', "_");
+    entries
+        .iter()
+        .filter(|(key, _)| key.replace('-', "_") == want)
+        .filter_map(|(_, value)| level_of(value))
+        .min_by_key(|level| level_rank(level))
 }
 
 /// A manifest entry's level: a bare string, or the `level` of an inline table

@@ -68,7 +68,6 @@ pub(crate) fn table_rows(table: &str, class: ClassLints) -> Vec<TableRow> {
 /// included only for a library. `all` at warn, deny or forbid also enables the
 /// threshold lints the kit configures.
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) fn enabled_clippy_lints(table: &str, class: ClassLints) -> BTreeSet<String> {
     let mut enabled: BTreeSet<String> = table_rows_in(table)
         .into_iter()
