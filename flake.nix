@@ -1,5 +1,5 @@
 {
-  description = "Rust-TOPS kit overlay: cargo-tops, the Bend2 laws pack, and (Linux) the pinned Bend that judges the protocol 1.1.0 laws layer.";
+  description = "Rust-TOPS kit overlay: cargo-tops and the table of the laws its laws layer judges.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -30,17 +30,6 @@
           inherit system;
           overlays = [ self.overlays.default ];
         };
-
-      # What scripts/bend-gate.sh reads, so that only a change to these rebuilds its checks.
-      bendSources = lib.fileset.toSource {
-        root = ./.;
-        fileset = lib.fileset.unions [
-          ./laws/LAWS.bend
-          ./laws/NAMES
-          ./laws/PROOF.bend
-          ./laws/bend.lock
-        ];
-      };
     in
     {
       overlays.default = import ./nix/overlay.nix;
@@ -53,9 +42,6 @@
         {
           inherit (pkgs) cargo-tops rust-tops-laws;
           default = pkgs.cargo-tops;
-        }
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          inherit (pkgs) rust-tops-bend;
         }
       );
 
@@ -80,8 +66,7 @@
               pkgs.cargo
               pkgs.clippy
               pkgs.rustfmt
-            ]
-            ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.rust-tops-bend;
+            ];
           };
         }
       );
@@ -96,32 +81,17 @@
             cargo-tops = self.packages.${system}.cargo-tops;
             rust-tops-laws = self.packages.${system}.rust-tops-laws;
 
-            # Fast local check. Not a proof. CI never treats this name as one.
-            law-catalog-names = pkgs.runCommand "rust-tops-law-catalog-names" { } ''
-              set -eu
-              export BEND_GATE_NAMES_ONLY=1
-              export RUST_TOPS_ROOT=${bendSources}
-              bash ${./scripts/bend-gate.sh}
-              echo ok >"$out"
-            '';
-          }
-          // lib.optionalAttrs (system == "x86_64-linux" || system == "aarch64-linux") {
-            # Real proof. Darwin has no bend-proof attr: the Bun binary was not
-            # verified inside the Nix darwin sandbox, and a names-only pass must
-            # not wear this name. No GitHub job runs `nix flake check`.
-            # nix/bend.nix holds the pin (laws/bend.lock sha256, patchelf).
-            bend-proof = pkgs.runCommand "rust-tops-bend-proof" { } ''
-              set -eu
-              export HOME=$TMPDIR
-              mkdir -p "$HOME/.bend"
-              cp -a ${pkgs.rust-tops-bend}/bin ${pkgs.rust-tops-bend}/bend2 ${pkgs.rust-tops-bend}/guide "$HOME/.bend/"
-              chmod -R u+w "$HOME/.bend"
-              export PATH="$HOME/.bend/bin:$PATH"
-              export BEND_NO_TELEMETRY=1
-              export RUST_TOPS_ROOT=${bendSources}
-              bash ${./scripts/bend-gate.sh}
-              echo ok >"$out"
-            '';
+            # Fast local check that the shipped table names the laws of
+            # laws/NAMES, in order. lean-spec is what checks the spec.
+            law-catalog-names =
+              pkgs.runCommand "rust-tops-law-catalog-names" { nativeBuildInputs = [ pkgs.jq ]; }
+                ''
+                  set -eu
+                  pack=${self.packages.${system}.rust-tops-laws}/share/rust-tops/laws
+                  jq -r '.laws[].law' "$pack/laws.json" >names
+                  diff -u "$pack/NAMES" names
+                  echo ok >"$out"
+                '';
           }
         )
       );

@@ -1,13 +1,14 @@
-# Law pack, gate scripts, and the workflows that run them.
+# Law spec and tables, the judge, scripts, and the workflows that run them.
 # GitHub ignores a line whose owner lacks write access. The CODEOWNERS
 # errors API must return {"errors": []} before this file is a real gate.
 
 /laws/**                                   @VirtualMachinist @NebuHedron
+/spec/                                     @VirtualMachinist @NebuHedron
+/conformance/                              @VirtualMachinist @NebuHedron
 /rust-tops.lock                            @VirtualMachinist @NebuHedron
-/crates/cargo-tops/templates/LAWS.bend     @VirtualMachinist @NebuHedron
+/crates/cargo-tops/templates/laws.json     @VirtualMachinist @NebuHedron
+/crates/cargo-tops/templates/laws.json.sha256 @VirtualMachinist @NebuHedron
 /crates/cargo-tops/src/profiles.rs         @VirtualMachinist @NebuHedron
-/crates/cargo-tops/templates/bend.lock     @VirtualMachinist @NebuHedron
-/crates/cargo-tops/templates/fetch-bend.sh @VirtualMachinist @NebuHedron
 /crates/cargo-tops/src/laws.rs             @VirtualMachinist @NebuHedron
 /crates/cargo-tops/src/facts.rs            @VirtualMachinist @NebuHedron
 /scripts/                                  @VirtualMachinist @NebuHedron

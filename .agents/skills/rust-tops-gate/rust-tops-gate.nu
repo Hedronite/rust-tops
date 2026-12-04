@@ -48,8 +48,6 @@ def remedy-law [status: string, verdict: string, code: string] {
     "the law was not checked. It is not a pass. Read reason in report.json. If the runner has no fact for that law, leave it. Do not edit the pinned kit files and do not encode it as Allow."
   } else if $verdict == "Refuse" {
     "read that law in rust-tops/report.json and fix the fact it read. Do not edit the pinned kit files."
-  } else if $verdict == "unreported" {
-    "unreported is not a pass. bend stops at the first refusal. Read rust-tops/report.json."
   } else {
     "the law is not a passing checked verdict. Read rust-tops/report.json. Do not count it as a pass."
   }
