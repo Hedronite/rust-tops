@@ -1,6 +1,6 @@
 # Adopt the rust-tops floor
 
-Floor for a workspace that adopts protocol 1.4.0 with `cargo-tops` 0.5.0. Coverage, CRAP, mutants, and Bend stay optional.
+Floor for a workspace that adopts protocol 1.4.0 with `cargo-tops` 0.5.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
 
 ## Floor
 
@@ -14,11 +14,11 @@ These five are mandatory CI jobs:
 
 ## Opt-in layers
 
-Coverage, CRAP, mutants, and Bend laws are advisory. Do not add a line floor, a CRAP threshold, or a mutation kill-rate gate. A job that only checks a report file is nonempty may stay. Do not add `--fail-under-lines`.
+Coverage, CRAP, mutants, and the `laws` layer are advisory. Do not add a line floor, a CRAP threshold, or a mutation kill-rate gate. A job that only checks a report file is nonempty may stay. Do not add `--fail-under-lines`.
 
 From `cargo-tops` 0.4.0, `cargo tops gate` enforces the `gates.coverage` floors and the CRAP threshold and baseline of `rust-tops.yaml` whenever the `coverage` or `crap` layer is enabled. To keep a layer advisory, leave it `enabled: false`. To turn it on, record a baseline first (`cargo tops gate`, then `cargo tops crap-baseline`) at a tracked `gates.crap.baseline`.
 
-Do not enable the `laws` layer. `cargo tops init` turns that layer on and fetches Bend. Do not run `init` at the root of a multi-class workspace. If a crate file already has `laws`, leave `enabled: false`.
+Do not enable the `laws` layer. Plain `cargo tops init` writes it disabled; do not pass `--laws`. Do not run `init` at the root of a multi-class workspace. If a crate file already has `laws`, leave `enabled: false`.
 
 ## Class map
 
@@ -26,7 +26,7 @@ One `rust-tops.yaml` per crate, protocol 1.4.0, beside that crate. The repo root
 
 `crate.msrv` is that repo's own MSRV. Do not set a product toolchain to 1.99.1. That version is only the compiler that builds `cargo-tops`.
 
-`parser-codec` stays only where the crate is a parser and Bend stays off. Turning Bend on for that class demands a fuzz job.
+`parser-codec` stays only where the crate is a parser and the `laws` layer stays off. Turning the `laws` layer on for that class demands a fuzz job.
 
 ## cargo-tops pin
 

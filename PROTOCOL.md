@@ -11,7 +11,7 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 
 ---
 
-> **Bend laws:** 1.1.0 adds the `laws` layer (§3.1). It checks the crate's own files and gate reports against the Bend law pack `LAWS.bend`. [`BEND2-INTEGRATION.md`](BEND2-INTEGRATION.md) lists the candidate laws and their sources.
+> **Laws:** 1.1.0 adds the `laws` layer (§3.1). It checks the crate's own files and gate reports against 53 laws, written in Lean in [`spec/Laws.lean`](spec/Laws.lean) and judged by `cargo tops`.
 
 > **1.2.0:** states what the CRAP thresholds apply to and how the gate holds existing code (§2.1), when an exhaustive dispatch `match` takes an exemption instead of a split (§2.2), how `max_fn_cc` relates to the CRAP threshold (§5.6), how the gate judges the coverage floors (§7.5) and the CRAP baseline (§16), how exemptions are matched (§19), and the `RUST-TOPS.md` record every adopting repo keeps (§14.4). No default threshold and no part of the CRAP formula changed.
 
@@ -19,7 +19,7 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 
 > **1.4.0:** makes the gate pass a layer only on evidence from the run: the mutation base comes from `--base`, `gates.base_ref` or `origin/HEAD`, and a missing base fails under CI (§8.3); a credited `property` or `acceptance` layer needs a matching passed test (§6.5.1); an expired exemption fails the gate for every layer, and survivors are judged per function (§19); a pinned tool at another version fails its layer with exit 3, and `cargo tops lock` checks and writes the pins (§14.5). The schema adds `gates.base_ref`, `gates.property.test_filter` and `gates.acceptance`. No default threshold and no part of the CRAP formula changed.
 
-> **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2), then the lint ratchet: `lints` and `suppressions` sections, the suppression census (§16.3), the strict-table lint floor (§2.3) and the `tops-strict` table in `init` (§5.7). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
+> **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2), then the lint ratchet: `lints` and `suppressions` sections, the suppression census (§16.3), the strict-table lint floor (§2.3) and the `tops-strict` table in `init` (§5.7). `cargo tops` itself judges the `laws` layer, from the table the Lean spec writes (§3.1). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -208,7 +208,7 @@ Every behavior that ships must be justified by the **lowest layer that can actua
 | 0 | `doc` | Do public examples compile and hold? | every PR |
 | 0 | `coverage` | Did tests reach the production regions we claim? | every PR |
 | 0 | `crap` | Is untested complexity leaking in? | every PR |
-| 0 | `laws` | Do the facts in this crate's files and gate reports clear the Bend law pack? | every PR |
+| 0 | `laws` | Do the facts in this crate's files and gate reports clear the laws? | every PR |
 | 0 | `security-advisory` | Did we pick up a known-bad crate? | every PR |
 | 1 | `integration` | Do crate-public seams work together? | every PR |
 | 1 | `acceptance` | Does the named user/oracle behavior hold? | every PR for changed journeys |
@@ -229,13 +229,19 @@ Every behavior that ships must be justified by the **lowest layer that can actua
 
 ### 3.1 The `laws` layer (since 1.1.0)
 
-`LAWS.bend` states each law as a verdict function over a small case type. The layer has three parts:
+A law is a verdict function over a small case type: it answers each case with `Allow`, `Ack` or `Refuse`. There are 53, written as data in [`spec/Laws.lean`](spec/Laws.lean) in the order of [`laws/NAMES`](laws/NAMES). A hard law answers its forbidden case with `Refuse`, a soft law with `Ack`. [`spec/Gen.lean`](spec/Gen.lean) writes every case and its verdict to [`conformance/laws.json`](conformance/laws.json), and `cargo tops` is built with a copy of that table. The layer has three parts:
 
-1. **Case.** For each law, the runner reads one fact from the crate's files (for example `rust-tops.yaml`, `Cargo.toml`, `rust-toolchain.toml`, `.github/workflows/`, `Cargo.lock`) or from the reports this gate run wrote. From that fact it picks one constructor of the law's case type. A law with no readable fact is reported `not-evaluated`. It is never encoded as `Allow`, and a report may not call it a pass.
-2. **Judge.** The runner writes the chosen cases as one Bend program that imports `LAWS.bend`. Its obligation is that each verdict is not `Refuse`. `bend` checks that program. The runner keeps no verdict table of its own.
-3. **Outcome.** A `Refuse` fails the run. An `Ack` is recorded and does not fail. A missing `bend`, or one that does not report the locked version, fails the run (H-37 `missing_tool_not_green`).
+1. **Case.** For each law that has a fact reader, the runner reads one fact from the crate's files (for example `rust-tops.yaml`, `Cargo.toml`, `rust-toolchain.toml`, `.github/workflows/`, `Cargo.lock`), from local `git`, or from this gate run and its reports. From that fact it picks one case of the law. A law with no reader, or with nothing to read on this run, is reported `not-evaluated`. It is never encoded as `Allow`, and a report may not call it a pass.
+2. **Judge.** `cargo tops` looks the case up in its table. It writes and runs no judge program, fetches nothing, and needs no network for this layer. The layer runs after the other layers.
+3. **Outcome.** The layer fails when any evaluated law is `Refuse`, and the problem line names every law that refused. An `Ack` is recorded and never fails. A `not-evaluated` law is reported and not judged, so a run with no evaluated `Refuse` passes the layer.
 
-The judge is the Bend release pinned in `laws/bend.lock`, fetched by `scripts/fetch-bend.sh` with a sha256 check. The fetch runs only when that release is absent. No law may claim to see author intent. `evidence_not_self_served` stays `not-evaluated` until a written pattern exists for it.
+No law may claim to see author intent. `evidence_not_self_served` stays `not-evaluated` until a written pattern exists for it.
+
+**Report.** The layer writes `rust-tops/cases.json` under the Cargo target directory: `protocol_layer` (`laws`), `judge` (`cargo-tops <version>`), `table_sha256` (the SHA-256 of the table it judged by), `passed`, and `laws`, one entry per law in table order. Each entry has `law`, `status` (`checked` or `not-evaluated`), `case`, `read`, `verdict` and `reason_code`; a checked law adds `verdict_fn`, and one not checked adds a `reason`. When the layer is judged, `report.json` `laws` lists the same status, verdict and reason code for each law; otherwise it is empty.
+
+**Instance.** The layer is `{ id: laws, tier: 0 }`; `cargo tops init` writes it with `runner: cargo-tops` and `enabled: false`, and `cargo tops init --laws` writes it `enabled: true`. Neither writes a law file. The schema requires `runner`, and its value does not choose another judge. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and an enabled layer that says it adds a warning, on stdout and in `report.json` `warnings`, that this runner is retired.
+
+An adopter's gate runs no Lean. This repository checks the spec and the table in CI ([`spec/README.md`](spec/README.md)).
 
 ---
 
@@ -927,7 +933,7 @@ This is the entire process cage. Do not add more stages unless a layer in §3 is
 
 ### 14.3 `AGENTS.md`
 
-`cargo tops init` writes `AGENTS.md`. That file is the maintained harness for protocol 1.5.0. The agent runs `cargo tops check`, then `cargo tops gate`. A Bend `Refuse` fails the run. `not-evaluated` is never a pass. Read `rust-tops/cases.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when it is set, otherwise `cargo metadata`'s `target_directory`). Do not edit `LAWS.bend`, `laws/bend.lock`, or `scripts/fetch-bend.sh` to get a green gate. Do not pass `--fail-under-lines` unless the class floor says so and the LCOV is already nonempty.
+`cargo tops init` writes `AGENTS.md`. That file is the maintained harness for protocol 1.5.0. The agent runs `cargo tops check`, then `cargo tops gate`. A `Refuse` fails the `laws` layer. `not-evaluated` is never a pass. Read `rust-tops/report.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when it is set, otherwise `cargo metadata`'s `target_directory`). Do not turn the `laws` layer off to get a green gate. Do not pass `--fail-under-lines` unless the class floor says so and the LCOV is already nonempty.
 
 ### 14.4 The adoption record `RUST-TOPS.md` (since 1.2.0)
 
@@ -992,9 +998,6 @@ The reference workflow runs `cargo tops lock --verify` after the tools are insta
 ├── rust-tops.yaml                 # instance of the schema
 ├── rust-tops.lock                 # pinned CLI versions
 ├── rust-toolchain.toml            # channel = crate.msrv
-├── LAWS.bend                      # Bend law pack (laws layer, §3.1)
-├── laws/bend.lock                 # pinned Bend release and sha256
-├── scripts/fetch-bend.sh          # fetches that release
 ├── AGENTS.md
 ├── RUST-TOPS.md                   # adoption record (§14.4)
 ├── clippy.toml
@@ -1020,7 +1023,7 @@ The reference workflow runs `cargo tops lock --verify` after the tools are insta
 
 `RUST-TOPS.md` (the adoption record, §14.4) sits at the repo root beside `AGENTS.md`. A tracked CRAP baseline (§16) is source, and so is the debt ledger `rust-tops-baseline.json` (§16.1, since 1.5.0), which sits beside the instance.
 
-Generated reports (`target/coverage`, mutants scratch, iai output, `target/rust-tops/cases.bend`) are artifacts, not source.
+Generated reports (`target/coverage`, mutants scratch, iai output, `target/rust-tops/cases.json`) are artifacts, not source.
 
 ---
 
@@ -1319,7 +1322,7 @@ This spec is `1.5.0`. Additive layers bump minor. Changing a default threshold o
 
 1.4.0 makes the gate honest about what a pass rests on. The mutation base resolves from `--base`, then `gates.base_ref`, then `origin/HEAD`, and none found fails under CI (§8.3). A credited `property` or `acceptance` layer passes only when the credited run's nextest report holds a matching passed test, found by the new `test_filter` keys (§6.5.1). Every expired exemption fails the gate, and survivors are judged per function (§19). A pinned tool at another version is an environment failure with exit 3, and `cargo tops lock --verify` and `--write` check and record the pins (§14.5). Every change to the schema is additive, so a 1.3.0 instance still validates. A 1.3.0 gate that went green without a base, without a matching test, or past an expiry can now fail until it is fixed. No default threshold and no part of the formula changed.
 
-1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. It then adds the lint ratchet: under `ratchet` and a live `advisory` with a ledger, static-lint counts clippy diagnostics by file and lint code into `lints.json` and censuses the crate's own suppressions into `suppressions.json` (§2.3, §16.3); the ledger's `lints` and `suppressions` objects ratchet those counts, with `regressions` kinds `lints` and `suppressions`, and `baseline`, `--init` and `--check` write, adopt and hold them (§16.1, §16.2). Every instance that sets `enforce` is held to the class-filtered strict table: a missing or lowered row, a group below a row it contains, a lowering rustflag and a lowering `--cap-lints allow` all fail (§2.3). `cargo tops init` merges that table, format-preserving, into the manifest or the workspace root's `[workspace.lints]` (§5.7). No schema key is added for the ratchet: `lints` and `suppressions` were optional objects in `schema/baseline.schema.json` already, and are read now. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. No default threshold and no part of the formula changed.
+1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. It then adds the lint ratchet: under `ratchet` and a live `advisory` with a ledger, static-lint counts clippy diagnostics by file and lint code into `lints.json` and censuses the crate's own suppressions into `suppressions.json` (§2.3, §16.3); the ledger's `lints` and `suppressions` objects ratchet those counts, with `regressions` kinds `lints` and `suppressions`, and `baseline`, `--init` and `--check` write, adopt and hold them (§16.1, §16.2). Every instance that sets `enforce` is held to the class-filtered strict table: a missing or lowered row, a group below a row it contains, a lowering rustflag and a lowering `--cap-lints allow` all fail (§2.3). `cargo tops init` merges that table, format-preserving, into the manifest or the workspace root's `[workspace.lints]` (§5.7). No schema key is added for the ratchet: `lints` and `suppressions` were optional objects in `schema/baseline.schema.json` already, and are read now. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. The `laws` layer is judged by `cargo tops` from the table the Lean spec writes (§3.1): the evaluated laws and the pass rule are as before, `runner` stays a free string, no schema key is added or removed, and a retired runner name is accepted with a warning. `cases.json` names the judge and the table's digest. No default threshold and no part of the formula changed.
 
 ---
 

@@ -101,12 +101,12 @@
             ]
           },
           "argv": {
-            "description": "Each command of the layer, as an argv list, in order.",
+            "description": "Each command of the layer, as an argv list, in order. Empty for the laws layer, which runs no command.",
             "type": "array",
             "items": { "type": "array", "items": { "type": "string" } }
           },
           "tool_version": {
-            "description": "The first line the tool's --version printed; null when not asked or not found.",
+            "description": "The first line the tool's --version printed; null when not asked or not found. For the laws layer, which cargo-tops judges itself, `cargo-tops <version>`, or null when the laws were not judged.",
             "type": ["string", "null"]
           },
           "seconds": { "type": "number", "minimum": 0 },
@@ -131,7 +131,7 @@
     "laws_checked": { "type": "integer", "minimum": 0 },
     "laws_total": { "type": "integer", "minimum": 0 },
     "laws": {
-      "description": "The laws as cases.json has them: the same status, verdict and reason code. Empty when bend did not run.",
+      "description": "The laws as cases.json has them: the same status, verdict and reason code. Empty when the laws were not judged.",
       "type": "array",
       "items": {
         "type": "object",

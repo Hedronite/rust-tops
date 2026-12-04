@@ -32,7 +32,17 @@ cargo tops gate --max-tier 1
 cargo tops baseline --check --base origin/main
 ```
 
-CI runs the same gate in the `tops-gate` job.
+CI runs the same gate in the `tops-gate` job. It is one of six required
+checks of the 16 a pull request runs ([`POLICIES.md`](POLICIES.md)).
+
+## The laws
+
+This instance has the `laws` layer on, with `runner: cargo-tops`. `cargo tops`
+judges it from the table that [`spec/Laws.lean`](spec/Laws.lean) writes to
+[`conformance/laws.json`](conformance/laws.json); the gate runs no Lean for it.
+The `lean-spec` check holds the spec and what it writes, and `law-diff` holds
+the table against a pull request's base ([`laws/README.md`](laws/README.md)).
+Neither of the two is required by branch protection.
 
 ## CRAP baseline
 
@@ -57,7 +67,7 @@ and reviewed like any other change to the gate.
 
 ## The lint ratchet
 
-The same ledger holds the two count sections (PROTOCOL.md §16.1, §16.3): `lints`, the clippy diagnostics by file and lint code, and `suppressions`, this crate's own `#[allow]`/`#[expect]` attributes by lint, its `#[mutants::skip]`, and the `exclude` entries of [`.cargo-crap.toml`](.cargo-crap.toml). At this commit the crate is clean under `--cap-lints warn`, so `lints` is `{}`; `suppressions` records 93 `expect`, 6 `allow` and 1 `exclude` entry, each at the count the census found.
+The same ledger holds the two count sections (PROTOCOL.md §16.1, §16.3): `lints`, the clippy diagnostics by file and lint code, and `suppressions`, this crate's own `#[allow]`/`#[expect]` attributes by lint, its `#[mutants::skip]`, and the `exclude` entries of [`.cargo-crap.toml`](.cargo-crap.toml). At this commit the crate is clean under `--cap-lints warn`, so `lints` is `{}`; `suppressions` records 90 `expect`, 6 `allow` and 1 `exclude` entry, each at the count the census found.
 
 The gate counts both under `ratchet` and fails on a count above its entry or a key with no entry. Only the refresh lowers or removes a count, and only after a passing gate; a justified rise needs a `regressions` record with `kind` `lints` or `suppressions`. `cargo tops baseline --check --base origin/main` holds the whole ledger to its canonical bytes: two-space pretty JSON, LF, sorted keys one per line, one trailing newline, no zero count.
 
