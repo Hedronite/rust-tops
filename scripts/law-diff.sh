@@ -55,15 +55,14 @@ require_commit() {
 require_commit base "$base_sha"
 require_commit head "$head_sha"
 
+# A file a commit does not hold is left out, and the diff refuses the tree.
 extract() {
   sha=$1
   dest=$2
-  mkdir -p "$dest/laws"
-  for rel in laws/LAWS.bend laws/NAMES laws/PROOF.bend; do
+  mkdir -p "$dest/conformance" "$dest/laws"
+  for rel in conformance/laws.json laws/NAMES; do
     if git -C "$root" cat-file -e "$sha:$rel" 2>/dev/null; then
       git -C "$root" show "$sha:$rel" > "$dest/$rel"
-    else
-      : > "$dest/$rel"
     fi
   done
 }

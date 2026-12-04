@@ -10,9 +10,9 @@
 //! is the file read, and `to` lists the hand copies written from it. Sources
 //! are under `crates/cargo-tops/templates/`, except
 //! `schema/rust-tops.schema.json`, which the template vendors,
-//! `conformance/laws.json`, which `spec/Gen.lean` writes and the template
-//! vendors, and `LICENSES/BeautifulRust-MIT.txt`, which the crate package
-//! ships.
+//! `conformance/laws.json`, which `spec/Gen.lean` writes, and its `.sha256`,
+//! both vendored by the template, and `LICENSES/BeautifulRust-MIT.txt`, which
+//! the crate package ships.
 //!
 //! - `sync` rewrites every dest that is missing or differs from its source.
 //! - `sync --check` writes nothing. It exits 1 when a dest is missing, is not
@@ -43,6 +43,8 @@ const SCHEMA: &str = "schema/rust-tops.schema.json";
 const BASELINE_SCHEMA: &str = "schema/baseline.schema.json";
 /// The law table `spec/Gen.lean` writes. The template keeps a byte copy.
 const LAW_TABLE: &str = "conformance/laws.json";
+/// That table's SHA-256, which `scripts/lean-spec-check.sh` writes.
+const LAW_DIGEST: &str = "conformance/laws.json.sha256";
 /// The BeautifulRust MIT text. The crate package ships a byte copy.
 const BEAUTIFULRUST_MIT: &str = "LICENSES/BeautifulRust-MIT.txt";
 /// `schema/` is a source. The kit workflow and the init goldens are not
@@ -269,10 +271,16 @@ fn read_list(root: &Path) -> Result<Vec<Pair>> {
 /// A source is a template, or one of the files the templates vendor.
 fn check_source(source: &str) -> Result<()> {
     inside(source)?;
-    let vendored = [SCHEMA, BASELINE_SCHEMA, LAW_TABLE, BEAUTIFULRUST_MIT];
+    let vendored = [
+        SCHEMA,
+        BASELINE_SCHEMA,
+        LAW_TABLE,
+        LAW_DIGEST,
+        BEAUTIFULRUST_MIT,
+    ];
     if !vendored.contains(&source) && !source.starts_with(TEMPLATES) {
         bail!(
-            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}"
+            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, is {LAW_DIGEST}, or is {BEAUTIFULRUST_MIT}"
         );
     }
     Ok(())

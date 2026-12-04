@@ -1,6 +1,6 @@
-# Ownership guard for the Bend pack. Its own workflow so label events do not
-# re-run rust-tops.yml, and so that workflow's cancel-in-progress cannot
-# cancel this check.
+# Ownership guard for the law table (conformance/laws.json) and laws/NAMES.
+# Its own workflow so label events do not re-run rust-tops.yml, and so that
+# workflow's cancel-in-progress cannot cancel this check.
 # Never pull_request_target. Never workflow_run on PR artifacts.
 name: law-diff
 
@@ -22,6 +22,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # 2026-10-16
         with:
           toolchain: 1.99.1
+      - name: law diff tests
+        run: scripts/test-law-diff.sh
       - name: law diff
         env:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}

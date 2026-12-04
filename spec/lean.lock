@@ -1,0 +1,12 @@
+# The pinned Lean toolchain that checks spec/ and writes the corpora under
+# conformance/. Trust-on-first-use: do not edit a hash without re-downloading
+# that archive and failing the run if it does not match.
+
+[lean.linux-x64]
+version = "4.34.0"
+archive = "lean-4.34.0-linux.tar.zst"
+sha256 = "caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b"
+source_url = "https://github.com/leanprover/lean4/releases/download/v4.34.0/lean-4.34.0-linux.tar.zst"
+verified_on = "2026-10-19 (independent download; sha256 equals the v4.34.0 releases-API digest). Release published 2026-09-14."
+unverified = false
+note = "leanprover/lean4 v4.34.0 linux archive. No elan toolchain install. TOFU pin."
