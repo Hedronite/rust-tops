@@ -898,42 +898,8 @@ fn number_after(line: &str, needle: &str) -> Option<usize> {
     tail.split_whitespace().next()?.parse().ok()
 }
 
-fn stub_bend_allow_all(home: &Path) {
-    let bend_bin = home.join(".bend/bin");
-    fs::create_dir_all(&bend_bin).expect("mkdir .bend/bin");
-    stub(
-        &bend_bin,
-        "bend",
-        "#!/bin/sh\nif [ \"$1\" = version ]; then echo \"bend 2.0.36\"; exit 0; fi\nn=$(grep -c '^law case_' \"$1\" || true)\nout=\"\"\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  out=\"$out${out:+, }LAWS.Allow{}\"\n  i=$((i + 1))\ndone\nprintf '(%s)\\n' \"$out\"\n",
-    );
-}
-
-fn gate_with_home(fixture: &Fixture, home: &Path, args: &[&str]) -> (Output, String) {
-    if !args.contains(&"init") {
-        lints::write_strict_table(&fixture.repo);
-    }
-    let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
-        .arg("gate")
-        .arg("--path")
-        .arg(&fixture.repo)
-        .args(args)
-        .env("PATH", path(fixture))
-        .env("HOME", home)
-        .env_remove("CARGO_TOPS_BEND_PATH")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_STUB_FAIL")
-        .output()
-        .expect("spawn cargo-tops gate");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    (out, text)
-}
-
-fn assert_ok_matches_count(fixture: &Fixture, home: &Path, want_vacuous: usize) {
-    let (out, text) = gate_with_home(fixture, home, &["--base", "HEAD"]);
+fn assert_ok_matches_count(fixture: &Fixture, want_vacuous: usize) {
+    let (out, text) = gate(fixture, &["--base", "HEAD"], None);
     assert_eq!(out.status.code(), Some(0), "{text}");
     let count_line = text
         .lines()
@@ -947,6 +913,10 @@ fn assert_ok_matches_count(fixture: &Fixture, home: &Path, want_vacuous: usize) 
     let ok_passed = number_after(ok_line, "ok: ").expect("ok_passed");
     let vacuous = number_after(ok_line, "passed, ").unwrap_or(0);
     assert_eq!(vacuous, want_vacuous, "{ok_line}");
+    assert!(
+        count_line.ends_with("; laws judged in-process, no command"),
+        "{count_line}"
+    );
     assert_eq!(
         ok_passed + vacuous,
         ran_commands,
@@ -957,18 +927,6 @@ fn assert_ok_matches_count(fixture: &Fixture, home: &Path, want_vacuous: usize) 
 #[test]
 fn ok_count_matches_ran_commands_when_laws_and_vacuous_mutation_run() {
     let fixture = fixture("ok-count-laws");
-    let home = fixture.root.join("home");
-    fs::write(
-        fixture.repo.join("LAWS.bend"),
-        include_str!("../templates/LAWS.bend"),
-    )
-    .expect("write LAWS.bend");
-    fs::create_dir_all(fixture.repo.join("laws")).expect("mkdir laws");
-    fs::write(
-        fixture.repo.join("laws/bend.lock"),
-        include_str!("../templates/bend.lock"),
-    )
-    .expect("write bend.lock");
     enable(&fixture, &["laws"]);
     fs::write(fixture.repo.join("Cargo.lock"), "# lock\n").expect("write Cargo.lock");
     for args in [
@@ -985,10 +943,9 @@ fn ok_count_matches_ran_commands_when_laws_and_vacuous_mutation_run() {
         assert!(out.status.success(), "git {args:?}");
     }
     stub(&fixture.bin, "cargo-mutants", "#!/bin/sh\nexit 0\n");
-    stub_bend_allow_all(&home);
-    assert_ok_matches_count(&fixture, &home, 0);
+    assert_ok_matches_count(&fixture, 0);
     enable(&fixture, &["mutation"]);
-    assert_ok_matches_count(&fixture, &home, 1);
+    assert_ok_matches_count(&fixture, 1);
 }
 
 #[test]

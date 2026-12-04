@@ -1,16 +1,10 @@
 //! `cargo tops gate` with the `laws` layer, against a `cargo tops init` repo.
 //! `init` writes `laws` off (D3); the fixtures that judge laws turn it on.
 //!
-//! `bend` is a POSIX sh stub, as in `scripts/test-bend-gate.sh`. It refuses
-//! exactly the case constructors the fixture's own `LAWS.bend` maps to
-//! `Refuse`, stops at the first one like `bend` does, and otherwise prints
-//! one `Allow{}` per law. Given a file with no `law` (the gate's `main.bend`
-//! after a failed proof), it prints one verdict per call in `main`. Cargo and its plugins are stubs that pass and
-//! leave the artifacts a real run records. Fresh-init fixtures are git repos
-//! with one commit and no remote; the mutation tests add a local `origin`
-//! where a case needs one. The
-//! `#[ignore]` test at the end
-//! swaps the stub for the real pinned Bend; CI runs it in `bend-gate-matrix`.
+//! The laws are judged inside `cargo tops gate`, so no judge is stubbed. Cargo
+//! and its plugins are stubs that pass and leave the artifacts a real run
+//! records. Fresh-init fixtures are git repos with one commit and no remote;
+//! the mutation tests add a local `origin` where a case needs one.
 #![expect(
     clippy::missing_assert_message,
     reason = "this crate already violates the strict table"
@@ -23,6 +17,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use sha2::Digest as _;
 
 /// Every class `cargo tops init --class` offers: one per file in `profiles/`.
 const INIT_CLASSES: [&str; 8] = [
@@ -95,90 +91,6 @@ const PLUGINS: [&str; 6] = [
 /// Enabled layers `init` leaves above the default `--max-tier 1`.
 const ABOVE_TIER_1: &str = "above --max-tier 1, not judged: fuzz, miri, sanitizer, formal-kani, bench-criterion, bench-callgrind, density-audit";
 
-/// Constructors that `LAWS.bend` claims `Refuse` for, from its one-argument
-/// `law` lines.
-fn refused_constructors(pack: &str) -> Vec<String> {
-    let refused: Vec<String> = pack
-        .lines()
-        .filter_map(|line| {
-            let claim = line
-                .trim()
-                .strip_prefix('{')?
-                .strip_suffix(" == Refuse{} : Verdict}")?;
-            let arg = claim.split_once('(')?.1.strip_suffix("{})")?;
-            (!arg.contains(',')).then(|| arg.to_string())
-        })
-        .collect();
-    assert!(
-        refused.len() >= 40,
-        "read only {} refusing laws",
-        refused.len()
-    );
-    refused
-}
-
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-fn bend_stub(pack: &str) -> String {
-    let refused = refused_constructors(pack);
-    let list = refused.join(" ");
-    let arms: String = refused
-        .iter()
-        .map(|ctor| {
-            format!(
-                "    *\"(Laws.{ctor}{{}})) == True{{}}\"*) [ -n \"$refuse\" ] || refuse=$law ;;\n"
-            )
-        })
-        .collect();
-    format!(
-        r#"#!/bin/sh
-if [ -n "${{BEND_STUB_LOG:-}}" ]; then
-  printf '%s\n' "$*" >> "$BEND_STUB_LOG"
-fi
-if [ "$1" = version ]; then
-  echo "bend 2.0.36"
-  exit 0
-fi
-n=0
-law=
-refuse=
-while IFS= read -r line || [ -n "$line" ]; do
-  case $line in
-    "law case_"*)
-      n=$((n + 1))
-      law=${{line#law case_}}
-      law=${{law%:}}
-      ;;
-{arms}  esac
-done < "$1"
-if [ "$n" -eq 0 ]; then
-  refused="{list}"
-  out=
-  for call in $(grep -o 'Laws\.[A-Za-z0-9_]*(Laws\.[A-Za-z0-9_]*{{}})' "$1"); do
-    ctor=${{call#*(Laws.}}
-    ctor=${{ctor%%\{{*}}
-    case " $refused " in
-      *" $ctor "*) out="$out${{out:+, }}LAWS.Refuse{{}}" ;;
-      *) out="$out${{out:+, }}LAWS.Allow{{}}" ;;
-    esac
-  done
-  printf '(%s)\n' "$out"
-  exit 0
-fi
-if [ -n "$refuse" ]; then
-  printf 'SOME PROOFS FAIL\nLocation: case_%s\n' "$refuse"
-  exit 1
-fi
-out=
-i=0
-while [ "$i" -lt "$n" ]; do
-  out="$out${{out:+, }}LAWS.Allow{{}}"
-  i=$((i + 1))
-done
-printf '(%s)\n' "$out"
-"#
-    )
-}
-
 struct Fixture {
     root: PathBuf,
     repo: PathBuf,
@@ -213,7 +125,7 @@ fn init_fixture(name: &str, class: &str) -> Fixture {
     init_with(name, class, &[])
 }
 
-/// `init --laws`: the Bend kit is on disk and the laws layer is on.
+/// `init --laws`: the laws layer is on.
 fn init_fixture_laws(name: &str, class: &str) -> Fixture {
     init_with(name, class, &["--laws"])
 }
@@ -256,9 +168,6 @@ fn init_with(name: &str, class: &str, extra: &[&str]) -> Fixture {
     for plugin in PLUGINS {
         stub(&fixture.bin, plugin, "#!/bin/sh\nexit 0\n");
     }
-    // No test fetches Bend from the network: a gate that falls through to
-    // `fetch-bend.sh` fails at once instead of downloading.
-    stub(&fixture.bin, "curl", "#!/bin/sh\nexit 22\n");
     fixture
 }
 
@@ -569,74 +478,29 @@ fn count(text: &str) -> (usize, usize) {
     (ran, of)
 }
 
-/// The proof refuses `clippy_toolchain_pinned` and stops there, as `bend`
-/// does.
-const PROOF_REFUSES_CLIPPY: &str = r#"  printf 'SOME PROOFS FAIL\nLocation: case_clippy_toolchain_pinned\n'
-  exit 1"#;
-
-/// One `Allow{}` per verdict call in the file.
-const PRINT_ALL_ALLOW: &str = r#"out=
-for call in $(grep -o 'Laws\.[A-Za-z0-9_]*(Laws\.[A-Za-z0-9_]*{})' "$1"); do
-  out="$out${out:+, }LAWS.Allow{}"
-done
-printf '(%s)\n' "$out""#;
-
-/// A `bend` that answers `cases.bend` with the sh lines `proof` and any
-/// other file (the gate's `main.bend`) with `print`. It logs every run.
-fn stub_bend_runs(fixture: &Fixture, proof: &str, print: &str) {
-    let body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$BEND_STUB_LOG\"\nif [ \"$1\" = version ]; then echo \"bend 2.0.36\"; exit 0; fi\nif [ \"$1\" = cases.bend ]; then\n{proof}\nfi\n{print}\n"
-    );
-    stub(&fixture.bin, "bend", &body);
-}
-
-/// The file each `bend` run judged, in order, from the stub's log.
-fn bend_runs(fixture: &Fixture) -> Vec<String> {
-    fs::read_to_string(fixture.root.join("bend.log"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| *line != "version")
-        .map(str::to_string)
-        .collect()
-}
-
-fn stub_bend(fixture: &Fixture) {
-    let pack = fs::read_to_string(fixture.repo.join("LAWS.bend")).expect("LAWS.bend");
-    stub(&fixture.bin, "bend", &bend_stub(&pack));
-}
-
 fn unpin_toolchain(fixture: &Fixture) {
     fs::remove_file(fixture.repo.join("rust-toolchain.toml")).expect("remove rust-toolchain.toml");
 }
 
-/// The stub dir, then the inherited `PATH` minus any directory holding a
-/// real `bend`.
-fn path_without_bend(bin: &Path) -> OsString {
+/// The stub dir, then the inherited `PATH`.
+fn stub_path(bin: &Path) -> OsString {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(bin.to_path_buf())
-        .chain(std::env::split_paths(&inherited).filter(|dir| !dir.join("bend").exists()));
+    let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&inherited));
     std::env::join_paths(dirs).expect("join PATH")
 }
 
 /// The stub dir, then the inherited `PATH` minus any directory holding a
-/// real `bend`, `cargo` or plugin, so a stub removed from `bin` is absent.
+/// real `cargo` or plugin, so a stub removed from `bin` is absent.
 fn path_with_only_stubs(bin: &Path) -> OsString {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let real = |dir: &PathBuf| {
-        ["bend", "cargo", "kani"]
+        ["cargo", "kani"]
             .iter()
             .chain(PLUGINS.iter())
             .any(|name| dir.join(name).exists())
     };
     let dirs = std::iter::once(bin.to_path_buf())
         .chain(std::env::split_paths(&inherited).filter(|dir| !real(dir)));
-    std::env::join_paths(dirs).expect("join PATH")
-}
-
-/// The stub dir, then the inherited `PATH` with its real `bend`.
-fn path_with_bend(bin: &Path) -> OsString {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&inherited));
     std::env::join_paths(dirs).expect("join PATH")
 }
 
@@ -660,8 +524,7 @@ fn gate_with(
     run_gate(cmd)
 }
 
-/// The gate command every test runs. The stub `bend` is on `PATH`, which the
-/// gate reads only with `CARGO_TOPS_BEND_PATH=1`, so that is set.
+/// The gate command every test runs.
 fn gate_command(fixture: &Fixture, path: OsString, cargo_target: Option<&Path>) -> Command {
     lints::write_strict_table(&fixture.repo);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
@@ -669,8 +532,6 @@ fn gate_command(fixture: &Fixture, path: OsString, cargo_target: Option<&Path>) 
         .arg(&fixture.repo)
         .env("PATH", path)
         .env("HOME", &fixture.home)
-        .env("CARGO_TOPS_BEND_PATH", "1")
-        .env("BEND_STUB_LOG", fixture.root.join("bend.log"))
         .env("CARGO_STUB_LOG", fixture.root.join("cargo.log"))
         .env_remove("RUST_TOPS_ROOT")
         // A gate with no mutation base fails under CI; these runs are not CI.
@@ -751,14 +612,12 @@ fn expect_fresh_init_outcomes(class: &str, fixture: &Fixture, text: &str) {
     // Coverage is in range, so its run is the one test run.
     assert_eq!(nextest_runs(fixture), [coverage_run(fixture)], "{class}");
     assert!(
-        text.contains("; unit, integration, property took the coverage run\n"),
+        text.contains("; unit, integration, property took the coverage run"),
         "{class}: {text}"
     );
 }
 
-/// A fresh init repo for `class`, `git init` plus one commit and no remote,
-/// passes `gate` as `init` wrote it. `laws` is off, so the gate neither
-/// fetches nor calls Bend: `curl` fails and `bend` is on no `PATH` entry.
+/// `cargo tops baseline --init` on the fixture.
 fn baseline_init(fixture: &Fixture, path: &std::ffi::OsStr) {
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["baseline", "--init", "--path"])
@@ -783,60 +642,47 @@ fn expect_fresh_init_passes(class: &str) {
         "{class}"
     );
     adopt(&fixture, Origin::None);
-    stub(&fixture.bin, "curl", "#!/bin/sh\nexit 22\n");
-    let p = path_without_bend(&fixture.bin);
+    let p = stub_path(&fixture.bin);
     let _ = gate(&fixture, p.clone());
     baseline_init(&fixture, &p);
     fs::remove_file(fixture.root.join("cargo.log")).ok();
     let (out, text) = gate(&fixture, p);
     assert_eq!(out.status.code(), Some(0), "{class}: {text}");
     expect_fresh_init_outcomes(class, &fixture, &text);
+    assert!(text.contains("took the coverage run\n"), "{class}: {text}");
     assert!(
         text.contains("laws evaluated: 0/53 (laws layer off)"),
         "{class}: {text}"
     );
-    assert!(!text.contains("fetch-bend"), "{class}: {text}");
     assert!(!text.contains("==> [laws]"), "{class}: {text}");
-    assert!(
-        !fixture.home.join(".bend").exists(),
-        "{class}: Bend fetched"
-    );
-    assert!(!fixture.root.join("bend.log").exists(), "{class}: bend ran");
     assert!(
         !fixture.repo.join("target/rust-tops/cases.json").exists(),
         "{class}: laws judged with the layer off"
     );
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// A fresh init repo for `class` with `laws` turned on before the one
 /// commit passes `gate`, and the self-fail laws chose their passing facts.
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-fn expect_fresh_init_with_laws_passes(
-    class: &str,
-    path: impl Fn(&Path) -> OsString,
-    stubbed: bool,
-) {
-    let fixture = init_fixture_laws(&format!("fresh-laws-{class}-{stubbed}"), class);
+fn expect_fresh_init_with_laws_passes(class: &str) {
+    let fixture = init_fixture_laws(&format!("fresh-laws-{class}"), class);
     assert_eq!(
         layer(&yaml_doc(&fixture), "laws")["enabled"],
         true,
         "{class}"
     );
     adopt(&fixture, Origin::None);
-    if stubbed {
-        stub_bend(&fixture);
-    }
-    let p = path(&fixture.bin);
+    let p = stub_path(&fixture.bin);
     let _ = gate(&fixture, p.clone());
     baseline_init(&fixture, &p);
     fs::remove_file(fixture.root.join("cargo.log")).ok();
     let (out, text) = gate(&fixture, p);
     assert_eq!(out.status.code(), Some(0), "{class}: {text}");
     expect_fresh_init_outcomes(class, &fixture, &text);
+    assert!(
+        text.contains("took the coverage run; laws judged in-process, no command\n"),
+        "{class}: {text}"
+    );
     let cases = cases_json(&fixture);
     #[expect(
         clippy::indexing_slicing,
@@ -885,15 +731,19 @@ fn expect_fresh_init_with_laws_passes(
 
 #[test]
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-fn init_writes_the_laws_layer_off_the_bend_kit_only_with_laws_and_the_toolchain_pin() {
+fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin() {
     let fresh = init_fixture("init-fresh", "library-core");
     let with_laws = init_fixture_laws("init-laws", "library-core");
     let doc = yaml_doc(&fresh);
-    for rel in ["LAWS.bend", "laws/bend.lock", "scripts/fetch-bend.sh"] {
-        assert!(!fresh.repo.join(rel).exists(), "plain init wrote {rel}");
-    }
     assert!(fresh.repo.join("rust-tops.lock").is_file());
-    assert_eq!(layer(&yaml_doc(&with_laws), "laws")["enabled"], true);
+    let on = yaml_doc(&with_laws);
+    assert_eq!(
+        (
+            &layer(&on, "laws")["enabled"],
+            &layer(&on, "laws")["runner"]
+        ),
+        (&serde_json::json!(true), &serde_json::json!("cargo-tops"))
+    );
     #[expect(
         clippy::let_underscore_must_use,
         reason = "already in this crate when the strict table was turned on"
@@ -920,7 +770,7 @@ fn init_writes_the_laws_layer_off_the_bend_kit_only_with_laws_and_the_toolchain_
         (
             &serde_json::json!(false),
             &serde_json::json!(0),
-            &serde_json::json!("bend")
+            &serde_json::json!("cargo-tops")
         ),
         "init must write laws off (D3)"
     );
@@ -945,12 +795,6 @@ fn init_writes_the_laws_layer_off_the_bend_kit_only_with_laws_and_the_toolchain_
         serde_json::json!([]),
         "init wrote an exemption"
     );
-    for rel in ["LAWS.bend", "laws/bend.lock", "scripts/fetch-bend.sh"] {
-        assert!(
-            with_laws.repo.join(rel).is_file(),
-            "init --laws did not write {rel}"
-        );
-    }
     let toolchain: toml::Table = fs::read_to_string(with_laws.repo.join("rust-toolchain.toml"))
         .expect("rust-toolchain.toml")
         .parse()
@@ -961,26 +805,6 @@ fn init_writes_the_laws_layer_off_the_bend_kit_only_with_laws_and_the_toolchain_
     )]
     let tops_idx_845_16 = toolchain["toolchain"]["channel"].clone();
     assert_eq!(tops_idx_845_16.as_str(), Some("1.99.1"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(with_laws.repo.join("scripts/fetch-bend.sh"))
-            .expect("stat")
-            .permissions()
-            .mode();
-        assert_ne!(mode & 0o111, 0, "fetch-bend.sh is not executable");
-    }
-}
-
-#[test]
-fn the_stub_refuses_what_the_pack_refuses() {
-    let refused = refused_constructors(include_str!("../templates/LAWS.bend"));
-    for ctor in ["FromImpl", "ClippyUnpinned", "ClassJobMissing", "LockDrift"] {
-        assert!(refused.iter().any(|r| r == ctor), "{ctor}");
-    }
-    for ctor in ["WriteOnlyField", "ClippyPinned", "ClassJobPresent"] {
-        assert!(!refused.iter().any(|r| r == ctor), "{ctor} is not a Refuse");
-    }
 }
 
 #[test]
@@ -993,7 +817,7 @@ fn fresh_init_then_gate_passes_for_every_class() {
 #[test]
 fn fresh_init_with_laws_on_then_gate_passes_for_every_class() {
     for class in INIT_CLASSES {
-        expect_fresh_init_with_laws_passes(class, path_without_bend, true);
+        expect_fresh_init_with_laws_passes(class);
     }
 }
 
@@ -1055,24 +879,25 @@ fn a_layer_that_runs_no_command_makes_the_count_short() {
 }
 
 #[test]
-fn the_bend_run_is_the_laws_layer_s_command() {
-    // Only `laws` is on. Bend ran, so the count is whole; the gate fails on
-    // the law that wants static-lint, not on the count.
+fn the_laws_layer_runs_no_command_and_the_count_says_so() {
+    // Only `laws` is on, with the two layers the class requires. The count is
+    // whole; the gate fails on the law that wants static-lint, not on it.
     let fixture = fixture_with("laws-only", &["laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("count: 3 command(s) ran; 3 of 3 enabled layer(s) at tier <= 1 ran one\n"),
+        text.contains("count: 2 command(s) ran; 3 of 3 enabled layer(s) at tier <= 1 ran one; laws judged in-process, no command\n"),
         "{text}"
     );
     assert!(!text.contains("none ran for"), "{text}");
+    assert!(text.contains("  - laws: refused fmt_is_tier0"), "{text}");
     assert!(
-        text.contains("  - laws: bend refused fmt_is_tier0"),
+        text.contains("fail: 1 problem(s), 2 command(s) run"),
         "{text}"
     );
-    assert!(text.contains("fail: 1 problem(s)"), "{text}");
+    let row = layer_of(&report_json(&fixture), "laws");
+    assert_eq!(at(&row, "/argv"), serde_json::json!([]), "{row}");
 }
 
 /// `doc` at a JSON pointer; `Null` when it is not there.
@@ -1115,104 +940,97 @@ fn expect_laws_match_cases(cases: &serde_json::Value, report: &serde_json::Value
 fn the_report_carries_the_laws_cases_json_holds_and_cases_json_is_unchanged() {
     let fixture = fixture_with("laws-report", &["laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     let cases = cases_json(&fixture);
-    let raw =
-        fs::read_to_string(fixture.repo.join("target/rust-tops/report.json")).expect("report.json");
-    let report: serde_json::Value = serde_json::from_str(&raw).expect("report.json is json");
+    let report = report_json(&fixture);
     expect_laws_match_cases(&cases, &report);
-    let rows = at(&report, "/layers");
-    let row = rows
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| at(row, "/id") == "laws"))
-        .cloned()
-        .unwrap_or_default();
+    let row = layer_of(&report, "laws");
+    let judge = concat!("cargo-tops ", env!("CARGO_PKG_VERSION"));
     assert_eq!(at(&row, "/verdict"), "fail", "{row}");
-    assert_eq!(at(&row, "/tool_version"), at(&cases, "/bend"), "{row}");
+    assert_eq!(at(&row, "/tool_version"), judge, "{row}");
     assert_eq!(at(&report, "/exit_code"), 1);
-    // The Bend input keeps its shape: the keys the laws path always wrote.
-    for key in [
-        "protocol_layer",
-        "bend",
-        "program",
-        "bend_exit",
-        "passed",
-        "laws",
-    ] {
-        assert!(cases.get(key).is_some(), "cases.json lost {key}");
-    }
+    // Who judged, against which table, and the same `passed` and `laws`.
+    let mut keys: Vec<&str> = cases
+        .as_object()
+        .expect("cases object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["judge", "laws", "passed", "protocol_layer", "table_sha256"]
+    );
+    assert_eq!(at(&cases, "/judge"), judge);
+    let table = include_bytes!("../templates/laws.json");
+    assert_eq!(
+        at(&cases, "/table_sha256"),
+        format!("{:x}", sha2::Sha256::digest(table))
+    );
 }
 
 #[test]
 fn a_refusing_case_fails_the_gate() {
     let fixture = fixture("refuse");
     unpin_toolchain(&fixture);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("laws: bend refused clippy_toolchain_pinned"),
+        text.contains("laws: refused clippy_toolchain_pinned (target/rust-tops/cases.json)"),
         "{text}"
     );
-    let program =
-        fs::read_to_string(fixture.repo.join("target/rust-tops/cases.bend")).expect("cases.bend");
-    assert!(program.contains("Laws.clippy_pin_verdict(Laws.ClippyUnpinned{})"));
     let cases = cases_json(&fixture);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_978_16 = cases["passed"].clone();
-    assert_eq!(tops_idx_978_16, false);
+    assert_eq!(at(&cases, "/passed"), false);
     assert_eq!(law(&cases, "clippy_toolchain_pinned")["verdict"], "Refuse");
     assert_eq!(law(&cases, "single_deny_site")["verdict"], "Allow");
-    assert_eq!(bend_runs(&fixture), ["cases.bend", "main.bend"]);
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-fn a_failed_proof_prints_every_refusal() {
-    // Two facts refuse: the toolchain is unpinned (clippy_toolchain_pinned)
-    // and static-lint is off (fmt_is_tier0). The proof stops at the first;
-    // the main.bend run names every one.
-    let fixture = fixture_with("refuse-all", &["laws"]);
-    unpin_toolchain(&fixture);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert_eq!(bend_runs(&fixture), ["cases.bend", "main.bend"]);
-    let cases = cases_json(&fixture);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1001_16 = cases["passed"].clone();
-    assert_eq!(tops_idx_1001_16, false);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let checked: Vec<&serde_json::Value> = cases["laws"]
+/// The checked laws that refused, after asserting every checked law has a
+/// verdict.
+fn refused_laws(cases: &serde_json::Value) -> Vec<String> {
+    let laws = at(cases, "/laws");
+    let checked: Vec<&serde_json::Value> = laws
         .as_array()
         .expect("laws")
         .iter()
-        .filter(|law| law["status"] == "checked")
+        .filter(|law| at(law, "/status") == "checked")
         .collect();
     assert!(
-        checked.iter().all(|law| law["verdict"] != "unreported"),
+        checked.iter().all(|law| matches!(
+            at(law, "/verdict").as_str(),
+            Some("Allow" | "Ack" | "Refuse")
+        )),
         "{cases}"
     );
-    let refused: Vec<&str> = checked
+    checked
         .iter()
-        .filter(|law| law["verdict"] == "Refuse")
-        .map(|law| law["law"].as_str().expect("law name"))
-        .collect();
+        .filter(|law| at(law, "/verdict") == "Refuse")
+        .map(|law| at(law, "/law").as_str().expect("law name").to_string())
+        .collect()
+}
+
+#[test]
+fn every_refusal_is_listed() {
+    // Two facts refuse: the toolchain is unpinned (clippy_toolchain_pinned)
+    // and static-lint is off (fmt_is_tier0).
+    let fixture = fixture_with("refuse-all", &["laws"]);
+    unpin_toolchain(&fixture);
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let cases = cases_json(&fixture);
+    assert_eq!(at(&cases, "/passed"), false);
+    let refused = refused_laws(&cases);
     assert!(refused.len() >= 2, "{refused:?}");
-    assert!(refused.contains(&"clippy_toolchain_pinned"), "{refused:?}");
-    assert!(refused.contains(&"fmt_is_tier0"), "{refused:?}");
-    let failure = format!("  - laws: bend refused {} (", refused.join(", "));
+    assert!(
+        refused.iter().any(|law| law == "clippy_toolchain_pinned"),
+        "{refused:?}"
+    );
+    assert!(
+        refused.iter().any(|law| law == "fmt_is_tier0"),
+        "{refused:?}"
+    );
+    let failure = format!("  - laws: refused {} (", refused.join(", "));
     assert!(text.contains(&failure), "{failure}: {text}");
     for law in &refused {
         assert!(
@@ -1221,103 +1039,19 @@ fn a_failed_proof_prints_every_refusal() {
             "{law}: {text}"
         );
     }
-    assert!(
-        !text.contains("`unreported` laws were not judged"),
-        "{text}"
-    );
 
-    // A second run finds the first run's main.bend, a regular file, and
-    // writes it again: only a link is refused.
-    let (out, again) = gate(&fixture, path_without_bend(&fixture.bin));
+    // A second run writes `cases.json` again and says the same.
+    let (out, again) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{again}");
     assert!(again.contains(&failure), "{failure}: {again}");
-    assert_eq!(
-        bend_runs(&fixture),
-        ["cases.bend", "main.bend", "cases.bend", "main.bend"]
-    );
+    assert_eq!(cases_json(&fixture), cases);
 }
 
 #[test]
-fn the_proof_run_decides_pass_or_fail() {
-    // The proof refuses; main.bend prints only Allow. The gate still fails.
-    let fixture = fixture("proof-decides");
-    stub_bend_runs(&fixture, PROOF_REFUSES_CLIPPY, PRINT_ALL_ALLOW);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert_eq!(bend_runs(&fixture), ["cases.bend", "main.bend"]);
-    assert!(
-        text.contains("laws: bend refused clippy_toolchain_pinned"),
-        "{text}"
-    );
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1065_16 = cases_json(&fixture)["passed"].clone();
-    assert_eq!(tops_idx_1065_16, false);
-}
-
-#[test]
-fn a_print_run_short_of_verdicts_leaves_later_laws_unreported() {
-    // main.bend prints no verdict, so only the proof's refusal is known.
-    let fixture = fixture("print-short");
-    stub_bend_runs(&fixture, PROOF_REFUSES_CLIPPY, "printf '()\\n'");
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert_eq!(bend_runs(&fixture), ["cases.bend", "main.bend"]);
-    assert!(
-        text.contains("laws: bend stops at the first refusal; `unreported` laws were not judged"),
-        "{text}"
-    );
-    let cases = cases_json(&fixture);
-    assert_eq!(law(&cases, "clippy_toolchain_pinned")["verdict"], "Refuse");
-    assert_eq!(law(&cases, "single_deny_site")["verdict"], "unreported");
-}
-
-#[test]
-fn a_passing_proof_that_prints_too_few_verdicts_fails() {
-    let fixture = fixture("proof-short");
-    stub_bend_runs(
-        &fixture,
-        "  printf '(LAWS.Allow{})\\n'\n  exit 0",
-        PRINT_ALL_ALLOW,
-    );
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert_eq!(bend_runs(&fixture), ["cases.bend"]);
-    assert!(
-        text.contains("laws: bend printed 1 verdict(s) for "),
-        "{text}"
-    );
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1104_16 = cases_json(&fixture)["passed"].clone();
-    assert_eq!(tops_idx_1104_16, false);
-}
-
-#[test]
-fn a_failed_proof_with_no_checked_law_runs_bend_once() {
-    // A pack with no law: nothing to print, so no main.bend run.
-    let fixture = fixture("no-law");
-    fs::write(fixture.repo.join("LAWS.bend"), "# no law\n").expect("write LAWS.bend");
-    stub_bend_runs(&fixture, "  exit 1", PRINT_ALL_ALLOW);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert_eq!(bend_runs(&fixture), ["cases.bend"]);
-    assert!(text.contains("laws: bend exited"), "{text}");
-}
-
-#[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn a_non_refusing_case_passes_and_lists_not_evaluated_laws() {
     let fixture = fixture("allow");
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
-    // A passing proof is the only run: no main.bend.
-    assert_eq!(bend_runs(&fixture), ["cases.bend"]);
     let cases = cases_json(&fixture);
     #[expect(
         clippy::indexing_slicing,
@@ -1342,12 +1076,7 @@ fn a_non_refusing_case_passes_and_lists_not_evaluated_laws() {
         law(&cases, "clippy_toolchain_pinned")["reason_code"],
         serde_json::Value::Null
     );
-    let program =
-        fs::read_to_string(fixture.repo.join("target/rust-tops/cases.bend")).expect("cases.bend");
-    assert!(
-        !program.contains("evidence_verdict"),
-        "a not-evaluated law reached the program"
-    );
+    assert_eq!(evidence.get("verdict_fn"), None, "{evidence}");
     assert!(
         text.contains("not-evaluated (not checked, not passed)"),
         "{text}"
@@ -1542,65 +1271,77 @@ fn a_property_filter_that_matches_nothing_fails() {
     assert!(!text.contains("\nok: "), "{text}");
 }
 
+/// An instance that still says `runner: bend` is judged like any
+/// other. Nothing named for the old judge is run, and the report says the
+/// runner is retired.
 #[test]
-fn a_path_bend_runs_only_when_opted_in_and_the_log_names_it() {
-    let fixture = fixture_with("path-bend", &["laws"]);
+fn a_retired_runner_warns_and_is_judged_natively() {
+    let fixture = fixture("retired");
+    let called = fixture.root.join("called.log");
+    let log = format!("#!/bin/sh\necho \"$0\" >> '{}'\nexit 1\n", called.display());
+    stub(&fixture.bin, "bend", &log);
+    stub(&fixture.bin, "curl", &log);
+    fs::create_dir_all(fixture.repo.join("scripts")).expect("mkdir scripts");
+    stub(&fixture.repo.join("scripts"), "fetch-bend.sh", &log);
+    let runner = |value: &str| {
+        edit_yaml(&fixture, |doc| {
+            for layer in doc["layers"].as_array_mut().expect("layers") {
+                if layer["id"] == "laws" {
+                    layer["runner"] = serde_json::Value::from(value);
+                }
+            }
+        });
+    };
+    let warning = "warning: layer laws names `runner: bend`, which is retired: cargo-tops judges the laws itself; set `runner: cargo-tops`";
+    // A git work tree: the census then warns of nothing else.
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
-    stub(&fixture.bin, "curl", "#!/bin/sh\nexit 22\n");
-    let mut cmd = gate_command(&fixture, path_without_bend(&fixture.bin), None);
-    cmd.env_remove("CARGO_TOPS_BEND_PATH");
-    let (out, text) = run_gate(cmd);
-    assert_eq!(out.status.code(), Some(3), "{text}");
-    assert!(
-        text.contains("laws: scripts/fetch-bend.sh failed"),
-        "{text}"
-    );
-    assert!(!text.contains("bend PATH fallback"), "{text}");
-    assert!(bend_runs(&fixture).is_empty(), "{:?}", bend_runs(&fixture));
 
-    let (_, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert!(
-        text.contains(&format!(
-            "laws: bend PATH fallback {}\n",
-            fixture.bin.join("bend").display()
-        )),
-        "{text}"
-    );
+    runner("bend");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("{warning}\n")), "{text}");
+    let report = report_json(&fixture);
+    assert_eq!(at(&report, "/warnings"), serde_json::json!([warning]));
+    assert_eq!(at(&layer_of(&report, "laws"), "/verdict"), "pass");
+    assert_eq!(at(&cases_json(&fixture), "/passed"), true);
+    assert!(!called.exists(), "{:?}", fs::read_to_string(&called));
+
+    runner("cargo-tops");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(!text.contains("which is retired"), "{text}");
     assert_eq!(
-        bend_runs(&fixture).first().map(String::as_str),
-        Some("cases.bend")
+        at(&report_json(&fixture), "/warnings"),
+        serde_json::Value::Null
     );
 }
 
 #[test]
-fn a_failed_fetch_fails_the_gate() {
-    let fixture = fixture("fetch");
-    stub(&fixture.bin, "curl", "#!/bin/sh\nexit 22\n");
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
-    assert_eq!(out.status.code(), Some(3), "{text}");
+fn a_workflow_that_does_not_parse_leaves_its_laws_not_evaluated() {
+    let fixture = fixture("broken-workflow");
+    fs::write(
+        fixture.repo.join(".github/workflows/rust-tops.yml"),
+        "jobs: [unclosed\n",
+    )
+    .expect("write workflow");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let cases = cases_json(&fixture);
+    let msrv = law(&cases, "msrv_enforced");
+    assert_eq!(msrv["status"], "not-evaluated", "{msrv}");
+    assert_eq!(msrv["verdict"], serde_json::Value::Null, "{msrv}");
+    assert_eq!(msrv["reason_code"], "run_dependent", "{msrv}");
     assert!(
-        text.contains(
-            "sh scripts/fetch-bend.sh (Bend 2.0.36 from laws/bend.lock is not installed)"
-        ),
-        "{text}"
+        msrv["reason"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("workflow did not parse: ")),
+        "{msrv}"
     );
-    assert!(
-        text.contains("laws: scripts/fetch-bend.sh failed"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("==> [static-lint]"),
-        "layers ran before the judge was installed: {text}"
-    );
-    assert!(
-        !fixture.home.join(".bend").exists(),
-        "a failed fetch left $HOME/.bend"
-    );
+    assert_eq!(at(&cases, "/passed"), true);
 }
 
 #[test]
-fn a_disabled_laws_layer_never_calls_bend() {
+fn a_disabled_laws_layer_judges_nothing() {
     let fixture = fixture("off");
     assert_eq!(layer(&yaml_doc(&fixture), "laws")["enabled"], true);
     edit_yaml(&fixture, |doc| {
@@ -1610,23 +1351,18 @@ fn a_disabled_laws_layer_never_calls_bend() {
             }
         }
     });
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
         text.contains("laws evaluated: 0/53 (laws layer off)"),
         "{text}"
     );
-    assert!(
-        !fixture.root.join("bend.log").exists(),
-        "bend was called with laws off"
-    );
+    assert!(!text.contains("==> [laws]"), "{text}");
+    assert!(!text.contains("judged in-process"), "{text}");
     // The gate still writes its report; nothing of the laws layer is there.
     let report = fixture.repo.join("target/rust-tops");
     assert!(report.join("report.json").is_file());
-    for laws_file in ["cases.bend", "cases.json", "LAWS.bend"] {
-        assert!(!report.join(laws_file).exists(), "{laws_file}");
-    }
+    assert!(!report.join("cases.json").exists());
 }
 
 #[test]
@@ -1679,9 +1415,8 @@ fn a_disabled_layer_is_printed_as_not_run() {
 #[test]
 fn laws_report_follows_cargo_target_dir() {
     let fixture = fixture("target-dir");
-    stub_bend(&fixture);
     let custom = fixture.root.join("custom-target");
-    let (out, text) = gate_at(&fixture, path_without_bend(&fixture.bin), Some(&custom));
+    let (out, text) = gate_at(&fixture, stub_path(&fixture.bin), Some(&custom));
     assert_eq!(out.status.code(), Some(0), "{text}");
     let cases = custom.join("rust-tops/cases.json");
     assert!(
@@ -1703,12 +1438,11 @@ fn laws_report_follows_cargo_target_dir() {
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     let fixture = fixture_with("artifact-dir", &["static-lint", "coverage", "crap", "laws"]);
-    stub_bend(&fixture);
     let custom = fixture.root.join("custom-target");
-    let (out, text) = gate_at(&fixture, path_without_bend(&fixture.bin), Some(&custom));
+    let (out, text) = gate_at(&fixture, stub_path(&fixture.bin), Some(&custom));
     assert_eq!(out.status.code(), Some(0), "{text}");
     let report = custom.join("rust-tops");
-    for name in ["lcov.info", "crap.json", "cases.bend", "cases.json"] {
+    for name in ["lcov.info", "crap.json", "cases.json"] {
         assert!(
             report.join(name).is_file(),
             "{name} is not under CARGO_TARGET_DIR: {text}"
@@ -1760,7 +1494,6 @@ fn one_gate_runs_cargo_metadata_once() {
         "metadata-once",
         &["static-lint", "coverage", "crap", "laws"],
     );
-    stub_bend(&fixture);
     // `cargo metadata` runs only for a project with a manifest. The stub
     // answers nothing, so the report falls back to `<project>/target`.
     fs::write(
@@ -1770,8 +1503,11 @@ fn one_gate_runs_cargo_metadata_once() {
     .expect("write Cargo.toml");
     for args in [&[][..], &["--dry-run"]] {
         fs::remove_file(fixture.root.join("cargo.log")).ok();
-        let (_, text) = gate_with(&fixture, path_without_bend(&fixture.bin), None, args);
-        assert!(text.contains("\n==> [laws] bend "), "{args:?}: {text}");
+        let (_, text) = gate_with(&fixture, stub_path(&fixture.bin), None, args);
+        assert!(
+            text.contains("\n==> [laws] cargo-tops "),
+            "{args:?}: {text}"
+        );
         assert_eq!(
             metadata_runs(&fixture),
             1,
@@ -1787,7 +1523,6 @@ fn one_gate_runs_cargo_metadata_once() {
 fn a_missing_coverage_tool_is_not_on_path_and_does_not_pass() {
     let fixture = fixture_with("no-llvm-cov", &["static-lint", "coverage", "laws"]);
     adopt(&fixture, Origin::Pushed);
-    stub_bend(&fixture);
     fs::remove_file(fixture.bin.join("cargo-llvm-cov")).expect("remove stub");
     let (out, text) = gate(&fixture, path_with_only_stubs(&fixture.bin));
     assert_eq!(out.status.code(), Some(3), "{text}");
@@ -1810,7 +1545,6 @@ fn a_missing_coverage_tool_is_not_on_path_and_does_not_pass() {
 fn a_missing_mutants_tool_is_not_on_path_even_when_the_diff_is_empty() {
     let fixture = fixture_with("no-mutants", &["static-lint", "mutation", "laws"]);
     adopt(&fixture, Origin::Pushed);
-    stub_bend(&fixture);
     fs::remove_file(fixture.bin.join("cargo-mutants")).expect("remove stub");
     let (out, text) = gate(&fixture, path_with_only_stubs(&fixture.bin));
     assert_eq!(out.status.code(), Some(3), "{text}");
@@ -1827,9 +1561,8 @@ fn a_failed_diff_is_failed_with_no_escape() {
     // Not a git work tree. A stale, non-empty diff from an earlier run must
     // not rescue it.
     let plain = fixture_with("diff-no-git", &["static-lint", "mutation", "laws"]);
-    stub_bend(&plain);
     stale_diff(&plain);
-    let (out, text) = gate(&plain, path_without_bend(&plain.bin));
+    let (out, text) = gate(&plain, stub_path(&plain.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("a failed diff is never waived"), "{text}");
     assert!(text.contains("mutation: `sh -c mkdir -p"), "{text}");
@@ -1843,9 +1576,8 @@ fn a_failed_diff_is_failed_with_no_escape() {
     let unrelated = fixture_with("diff-unrelated", &["static-lint", "mutation", "laws"]);
     adopt(&unrelated, Origin::None);
     unrelated_origin(&unrelated);
-    stub_bend(&unrelated);
     stale_diff(&unrelated);
-    let (out, text) = gate(&unrelated, path_without_bend(&unrelated.bin));
+    let (out, text) = gate(&unrelated, stub_path(&unrelated.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("a failed diff is never waived"), "{text}");
     assert!(!text.contains("Vacuous"), "{text}");
@@ -1861,9 +1593,8 @@ fn no_base_is_an_empty_diff_and_vacuous() {
     // the empty one, not read.
     let fixture = fixture_with("diff-no-origin", &["static-lint", "mutation", "laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
     stale_diff(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
         text.contains("Vacuous: no mutation base (--base: not given; gates.base_ref: not set; origin/HEAD: not set); the mutation diff is empty"),
@@ -1888,8 +1619,7 @@ fn no_base_is_an_empty_diff_and_vacuous() {
 fn an_empty_diff_is_vacuous_and_counts_for_no_law() {
     let fixture = fixture_with("diff-empty", &["static-lint", "mutation", "laws"]);
     adopt(&fixture, Origin::Pushed);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
         text.contains("Vacuous: the diff from `git merge-base origin/main HEAD` is empty"),
@@ -1897,7 +1627,7 @@ fn an_empty_diff_is_vacuous_and_counts_for_no_law() {
     );
     assert!(!text.contains("Vacuous: no origin/main"), "{text}");
     assert!(
-        text.contains("ok: 6 command(s) passed, 1 vacuous (counted for no law)"),
+        text.contains("ok: 5 command(s) passed, 1 vacuous (counted for no law)"),
         "{text}"
     );
     assert!(
@@ -1917,8 +1647,7 @@ fn a_real_diff_runs_mutants_on_the_report_dir_diff() {
     let fixture = fixture_with("diff-real", &["static-lint", "mutation", "laws"]);
     adopt(&fixture, Origin::Pushed);
     change_lib(&fixture);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     let diff = fixture.repo.join("target/rust-tops/rust-tops.diff");
     let body = fs::read_to_string(&diff).expect("diff under the report dir");
@@ -1948,10 +1677,9 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
     // at tier 1 until protocol 1.4.0 gave that layer `property`'s command.)
     let fixture = fixture_with("not-run", &["static-lint", "miri", "laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
     let (out, text) = gate_with(
         &fixture,
-        path_without_bend(&fixture.bin),
+        stub_path(&fixture.bin),
         None,
         &["--max-tier", "3"],
     );
@@ -1978,7 +1706,7 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
     // A dry run lists it and exits 1 too.
     let (out, text) = gate_with(
         &fixture,
-        path_without_bend(&fixture.bin),
+        stub_path(&fixture.bin),
         None,
         &["--max-tier", "3", "--dry-run"],
     );
@@ -1993,8 +1721,7 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
 fn a_layer_above_max_tier_is_not_judged_and_in_range_it_is() {
     let fixture = fixture_with("above-tier", &["static-lint", "fuzz", "laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
         text.contains("above --max-tier 1, not judged: fuzz"),
@@ -2004,7 +1731,7 @@ fn a_layer_above_max_tier_is_not_judged_and_in_range_it_is() {
 
     let (out, text) = gate_with(
         &fixture,
-        path_without_bend(&fixture.bin),
+        stub_path(&fixture.bin),
         None,
         &["--max-tier", "3"],
     );
@@ -2019,10 +1746,9 @@ fn a_layer_above_max_tier_is_not_judged_and_in_range_it_is() {
 fn formal_kani_in_range_runs_cargo_kani() {
     let fixture = fixture_with("kani", &["static-lint", "formal-kani", "laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
     let (out, text) = gate_with(
         &fixture,
-        path_without_bend(&fixture.bin),
+        stub_path(&fixture.bin),
         None,
         &["--max-tier", "4"],
     );
@@ -2045,7 +1771,6 @@ fn formal_kani_in_range_runs_cargo_kani() {
 fn a_missing_cargo_kani_fails_in_range_and_not_at_tier_1() {
     let fixture = fixture_with("no-kani", &["static-lint", "formal-kani", "laws"]);
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
     fs::remove_file(fixture.bin.join("cargo-kani")).expect("remove stub");
     let (out, text) = gate_with(
         &fixture,
@@ -2109,7 +1834,7 @@ fn a_cargo_crap_that_is_not_the_lock_pin_is_a_tool_mismatch_for_the_crap_layer()
         let fixture = fixture_with(&format!("crap-pin-miss-{pin}"), &["coverage", "crap"]);
         pin_crap(&fixture, pin);
         stub_crap_version(&fixture, printed);
-        let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
         assert_eq!(out.status.code(), Some(3), "{text}");
         let said = format!("mismatch cargo-crap: pin {pin}, found {found}");
         // One wording: the stdout line, the problem and the layer's detail.
@@ -2142,7 +1867,6 @@ fn a_cargo_crap_that_is_not_the_lock_pin_is_a_tool_mismatch_for_the_crap_layer()
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 #[test]
 fn the_crap_layer_runs_when_cargo_crap_reports_the_lock_pin() {
     for pin in ["0.9.0", "1.2.3"] {
@@ -2150,12 +1874,7 @@ fn the_crap_layer_runs_when_cargo_crap_reports_the_lock_pin() {
         pin_crap(&fixture, pin);
         stub_crap_version(&fixture, &format!("cargo-crap {pin}"));
         let asked = format!("[crap] rust-tops.lock pins, asked first: cargo-crap {pin}");
-        let (_, dry) = gate_with(
-            &fixture,
-            path_without_bend(&fixture.bin),
-            None,
-            &["--dry-run"],
-        );
+        let (_, dry) = gate_with(&fixture, stub_path(&fixture.bin), None, &["--dry-run"]);
         assert!(dry.contains(&asked), "{dry}");
         assert!(dry.contains("\n==> [crap] cargo crap --lcov "), "{dry}");
         assert!(
@@ -2164,7 +1883,7 @@ fn the_crap_layer_runs_when_cargo_crap_reports_the_lock_pin() {
                 .all(|line| line.starts_with("metadata ")),
             "a dry run ran a layer"
         );
-        let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
         assert_eq!(out.status.code(), Some(0), "{text}");
         assert!(text.contains(&asked), "{text}");
         let log = cargo_log(&fixture);
@@ -2197,7 +1916,7 @@ fn without_a_rust_tops_lock_the_crap_layer_asks_no_version() {
     let fixture = fixture_with("crap-no-lock", &["coverage", "crap"]);
     fs::remove_file(fixture.repo.join("rust-tops.lock")).expect("init wrote a lock");
     stub_crap_version(&fixture, "cargo-crap 0.5.0");
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(!text.contains("asked first"), "{text}");
     let log = cargo_log(&fixture);
@@ -2214,7 +1933,7 @@ fn a_pinned_cargo_crap_that_is_not_installed_is_missing_not_a_version_miss() {
     pin_crap(&fixture, "0.9.0");
     // `cargo crap` with no cargo-crap on PATH: cargo itself says no such command.
     stub_cargo_failing(&fixture, "\"crap --version\"", 101);
-    let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(3), "{text}");
     assert!(
         text.contains("crap: missing  cargo-crap: pin 0.9.0, `cargo crap --version` exited 101"),
@@ -2241,7 +1960,7 @@ fn a_rust_tops_lock_that_cannot_be_read_or_parsed_stops_the_gate() {
         } else {
             fs::write(&lock, "[tools\n").expect("write lock");
         }
-        let (out, text) = gate(&fixture, path_without_bend(&fixture.bin));
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
         assert_eq!(out.status.code(), Some(2), "{text}");
         assert!(
             text.contains(&format!("{verb}{}", lock.display())),
@@ -2258,9 +1977,8 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     // No rust-tops.lock before the commit, so a lock written later is untracked.
     fs::remove_file(fixture.repo.join("rust-tops.lock")).expect("init wrote a lock");
     adopt(&fixture, Origin::None);
-    stub_bend(&fixture);
     let honesty = |fixture: &Fixture| {
-        let (out, text) = gate(fixture, path_without_bend(&fixture.bin));
+        let (out, text) = gate(fixture, stub_path(&fixture.bin));
         let entry = law(&cases_json(fixture), "lock_honesty").clone();
         (out.status.code(), entry, text)
     };
@@ -2303,7 +2021,7 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
         serde_json::json!(["Cargo.lock", "rust-tops.lock"]),
         "{entry}"
     );
-    assert!(text.contains("laws: bend refused lock_honesty"), "{text}");
+    assert!(text.contains("laws: refused lock_honesty"), "{text}");
 
     git(&fixture, &fixture.repo, &["add", "rust-tops.lock"]);
     git(
@@ -2331,45 +2049,20 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     assert_eq!(tops_idx_2098_16, "LockDrift", "{entry}");
 }
 
-/// Real Bend 2.0.36 on `PATH`: a refusing repo fails, and a fresh init of
-/// every class with `laws` turned on passes.
+/// An adopter's committed repo, judged with nothing but cargo-tops: the
+/// refusing law fails the gate, and every checked law has a verdict.
 #[test]
-#[ignore = "needs the pinned Bend 2.0.36 on PATH; CI runs it in bend-gate-matrix"]
-fn the_pinned_bend_judges_the_case_file() {
-    let version = Command::new("bend")
-        .arg("version")
-        .output()
-        .expect("bend on PATH");
-    assert!(
-        String::from_utf8_lossy(&version.stdout).starts_with("bend 2.0.36"),
-        "need Bend 2.0.36 on PATH"
-    );
-
+fn a_committed_adopter_is_refused_with_no_judge_to_install() {
     let refused = fixture("real-refuse");
     unpin_toolchain(&refused);
-    let (out, text) = gate(&refused, path_with_bend(&refused.bin));
+    adopt(&refused, Origin::None);
+    let (out, text) = gate(&refused, stub_path(&refused.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("laws: bend refused clippy_toolchain_pinned"),
+        text.contains("laws: refused clippy_toolchain_pinned"),
         "{text}"
     );
-    assert!(text.contains("SOME PROOFS FAIL"), "{text}");
-    // The main.bend run gave every checked law a verdict.
     let cases = cases_json(&refused);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let laws = cases["laws"].as_array().expect("laws");
-    assert!(
-        laws.iter()
-            .filter(|law| law["status"] == "checked")
-            .all(|law| matches!(law["verdict"].as_str(), Some("Allow" | "Ack" | "Refuse"))),
-        "{cases}"
-    );
+    assert_eq!(refused_laws(&cases), ["clippy_toolchain_pinned"]);
     assert_eq!(law(&cases, "clippy_toolchain_pinned")["verdict"], "Refuse");
-
-    for class in INIT_CLASSES {
-        expect_fresh_init_with_laws_passes(class, path_with_bend, false);
-    }
 }

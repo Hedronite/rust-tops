@@ -80,7 +80,7 @@ struct InitArgs {
     /// Also write portable agent skills, CLAUDE.md, and docs/REVIEW.md
     #[arg(long)]
     skills: bool,
-    /// Also write the Bend laws kit and turn the laws layer on
+    /// Turn the laws layer on
     #[arg(long)]
     laws: bool,
 }
@@ -123,7 +123,7 @@ enum ProjectCommand {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Run enabled Tier 0–1 tools in protocol order, then the Bend laws layer
+    /// Run enabled Tier 0–1 tools in protocol order, then the laws layer
     #[command(after_help = "Writes <target>/rust-tops/report.json on every run.\n\
 Exit codes:\n  0  pass, or a live advisory run (writes report with enforced: false, even with findings)\n  1  the gate ran and failed (a dry run included)\n  \
 2  the config is invalid, or the request cannot be gated: rust-tops.yaml missing, unreadable \
@@ -444,7 +444,6 @@ fn init(args: &InitArgs) -> Result<()> {
         args.class.as_str(),
         args.name.as_deref(),
     );
-    let laws = args.laws;
     let fallback = dir_name(dir).unwrap_or_else(|| "unnamed".to_string());
     let rustc = lock_rustc(dir)?;
     let plan = init_meta::plan(&init_meta::Request {
@@ -452,7 +451,7 @@ fn init(args: &InitArgs) -> Result<()> {
         name_flag: name,
         dir_name: &fallback,
         lock_rustc: &rustc,
-        laws,
+        laws: args.laws,
     })?;
     let crate_name = plan.name.as_str();
     let msrv = plan.settings.msrv.as_deref().unwrap_or(&rustc);
@@ -469,16 +468,10 @@ fn init(args: &InitArgs) -> Result<()> {
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
     let merge_notes = merge.report().notes.clone();
-    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan, args)?
+    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan)?
         .into_iter()
         .map(|(rel, contents)| Target::announced(rel, contents))
         .collect();
-    if laws {
-        targets.push(Target::script(
-            laws::FETCH,
-            profiles::FETCH_BEND_SH.to_string(),
-        ));
-    }
     if let Some((_, merged)) = merge.into_write() {
         targets.push(Target::quiet("Cargo.toml", merged));
     }
@@ -533,7 +526,6 @@ fn init_files(
     yaml: &str,
     msrv: &str,
     plan: &init_meta::Plan,
-    args: &InitArgs,
 ) -> Result<Vec<(&'static str, String)>> {
     let mut files: Vec<(&'static str, String)> = vec![
         ("rust-tops.yaml", yaml.to_string()),
@@ -555,23 +547,17 @@ fn init_files(
             profiles::workflow_yml(class),
         ),
     ]);
-    if args.laws {
-        files.push((laws::PACK, profiles::LAWS_BEND.to_string()));
-        files.push((laws::LOCK, profiles::BEND_LOCK.to_string()));
-    }
     Ok(files)
 }
 
 /// One target of an atomic write: where the bytes go, what they are, whether
-/// the run names the file on stdout as it lands, whether it replaces an
-/// existing file without `--force` (the merged manifest), and whether it is a
-/// script the run makes executable.
+/// the run names the file on stdout as it lands, and whether it replaces an
+/// existing file without `--force` (the merged manifest).
 struct Target {
     rel: String,
     contents: String,
     announce: bool,
     replace: bool,
-    executable: bool,
 }
 
 impl Target {
@@ -581,7 +567,6 @@ impl Target {
             contents,
             announce: true,
             replace: false,
-            executable: false,
         }
     }
 
@@ -592,18 +577,6 @@ impl Target {
             contents,
             announce: false,
             replace: true,
-            executable: false,
-        }
-    }
-
-    /// A script the run leaves executable.
-    fn script(rel: &str, contents: String) -> Target {
-        Target {
-            rel: rel.to_string(),
-            contents,
-            announce: true,
-            replace: false,
-            executable: true,
         }
     }
 }
@@ -705,7 +678,7 @@ fn stage_target(
     std::io::Write::write_all(&mut file, target.contents.as_bytes())
         .with_context(|| format!("write {}", path.display()))?;
     drop(file);
-    set_mode(&temp, at_target.as_ref(), target)?;
+    set_mode(&temp, at_target.as_ref())?;
     Ok(Some(Staged {
         temp,
         target: path,
@@ -915,23 +888,16 @@ fn is_read_only(path: &Path) -> bool {
 }
 
 /// The temp takes the mode of the file it replaces, so a replace keeps that
-/// file's permission bits; a file the run creates gets the default, and a
-/// script is left executable.
-fn set_mode(temp: &Path, at_target: Option<&fs::Metadata>, target: &Target) -> Result<()> {
+/// file's permission bits; a file the run creates gets the default.
+fn set_mode(temp: &Path, at_target: Option<&fs::Metadata>) -> Result<()> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = match at_target {
-            Some(meta) => meta.permissions().mode(),
-            None if target.executable => 0o755,
-            None => return Ok(()),
-        };
-        fs::set_permissions(temp, fs::Permissions::from_mode(mode))
+    if let Some(meta) = at_target {
+        fs::set_permissions(temp, meta.permissions())
             .with_context(|| format!("set the mode of {}", temp.display()))?;
     }
     #[cfg(not(unix))]
     {
-        let _ = (temp, at_target, target);
+        let _ = (temp, at_target);
     }
     Ok(())
 }
@@ -1275,13 +1241,14 @@ mod tests {
         dir
     }
     /// The targets an init run writes: protocol files at the root and below
-    /// it, a script, the merge's manifest, and the skills tree when asked.
+    /// it, one two directories down, the merge's manifest, and the skills
+    /// tree when asked.
     fn init_like_targets() -> Vec<Target> {
         vec![
             Target::announced("rust-tops.yaml", "id: rust-tops\n".to_string()),
             Target::announced(".github/workflows/rust-tops.yml", "on: push\n".to_string()),
             Target::announced(".config/tops/rules.txt", "rules\n".to_string()),
-            Target::script("scripts/fetch.sh", "#!/bin/sh\n".to_string()),
+            Target::announced("scripts/ci/note.txt", "note\n".to_string()),
             Target::quiet("Cargo.toml", "[package]\nname = \"x\"\n".to_string()),
         ]
     }
@@ -1444,10 +1411,10 @@ mod tests {
             drop(fs::remove_dir_all(&dir));
         }
     }
-    /// A replaced file keeps its permission bits, a script lands executable,
-    /// and a user's file at a temp name survives the write.
+    /// A replaced file keeps its permission bits, a new file is not
+    /// executable, and a user's file at a temp name survives the write.
     #[test]
-    fn a_replace_keeps_its_mode_and_a_script_is_executable() {
+    fn a_replace_keeps_its_mode_and_a_new_file_is_plain() {
         let dir = test_dir("atomic-modes");
         fs::write(dir.join("Cargo.toml"), "[package]\nname = \"old\"\n").expect("manifest");
         chmod(&dir.join("Cargo.toml"), 0o600);
@@ -1459,11 +1426,6 @@ mod tests {
             "[package]\nname = \"x\"\n"
         );
         assert_eq!(unix_mode(&dir.join("Cargo.toml")), 0o600, "the mode stays");
-        assert_eq!(
-            unix_mode(&dir.join("scripts/fetch.sh")),
-            0o755,
-            "a script runs"
-        );
         assert_eq!(
             unix_mode(&dir.join("rust-tops.yaml")) & 0o111,
             0,

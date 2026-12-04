@@ -9,8 +9,10 @@
 //! `copies.toml` at the repo root has one `[[copy]]` table per source: `from`
 //! is the file read, and `to` lists the hand copies written from it. Sources
 //! are under `crates/cargo-tops/templates/`, except
-//! `schema/rust-tops.schema.json`, which the template vendors, and
-//! `LICENSES/BeautifulRust-MIT.txt`, which the crate package ships.
+//! `schema/rust-tops.schema.json`, which the template vendors,
+//! `conformance/laws.json`, which `spec/Gen.lean` writes and the template
+//! vendors, and `LICENSES/BeautifulRust-MIT.txt`, which the crate package
+//! ships.
 //!
 //! - `sync` rewrites every dest that is missing or differs from its source.
 //! - `sync --check` writes nothing. It exits 1 when a dest is missing, is not
@@ -39,6 +41,8 @@ const TEMPLATES: &str = "crates/cargo-tops/templates/";
 /// The schema sources outside `templates/`. The templates keep byte copies.
 const SCHEMA: &str = "schema/rust-tops.schema.json";
 const BASELINE_SCHEMA: &str = "schema/baseline.schema.json";
+/// The law table `spec/Gen.lean` writes. The template keeps a byte copy.
+const LAW_TABLE: &str = "conformance/laws.json";
 /// The BeautifulRust MIT text. The crate package ships a byte copy.
 const BEAUTIFULRUST_MIT: &str = "LICENSES/BeautifulRust-MIT.txt";
 /// `schema/` is a source. The kit workflow and the init goldens are not
@@ -262,6 +266,38 @@ fn read_list(root: &Path) -> Result<Vec<Pair>> {
     Ok(pairs)
 }
 
+/// A source is a template, or one of the files the templates vendor.
+fn check_source(source: &str) -> Result<()> {
+    inside(source)?;
+    let vendored = [SCHEMA, BASELINE_SCHEMA, LAW_TABLE, BEAUTIFULRUST_MIT];
+    if !vendored.contains(&source) && !source.starts_with(TEMPLATES) {
+        bail!(
+            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}"
+        );
+    }
+    Ok(())
+}
+
+/// A dest is a hand copy: not under a directory sync never writes, not a
+/// source, and listed once.
+fn check_dest<'a>(
+    dest: &'a str,
+    sources: &HashSet<&str>,
+    dests: &mut HashSet<&'a str>,
+) -> Result<()> {
+    inside(dest)?;
+    if let Some(dir) = NEVER_WRITTEN.iter().find(|dir| dest.starts_with(*dir)) {
+        bail!("dest {dest}: sync never writes under {dir}");
+    }
+    if sources.contains(dest) {
+        bail!("dest {dest}: it is also a source");
+    }
+    if !dests.insert(dest) {
+        bail!("dest {dest}: listed twice");
+    }
+    Ok(())
+}
+
 /// Refuse a list that could write a source, a path outside the repo, or a
 /// file that is not a hand copy.
 fn validate(pairs: &[Pair]) -> Result<()> {
@@ -271,27 +307,8 @@ fn validate(pairs: &[Pair]) -> Result<()> {
     let sources: HashSet<&str> = pairs.iter().map(|pair| pair.source.as_str()).collect();
     let mut dests = HashSet::new();
     for pair in pairs {
-        inside(&pair.source)?;
-        inside(&pair.dest)?;
-        if pair.source != SCHEMA
-            && pair.source != BASELINE_SCHEMA
-            && pair.source != BEAUTIFULRUST_MIT
-            && !pair.source.starts_with(TEMPLATES)
-        {
-            bail!(
-                "source {}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, or is {BEAUTIFULRUST_MIT}",
-                pair.source
-            );
-        }
-        if let Some(dir) = NEVER_WRITTEN.iter().find(|dir| pair.dest.starts_with(*dir)) {
-            bail!("dest {}: sync never writes under {dir}", pair.dest);
-        }
-        if sources.contains(pair.dest.as_str()) {
-            bail!("dest {}: it is also a source", pair.dest);
-        }
-        if !dests.insert(pair.dest.as_str()) {
-            bail!("dest {}: listed twice", pair.dest);
-        }
+        check_source(&pair.source)?;
+        check_dest(&pair.dest, &sources, &mut dests)?;
     }
     Ok(())
 }

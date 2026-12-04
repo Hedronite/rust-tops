@@ -1397,7 +1397,7 @@ fn kit_ledger_adopts_both_sections_and_keeps_its_crap_entries() {
         .get("functions")
         .and_then(Value::as_object)
         .expect("functions");
-    assert_eq!(functions.len(), 27, "the kit's CRAP entries stay at 27");
+    assert_eq!(functions.len(), 25, "the kit's CRAP entries stay at 25");
     assert!(
         functions
             .values()

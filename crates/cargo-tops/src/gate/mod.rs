@@ -55,8 +55,6 @@ pub(crate) struct Fault {
     /// `true` for the config (exit 2), `false` for the environment (exit 3).
     pub(crate) config: bool,
     pub(crate) error: anyhow::Error,
-    /// The message is already on stdout.
-    pub(crate) announced: bool,
 }
 
 impl Fault {
@@ -64,7 +62,6 @@ impl Fault {
         Self {
             config: true,
             error,
-            announced: false,
         }
     }
 
@@ -72,15 +69,6 @@ impl Fault {
         Self {
             config: false,
             error,
-            announced: false,
-        }
-    }
-
-    /// An environment fault the run has already printed.
-    pub(crate) fn announced(message: String) -> Self {
-        Self {
-            announced: true,
-            ..Self::env(anyhow::anyhow!(message))
         }
     }
 }
@@ -105,19 +93,21 @@ pub(crate) fn run(
         "rust-tops gate: {} ({}) max-tier={}",
         cfg.crate_.name, cfg.crate_.class, opts.max_tier
     );
-    let prepared = match execute::prepare(dir, &plan, opts.mode) {
-        Ok(prepared) => prepared,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    };
-    report::announce_skipped(&plan);
-    let done = match execute::run(dir, &plan, opts.mode) {
-        Ok(done) => done,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    };
-    match judge::judge(dir, cfg, &plan, &done, prepared, opts.mode) {
-        Ok(judged) => report::finish(dir, cfg, opts, &plan, &done, &judged),
-        Err(fault) => report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    }
+    carry_out(dir, cfg, &plan, opts)
+        .unwrap_or_else(|fault| report::fault(dir, Some(cfg), opts, Some(&plan), &fault))
+}
+
+/// Run the plan's commands, judge what ran and write the report.
+fn carry_out(
+    dir: &Path,
+    cfg: &TopsConfig,
+    plan: &plan::GatePlan<'_>,
+    opts: Options,
+) -> Result<ExitCode, Fault> {
+    report::announce_skipped(plan);
+    let done = execute::run(dir, plan, opts.mode)?;
+    let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
+    Ok(report::finish(dir, cfg, opts, plan, &done, &judged))
 }
 
 /// The config could not be loaded or failed `check`: exit 2. The report is
@@ -454,8 +444,8 @@ mod tests {
             run("unit", Outcome::Passed),
             run("doc", Outcome::ToolMissing),
         ];
-        assert_eq!(ran_commands(&runs, false, &[("unit", "coverage")]), 1);
-        assert_eq!(ran_commands(&runs, true, &[]), 3);
+        assert_eq!(ran_commands(&runs, &[("unit", "coverage")]), 1);
+        assert_eq!(ran_commands(&runs, &[]), 2);
         let layers: Vec<config::Layer> =
             ["coverage", "unit", "doc"].into_iter().map(layer).collect();
         let enabled: Vec<&config::Layer> = layers.iter().collect();
@@ -482,6 +472,28 @@ mod tests {
         )]
         let (line, _) = command_count(2, &enabled[..2], &runs, false, 1, &[("unit", "unit")]);
         assert!(line.ends_with("ran one; unit took the unit run"), "{line}");
+    }
+
+    #[test]
+    fn a_judged_laws_layer_is_covered_without_a_command() {
+        let runs = [run("unit", Outcome::Passed)];
+        let layers: Vec<config::Layer> = ["unit", "laws"].into_iter().map(layer).collect();
+        let enabled: Vec<&config::Layer> = layers.iter().collect();
+        assert_eq!(ran_commands(&runs, &[]), 1);
+        assert_eq!(
+            command_count(1, &enabled, &runs, true, 0, &[]),
+            (
+                "count: 1 command(s) ran; 2 of 2 enabled layer(s) at tier <= 0 ran one; laws judged in-process, no command".to_string(),
+                false
+            )
+        );
+        assert_eq!(
+            command_count(1, &enabled, &runs, false, 0, &[]),
+            (
+                "count: 1 command(s) ran; 1 of 2 enabled layer(s) at tier <= 0 ran one; none ran for: laws".to_string(),
+                true
+            )
+        );
     }
 
     #[test]
@@ -603,10 +615,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fault_the_run_already_printed_is_announced() {
-        let said = super::Fault::announced("said".to_string());
-        assert!(said.announced && !said.config);
-        assert!(!super::Fault::env(anyhow::anyhow!("x")).announced);
-        assert!(!super::Fault::config(anyhow::anyhow!("x")).announced);
+    fn a_config_fault_is_marked_and_an_environment_fault_is_not() {
+        let config = super::Fault::config(anyhow::anyhow!("bad key"));
+        assert!(config.config);
+        assert_eq!(config.error.to_string(), "bad key");
+        assert!(!super::Fault::env(anyhow::anyhow!("x")).config);
     }
 }

@@ -1,7 +1,6 @@
 //! `cargo tops init` file bytes and stdout, recorded from main `968c390`.
 //! Re-recorded for protocol 1.1.0 / package 0.2.0: the `laws` layer and
-//! version in `rust-tops.yaml`, the Bend kit (`laws/bend.lock`,
-//! `scripts/fetch-bend.sh`), `rust-toolchain.toml`, and the per-class
+//! version in `rust-tops.yaml`, `rust-toolchain.toml`, and the per-class
 //! workflow (drop-in floor plus the jobs §4 requires).
 //! Re-recorded for the drop-in pack: `laws` off (D3) and the drop-in
 //! `tops-gate` job.
@@ -15,10 +14,12 @@
 //! and `AGENTS.md` documents `enforce` and `cargo tops baseline`.
 //!
 //! Re-recorded for P0 G2: `init` reads the crate it runs in (name, edition,
-//! `rust-version`, the lint table), writes `rust-tops.lock`, writes no Bend
-//! file without `--laws`, and writes no toolchain file over a pin. The golden
-//! crate is a 2021-edition package with `rust-version = "1.95"` that forbids
-//! unsafe code.
+//! `rust-version`, the lint table), writes `rust-tops.lock`, and writes no
+//! toolchain file over a pin. The golden crate is a 2021-edition package with
+//! `rust-version = "1.95"` that forbids unsafe code.
+//!
+//! Re-recorded for the native laws judge: the `laws` layer names
+//! `runner: cargo-tops`, and `init --laws` writes no file of its own.
 //!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
@@ -56,9 +57,6 @@ const SHARED: &[&str] = &[
     "deny.toml",
     "rust-tops.lock",
 ];
-
-/// The Bend kit, written only by `init --laws`.
-const KIT: &[&str] = &["LAWS.bend", "laws/bend.lock", "scripts/fetch-bend.sh"];
 
 const CRATE_2021: &str =
     "[package]\nname = \"k\"\nversion = \"0.0.0\"\nedition = \"2021\"\nrust-version = \"1.95\"\n";
@@ -432,10 +430,6 @@ fn init_takes_name_edition_and_msrv_from_the_crate_and_then_check_passes_for_eve
             toolchain.contains("channel = \"1.95\""),
             "{class}: {toolchain}"
         );
-        for kit in KIT {
-            assert!(!dir.join(kit).exists(), "{class}: plain init wrote {kit}");
-            assert!(!out.contains(kit), "{class}: stdout names {kit}");
-        }
         assert!(!laws_enabled(&doc), "{class}");
         assert!(dir.join("rust-tops.lock").is_file(), "{class}");
         let (ok, out, err) = tops(&["check"], &dir);
@@ -604,24 +598,51 @@ fn a_bare_directory_takes_defaults_and_names_each_one() {
     fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
-fn laws_writes_the_kit_and_turns_the_layer_on_and_plain_init_does_neither() {
-    let dir = scratch("laws");
-    write_crate(&dir, GOLDEN_MANIFEST);
-    let (ok, out, err) = tops(&["init", "--laws"], &dir);
-    assert!(ok, "{out}{err}");
-    for kit in KIT {
-        assert!(dir.join(kit).is_file(), "init --laws did not write {kit}");
-        assert!(out.contains(kit), "stdout lacks {kit}: {out}");
-        expect_bytes(
-            &golden_root().join("shared").join(kit),
-            &fs::read(dir.join(kit)).expect("kit"),
-        );
+/// Every file under `dir`, relative to it, sorted.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in fs::read_dir(&next).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                found.push(path.strip_prefix(dir).expect("under dir").to_path_buf());
+            }
+        }
     }
-    assert!(laws_enabled(&yaml_of(&dir)));
-    let (ok, out, err) = tops(&["check"], &dir);
-    assert!(ok, "{out}{err}");
-    fs::remove_dir_all(&dir).ok();
+    found.sort();
+    found
+}
+
+#[test]
+fn laws_turns_the_layer_on_and_writes_no_file_of_its_own() {
+    let init = |tag: &str, args: &[&str]| {
+        let dir = scratch(tag);
+        write_crate(&dir, GOLDEN_MANIFEST);
+        let (ok, out, err) = tops(args, &dir);
+        assert!(ok, "{out}{err}");
+        let out = out.replace(&dir.display().to_string(), "{path}");
+        (dir, out)
+    };
+    let (plain, plain_out) = init("laws-off", &["init"]);
+    let (laws, laws_out) = init("laws-on", &["init", "--laws"]);
+    assert_eq!(files_under(&laws), files_under(&plain));
+    assert_eq!(laws_out, plain_out);
+    assert!(laws_enabled(&yaml_of(&laws)));
+    assert!(!laws_enabled(&yaml_of(&plain)));
+    for dir in [&laws, &plain] {
+        let layers = yaml_of(dir);
+        let runner = at(&layers, "/layers")
+            .as_array()
+            .and_then(|layers| layers.iter().find(|layer| at(layer, "/id") == "laws"))
+            .map(|layer| at(layer, "/runner"));
+        assert_eq!(runner, Some("cargo-tops".into()));
+        let (ok, out, err) = tops(&["check"], dir);
+        assert!(ok, "{out}{err}");
+        fs::remove_dir_all(dir).ok();
+    }
 }
 
 #[test]

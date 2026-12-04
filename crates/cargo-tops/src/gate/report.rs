@@ -205,9 +205,7 @@ pub(crate) fn fault(
     plan: Option<&GatePlan<'_>>,
     fault: &Fault,
 ) -> ExitCode {
-    if !fault.announced {
-        eprintln!("error: {:#}", fault.error);
-    }
+    eprintln!("error: {:#}", fault.error);
     emit(&Parts {
         dir,
         cfg,
@@ -375,6 +373,11 @@ fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
         .plan
         .map(|p| p.pin_warnings.clone())
         .unwrap_or_default();
+    let layers = parts
+        .cfg
+        .map(|cfg| cfg.layers.as_slice())
+        .unwrap_or_default();
+    warnings.extend(laws::retired_runner(layers).map(str::to_string));
     if let Some(judged) = parts.judged {
         warnings.extend(judged.measured.ledger_warnings.iter().cloned());
     }
@@ -557,18 +560,17 @@ fn put_judged(entry: &mut Map<String, Value>, key: &str, value: Value) {
     }
 }
 
+/// The laws layer runs no command, so its `argv` is empty. Its version is the
+/// judge's, once it has judged.
 fn laws_row(parts: &Parts<'_>, tier: u8) -> Map<String, Value> {
-    let argv = vec![vec![
-        "bend".to_string(),
-        parts.report_dir.join("cases.bend").display().to_string(),
-    ]];
     let verdict = judge::laws_verdict(parts.judged);
-    let Some(judged) = parts.judged.filter(|judged| judged.bend_ran) else {
-        return row("laws", tier, verdict, &argv, 0.0, None);
-    };
-    let cases = read_cases(&parts.report_dir);
-    let version = cases.as_ref().and_then(|cases| cases.get("bend")?.as_str());
-    row("laws", tier, verdict, &argv, judged.laws_seconds, version)
+    let (seconds, version) = parts
+        .judged
+        .filter(|judged| judged.judged)
+        .map_or((0.0, None), |judged| {
+            (judged.laws_seconds, Some(laws::JUDGE))
+        });
+    row("laws", tier, verdict, &[], seconds, version)
 }
 
 fn read_cases(report_dir: &Path) -> Option<Value> {
@@ -579,7 +581,7 @@ fn read_cases(report_dir: &Path) -> Option<Value> {
 /// Without a `cases.json` from this gate there are none to show.
 fn law_rows(parts: &Parts<'_>) -> (Vec<Value>, usize, Option<usize>) {
     let total = parts.judged.map(|judged| judged.law_total);
-    let ran = parts.judged.is_some_and(|judged| judged.bend_ran);
+    let ran = parts.judged.is_some_and(|judged| judged.judged);
     let cases = ran.then(|| read_cases(&parts.report_dir)).flatten();
     let Some(list) = cases
         .as_ref()
@@ -625,7 +627,7 @@ mod tests {
             vacuous,
             measured: floors::Judged::default(),
             laws_seconds: 0.0,
-            bend_ran: true,
+            judged: true,
             laws_failed: false,
             environment: false,
             law_total: 0,

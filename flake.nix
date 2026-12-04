@@ -35,7 +35,6 @@
       bendSources = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
-          ./crates/cargo-tops/templates/LAWS.bend
           ./laws/LAWS.bend
           ./laws/NAMES
           ./laws/PROOF.bend

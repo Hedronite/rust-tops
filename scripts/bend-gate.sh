@@ -21,7 +21,6 @@ laws_dir=${RUST_TOPS_LAWS:-"$root/laws"}
 laws="$laws_dir/LAWS.bend"
 proof=${1:-"$laws_dir/PROOF.bend"}
 names="$laws_dir/NAMES"
-template=$root/crates/cargo-tops/templates/LAWS.bend
 lock=$root/laws/bend.lock
 
 if [ ! -f "$laws" ] || [ ! -f "$proof" ] || [ ! -f "$names" ]; then
@@ -47,11 +46,6 @@ while IFS= read -r law || [ -n "$law" ]; do
     exit 1
   fi
 done < "$names"
-
-if [ ! -f "$template" ] || ! cmp -s "$root/laws/LAWS.bend" "$template"; then
-  printf 'bend-gate: template drift (laws/LAWS.bend != crates/cargo-tops/templates/LAWS.bend)\n' >&2
-  exit 1
-fi
 
 if [ "${BEND_GATE_NAMES_ONLY:-0}" = "1" ]; then
   printf 'NAMES-ONLY (not a proof)\n'
