@@ -266,6 +266,38 @@ fn read_list(root: &Path) -> Result<Vec<Pair>> {
     Ok(pairs)
 }
 
+/// A source is a template, or one of the files the templates vendor.
+fn check_source(source: &str) -> Result<()> {
+    inside(source)?;
+    let vendored = [SCHEMA, BASELINE_SCHEMA, LAW_TABLE, BEAUTIFULRUST_MIT];
+    if !vendored.contains(&source) && !source.starts_with(TEMPLATES) {
+        bail!(
+            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}"
+        );
+    }
+    Ok(())
+}
+
+/// A dest is a hand copy: not under a directory sync never writes, not a
+/// source, and listed once.
+fn check_dest<'a>(
+    dest: &'a str,
+    sources: &HashSet<&str>,
+    dests: &mut HashSet<&'a str>,
+) -> Result<()> {
+    inside(dest)?;
+    if let Some(dir) = NEVER_WRITTEN.iter().find(|dir| dest.starts_with(*dir)) {
+        bail!("dest {dest}: sync never writes under {dir}");
+    }
+    if sources.contains(dest) {
+        bail!("dest {dest}: it is also a source");
+    }
+    if !dests.insert(dest) {
+        bail!("dest {dest}: listed twice");
+    }
+    Ok(())
+}
+
 /// Refuse a list that could write a source, a path outside the repo, or a
 /// file that is not a hand copy.
 fn validate(pairs: &[Pair]) -> Result<()> {
@@ -275,24 +307,8 @@ fn validate(pairs: &[Pair]) -> Result<()> {
     let sources: HashSet<&str> = pairs.iter().map(|pair| pair.source.as_str()).collect();
     let mut dests = HashSet::new();
     for pair in pairs {
-        inside(&pair.source)?;
-        inside(&pair.dest)?;
-        let vendored = [SCHEMA, BASELINE_SCHEMA, LAW_TABLE, BEAUTIFULRUST_MIT];
-        if !vendored.contains(&pair.source.as_str()) && !pair.source.starts_with(TEMPLATES) {
-            bail!(
-                "source {}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}",
-                pair.source
-            );
-        }
-        if let Some(dir) = NEVER_WRITTEN.iter().find(|dir| pair.dest.starts_with(*dir)) {
-            bail!("dest {}: sync never writes under {dir}", pair.dest);
-        }
-        if sources.contains(pair.dest.as_str()) {
-            bail!("dest {}: it is also a source", pair.dest);
-        }
-        if !dests.insert(pair.dest.as_str()) {
-            bail!("dest {}: listed twice", pair.dest);
-        }
+        check_source(&pair.source)?;
+        check_dest(&pair.dest, &sources, &mut dests)?;
     }
     Ok(())
 }
