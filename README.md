@@ -42,16 +42,16 @@ Rust-TOPS (Rust Testing and Optimization Protocol Suite) is a protocol: a writte
 
 It is for Rust library and binary authors, and for the people who own their CI, who want one gate order: lint, tests, coverage, CRAP, mutation on the diff, then the extra layers the crate class names.
 
-Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1), which checks an adopting crate against the 53 laws in [`laws/NAMES`](laws/NAMES). For each law with a fact reader, `cargo tops` reads one fact from the crate's files or this gate run and picks a case, and judges it itself from the table the Lean spec writes. A `Refuse` fails the layer. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. The judge is part of `cargo-tops`, so the layer installs and fetches nothing.
+`cargo-tops` 0.6.0 is the first release of protocol 1.5.0. Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1), which checks an adopting crate against the 53 laws in [`laws/NAMES`](laws/NAMES). For each law with a fact reader, `cargo tops` reads one fact from the crate's files or this gate run and picks a case, and judges it itself from the table the Lean spec writes. A `Refuse` fails the layer. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. The judge is part of `cargo-tops`, so the layer installs and fetches nothing.
 
 ## Pins
 
 | Plane | Pin | Where |
 | --- | --- | --- |
 | Protocol | 1.5.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.5.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) (protocol 1.4.0). Previous tag [`v0.4.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.4.0) at commit `98b5c89`. |
+| Package | 0.6.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0) (protocol 1.5.0). Previous tag [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) at commit `f968c0f`. |
 | This package | edition 2021, MSRV 1.99.1 | [`Cargo.toml`](Cargo.toml); the `msrv` job uses Rust 1.99.1. Compiling this package needs Rust 1.99.1, and Cargo stops on an older compiler before the build. |
-| Crate page | 0.5.0 | [crates.io/crates/cargo-tops](https://crates.io/crates/cargo-tops). A binary crate: `cargo install cargo-tops` |
+| Crate page | 0.6.0 | [crates.io/crates/cargo-tops](https://crates.io/crates/cargo-tops). A binary crate: `cargo install cargo-tops` |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) archive `lean-4.34.0-linux.tar.zst`, which the `lean-spec` check installs to run [`scripts/lean-spec-check.sh`](scripts/lean-spec-check.sh). An adopter needs no Lean. |
 
@@ -59,30 +59,12 @@ The tool lock is the version set used to evaluate gates. It is a different numbe
 
 ## Quick start
 
-The files and commands below are this tree's, protocol 1.5.0. The released `cargo-tops` 0.5.0 speaks protocol 1.4.0: it has no `baseline` command and rejects the 1.5.0 keys. Until a release ships 1.5.0, install from a checkout with `cargo install --path crates/cargo-tops --locked`, or take the files from the [`v0.5.0`](https://github.com/Hedronite/rust-tops/tree/v0.5.0) tag.
+`cargo-tops` 0.6.0 ships protocol 1.5.0, and the commands and files below are that protocol's. Compiling it needs Rust 1.99.1.
 
-### Copy the files
-
-```bash
-cp config/rust-tops.example.yaml   ./rust-tops.yaml
-cp config/rust-tops.lock.example   ./rust-tops.lock
-cp AGENTS.md                       ./AGENTS.md
-cp config/drop-in/clippy.toml      ./clippy.toml
-cp config/drop-in/nextest.toml     ./.config/nextest.toml
-cp config/drop-in/mutants.toml     ./.cargo/mutants.toml
-cp config/drop-in/cargo-crap.toml  ./.cargo-crap.toml
-cp config/drop-in/deny.toml        ./deny.toml
-cp config/drop-in/rust-tops.yml    ./.github/workflows/rust-tops.yml
-```
-
-The example instance is a `parser-codec` sketch: edition 2024, MSRV 1.88. Replace `crate.class`, `crate.edition`, `crate.msrv`, coverage floors, `exemptions`, and `hot_paths`. The sample hot paths are not a file list of [`examples/parser-codec`](examples/parser-codec) (that fixture has `src/varint.rs` and no `src/frame.rs`).
-
-In the workflow, replace `{MSRV}`, `{PRIMARY_PKG}`, `{SYSDEPS}`, and `{FFI_FEATURE}`. The copied workflow is a floor. See [`POLICIES.md`](POLICIES.md).
-
-### Or install the orchestrator
+### Install the orchestrator
 
 ```bash
-cargo install --path crates/cargo-tops --locked   # run in a checkout of this repository
+cargo install cargo-tops --version 0.6.0 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate
 cargo tops check
 cargo tops gate             # fails: enforce is ratchet and there is no ledger yet
@@ -92,7 +74,7 @@ cargo tops gate
 
 `--class` accepts `library-core` (the default), `parser-codec`, `no-std-embedded`, `unsafe-kernel`, `binary-cli`, `library-util`, `ffi-bridge`, or `workspace-root`. `init` reads `cargo metadata` for the package it runs in and writes that package's `crate.name`, `crate.edition` and `crate.msrv` into `rust-tops.yaml` (protocol 1.5.0, `enforce: ratchet`). It also merges the class-filtered strict lint table into `Cargo.toml`: `[lints]` for a standalone crate, `[workspace.lints]` plus `[lints] workspace = true` for a workspace root, and `[lints] workspace = true` for a member of a root that carries the table. A key the manifest already sets is never rewritten; a key below the table is reported. Comments, line endings and a byte-order mark survive, and a manifest that cannot be merged into is refused with nothing written. `msrv` is the package's `rust-version`; with none, it is the `rustc` pin in `rust-tops.lock`, and stdout says so. `hot_paths` is empty. `unsafe_policy` is `forbid`; stdout notes it when the crate's lint table does not set `unsafe_code = "forbid"`. `init` writes `rust-toolchain.toml` (`channel` = `crate.msrv`) only when no `rust-toolchain.toml` or `rust-toolchain` exists in the crate directory or any parent up to the workspace root; an existing file stays byte-identical, with `--force` too. It also writes `rust-tops.lock`, `AGENTS.md`, `RUST-TOPS.md` (the adoption record, filled from the instance), the drop-in configs, and a class workflow at `.github/workflows/rust-tops.yml`. The `laws` layer is written at tier 0, `runner: cargo-tops`, and disabled. `cargo tops init --laws` writes it `enabled: true`; neither form writes a law file. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and warned when the layer is enabled.
 
-`check` reads `rust-tops.yaml` and checks protocol id, a non-empty version, a crate name, `gates.crap.threshold_agent >= 1`, a well-formed `advisory` block under `enforce: advisory`, and that class `library-core` keeps `unexplained_survivors_max` at 0.
+`check` validates `rust-tops.yaml` against the instance schema and holds it to the protocol. Among other things it fails a layer whose `tier` is not the one the protocol fixes for its id ([`PROTOCOL.md`](PROTOCOL.md) §3), a floor looser than the class profile or a disabled layer the class requires (§4), a malformed `advisory` block under `enforce: advisory`, and, when `enforce` is set, a manifest below the strict lint table (§2.3).
 
 `gate` runs enabled layers at or below `--max-tier` (default 1). `--dry-run` prints the commands and does not run them. A mapped tool missing from `PATH` fails the gate. After the layers run, `gate` judges their reports: the crate's line and region coverage and each production file against the `gates.coverage` floors, and each production function against the CRAP cap (`gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold) as `enforce` says ([`PROTOCOL.md`](PROTOCOL.md) §2.3). The `laws` layer runs last, on the reports the other layers wrote, and `cargo tops` judges it without running another command.
 
@@ -140,6 +122,33 @@ A record for one file, or one without a `symbol`, does not lift a row.
 
 `crap-baseline` is deprecated. It still serves instances that omit `enforce`: it copies the last gate run's CRAP report to `gates.crap.baseline` when the instance names one, otherwise `crap-baseline.json` in the Cargo target directory. For those instances, without a baseline every function is judged as new.
 
+### Or copy the files
+
+Run these in your crate, with `kit` naming a checkout of the [`v0.6.0`](https://github.com/Hedronite/rust-tops/tree/v0.6.0) tag:
+
+```bash
+kit=../rust-tops
+mkdir -p .config .cargo .github/workflows
+cp "$kit/config/rust-tops.example.yaml" ./rust-tops.yaml
+cp "$kit/config/rust-tops.lock.example" ./rust-tops.lock
+cp "$kit/AGENTS.md"                     ./AGENTS.md
+cp "$kit/config/drop-in/clippy.toml"    ./clippy.toml
+cp "$kit/config/drop-in/nextest.toml"   ./.config/nextest.toml
+cp "$kit/config/drop-in/mutants.toml"   ./.cargo/mutants.toml
+cp "$kit/config/drop-in/cargo-crap.toml" ./.cargo-crap.toml
+cp "$kit/config/drop-in/deny.toml"      ./deny.toml
+cp "$kit/config/drop-in/rust-tops.yml"  ./.github/workflows/rust-tops.yml
+```
+
+The example instance is a `parser-codec` sketch: edition 2024, MSRV 1.88. Replace `crate.name`, `crate.class`, `crate.edition`, `crate.msrv`, coverage floors, `exemptions`, and `hot_paths`. The sample hot paths are not a file list of [`examples/parser-codec`](examples/parser-codec) (that fixture has `src/varint.rs` and no `src/frame.rs`). Turn off a layer you have no tests for yet, such as `acceptance`.
+
+Copying does not do what `init` does for you:
+
+- Merge [`config/lints/tops-strict.toml`](config/lints/tops-strict.toml) into the lint tables of your `Cargo.toml`. The example sets `enforce`, so `cargo tops check` fails without those rows.
+- Write a `rust-toolchain.toml` whose `channel` is your `crate.msrv`. The workflow reads it.
+- In the workflow, replace `{PRIMARY_PKG}`, `{SYSDEPS}`, and `{FFI_FEATURE}`, and add the jobs your class requires from [`config/drop-in/jobs/`](config/drop-in/jobs/). The copied workflow is a floor. See [`POLICIES.md`](POLICIES.md).
+- The example sets `enforce: ratchet`, so after the first `cargo tops gate` run `cargo tops baseline --init`.
+
 ### Nix
 
 ```nix
@@ -178,7 +187,7 @@ nix flake check
 | Orchestrator | You sequence the commands | `cargo tops init`, `check`, `gate`, and `baseline` |
 | CI on this repo | — | A pull request runs 16 checks. Required: `fmt-clippy-deny`, `msrv`, `tops-gate`, `nextest-macos`, `publish-dry-run`, `workflow-lint`. Not required: `nextest` and `coverage-crap` (the drop-in floor jobs; `tops-gate` runs the same suite and coverage), `feature-matrix` (four), `lean-spec`, `law-diff`, and the two `nix-tops` gates. `release` runs on a `v*` tag |
 | CRAP config | — | [`.cargo-crap.toml`](.cargo-crap.toml): threshold `6.0`; excludes `src/generated/**`, `tests/**`, `benches/**`, `examples/**` |
-| Laws | — | 53 laws, H-01 through H-53, specified in Lean. `cargo tops` has fact readers for fifteen; thirty-eight are `not-evaluated` |
+| Laws | — | 53 laws, H-01 through H-53, specified in Lean. `cargo tops` judges them itself, from a table generated from that spec: an adopter needs no Lean, no Bend and no network for the laws. Fifteen have fact readers; thirty-eight are `not-evaluated` |
 | Nix | — | Overlay and packages `cargo-tops`, `rust-tops-laws` |
 
 ### What you do not get
@@ -186,9 +195,9 @@ nix flake check
 | Claim | Reality |
 | --- | --- |
 | A test engine | `cargo-tops` shells out to `cargo fmt`, Clippy, nextest, `cargo llvm-cov`, `cargo-crap`, `cargo-mutants`, and `cargo-deny`. |
-| JSON Schema validation from `cargo tops check` | That command is the typed check in the quick start. Point a draft 2020-12 validator at [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) to check an instance. |
-| Fuzz, Miri, Kani, loom, sanitizers, or Callgrind from `cargo tops gate` | Those layer ids have no command mapping. The gate prints `skip` and continues. |
-| Mutants, Darwin, or fuzz jobs in this repo | They are comments in [`.github/workflows/rust-tops.yml`](.github/workflows/rust-tops.yml). The feature matrix checks `cargo-tops` and `parser-codec` with `--no-default-features`, and `no-std-embedded` both with `--no-default-features` and with `--features std`. |
+| A general JSON Schema validator | `cargo tops check` validates `rust-tops.yaml` against [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) and knows only the keywords that schema uses (`format` is an annotation). For other documents or schemas use a draft 2020-12 validator. |
+| Fuzz, Miri, loom, sanitizers, Criterion or Callgrind from `cargo tops gate` | `fuzz`, `miri`, `concurrency`, `sanitizer`, `bench-criterion`, `bench-callgrind`, `snapshot`, `compile-fail` and `density-audit` have no command. Above `--max-tier` they are named as not judged; at or below it, an enabled one is `NotRun` and fails the gate. `formal-kani` has one, `cargo kani --workspace`, from `--max-tier 4`. |
+| Dedicated mutants, `darwin-check` or fuzz jobs in this repo | Those three are comments in [`.github/workflows/rust-tops.yml`](.github/workflows/rust-tops.yml). Mutation on the diff runs inside `tops-gate`, and `nextest-macos` runs the tests on macOS. The feature matrix checks `cargo-tops` and `parser-codec` with `--no-default-features`, and `no-std-embedded` both with `--no-default-features` and with `--features std`. |
 | Every law judged on your crate | Fifteen laws have fact readers. Thirty-eight, including `evidence_not_self_served`, are reported `not-evaluated` and never count as a pass ([`PROTOCOL.md`](PROTOCOL.md) §3.1). The schema names the `laws` layer; the laws are in [`spec/Laws.lean`](spec/Laws.lean). A hard law refuses its forbidden case; a soft law answers `Ack`, which does not fail. |
 | A proof about your crate | The Lean theorems are about the verdict rules and the shape of the law tables. Which case a crate is in is read by Rust code that Lean does not check ([`spec/README.md`](spec/README.md)). |
 | `cargo tops init` for every schema class | The CLI classes are the eight named above, one profile file each. The schema also lists `binary-service`, `concurrency-runtime`, and `proc-macro`. Those three have no profile file and no `--class` value. |
@@ -239,7 +248,7 @@ Order for a gated change, from [`PROTOCOL.md`](PROTOCOL.md):
 3. `cargo llvm-cov` writing LCOV, then `test -s` on that file.
 4. `cargo crap --lcov` against that LCOV. The drop-in threshold is 6.0. Pass `--lcov` on the CLI. `fail = true` is not a cargo-crap config field. `cargo tops gate` reads the JSON report and fails on a new function over the threshold or, under `ratchet`, a function that got worse than its ledger entry. Coverage floors ratchet the same way (§7.5).
 5. `cargo mutants --in-diff`. The diff starts at the merge base with `--base`, then `gates.base_ref`, then `origin/HEAD`. A missing base fails under CI and is vacuous otherwise.
-6. Property tests, fuzz, Miri, Kani, and Callgrind when the crate class requires them. `cargo tops gate` has no commands for this step.
+6. Property tests, fuzz, Miri, Kani, and Callgrind when the crate class requires them. Of these, `cargo tops gate` takes `property` from the tests whose names it selects ([`PROTOCOL.md`](PROTOCOL.md) §6.5.1) and runs `cargo kani` for `formal-kani` at tier 4. It has no command for fuzz, Miri, or Callgrind.
 
 The protocol cap for new human-authored code is CRAP 4. The cap for new code written by a coding agent is CRAP 6. A class table can set other numbers: [`profiles/binary-cli.yaml`](profiles/binary-cli.yaml) uses human 6 and agent 8. Coverage floors live in `rust-tops.yaml`, and `cargo tops gate` judges them on the run's summary. The drop-in workflow does not pass `--fail-under-lines`.
 
@@ -251,7 +260,7 @@ The protocol cap for new human-authored code is CRAP 4. The cap for new code wri
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Floor for a multi-crate workspace: five mandatory jobs, advisory layers, per-crate class |
 | [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml) | Example `parser-codec` instance |
 | [`config/drop-in/`](config/drop-in/) | Files to copy into an adopting crate |
-| [`profiles/`](profiles/) | `library-core`, `parser-codec`, `binary-cli`, `no-std-embedded`, `unsafe-kernel` |
+| [`profiles/`](profiles/) | One class profile for each `--class` value: `library-core`, `library-util`, `parser-codec`, `binary-cli`, `no-std-embedded`, `unsafe-kernel`, `ffi-bridge`, `workspace-root` |
 | [`crates/cargo-tops`](crates/cargo-tops) | The `cargo-tops` binary. Published templates live in `crates/cargo-tops/templates/` |
 | [`examples/`](examples/) | Fixtures: a small frame and varint codec, and a `no_std` ring buffer |
 | [`AGENTS.md`](AGENTS.md) | Harness for coding agents editing a crate under the protocol |
@@ -262,7 +271,7 @@ The protocol cap for new human-authored code is CRAP 4. The cap for new code wri
 
 ## Status
 
-This tree is package **0.5.0** and protocol **1.5.0**; 1.5.0 is not in a release yet (see [`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]`). The current GitHub and crates.io release is [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0), which ships protocol 1.4.0 (including 1.3.0; see [`CHANGELOG.md`](CHANGELOG.md) `[0.5.0]`). The previous package release is [`v0.4.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.4.0) (`98b5c89`).
+This tree is package **0.6.0** and protocol **1.5.0**. The current GitHub and crates.io release is [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0), the first to ship protocol 1.5.0 (see [`CHANGELOG.md`](CHANGELOG.md) `[0.6.0]`). The previous package release is [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) (`f968c0f`), which ships protocol 1.4.0.
 
 This repository's workflow runs format and Clippy, `cargo deny`, nextest, doc tests, an MSRV check on 1.99.1, the feature matrix above, a coverage job that fails when `lcov.info` or the CRAP JSON is empty, `cargo publish --dry-run`, actionlint over the workflows and the drop-ins, and nextest on macOS. `tops-gate` runs this repository's own `cargo tops gate`. `lean-spec` checks the Lean spec and the files it writes. A separate `release` workflow builds, attests and publishes a GitHub release when a `v*` tag is pushed. `law-diff` is a separate workflow that runs on pull requests, and the two Nix-TOPS gates are in `nix-tops`. The workspace lint `unsafe_code = "forbid"` applies to `cargo-tops` and both fixtures.
 
@@ -285,7 +294,7 @@ Nushell 0.108.0 is a required, deliberate dependency of these skills. Their scri
 
 Current limits:
 
-- `cargo tops gate` runs the mapped commands through tier 1.
+- `cargo tops gate` runs through tier 1 unless `--max-tier` raises it.
 - `cargo tops init` covers eight classes. The other three names exist in the schema and the spec table.
 - The `laws` layer has fact readers for fifteen of the 53 laws. The rest are `not-evaluated`.
 - Flake support for `x86_64-darwin` is dropped, because nixpkgs 26.11 dropped Intel macOS.
