@@ -269,6 +269,17 @@ jobs:
           path: target/crap.json
           if-no-files-found: error
 
+  # The Lean spec and the two corpora it writes: type-check, banned tokens,
+  # theorem statements, and a byte compare. Not a required check.
+  lean-spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-lean
+      - run: scripts/lean-spec-check.sh
+
   # Required when branch protection lists it. Wall time on a cold
   # `bend PROOF.bend --verdict` was 21.87s (see bend-verdict), under 5 min.
   bend-proof:
