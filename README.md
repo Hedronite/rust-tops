@@ -63,6 +63,8 @@ The tool lock is the version set used to evaluate gates. It is a different numbe
 
 ### Install the orchestrator
 
+The crate needs a license, a commit and, for `parser-codec`, a test with a `::` name segment starting with `property` (such as `property::roundtrip`), or the first `gate` also fails `static-lint`, `mutation` and `property`.
+
 ```bash
 cargo install cargo-tops --version 0.6.0 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate

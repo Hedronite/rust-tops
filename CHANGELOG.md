@@ -15,6 +15,8 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [0.6.0] - 2026-12-04
 
+**Breaking 0.x minor.** The Nix package `rust-tops-bend` is removed, a repository's own `LAWS.bend` is no longer read, the header keys of `cases.json` changed, and the lint floor judges more: every instance that sets `enforce` is held to the `tops-strict` table. Package plane moves to **0.6.0**.
+
 Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The laws are specified in Lean and judged by `cargo tops`.
 
 ### Added
