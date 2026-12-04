@@ -7,6 +7,8 @@
 #      outside Lean's three standard ones. A weakened theorem fails here even
 #      when its own proof still checks.
 #   4. spec/Gen.lean, run twice, writes the committed corpora byte for byte.
+#   5. conformance/laws.json.sha256 is the digest of that laws.json: the
+#      table cargo-tops embeds is named by it.
 #
 # Usage: scripts/lean-spec-check.sh [--write]
 # --write replaces the files under conformance/ with the regenerated ones
@@ -180,6 +182,13 @@ corpora=(tops_core.json laws.json)
 for name in "${corpora[@]}"; do
   cmp "$tmp/first/$name" "$tmp/second/$name" || fail "two runs wrote different $name"
 done
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum < "$tmp/first/laws.json"
+else
+  shasum -a 256 < "$tmp/first/laws.json"
+fi | cut -d ' ' -f 1 > "$tmp/first/laws.json.sha256"
+corpora+=(laws.json.sha256)
 
 if [ "$write" -eq 1 ]; then
   for name in "${corpora[@]}"; do

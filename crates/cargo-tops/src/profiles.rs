@@ -94,6 +94,9 @@ const JOB_CALLGRIND: &str = include_str!("../templates/drop-in/jobs/callgrind.ym
 /// Byte copy of `conformance/laws.json`, which `spec/Gen.lean` writes: the
 /// verdict table the `laws` layer judges against.
 pub(crate) const LAWS_JSON: &str = include_str!("../templates/laws.json");
+/// The SHA-256 of [`LAWS_JSON`], in hex, as `scripts/lean-spec-check.sh`
+/// writes it: `cases.json` names the table it was judged against.
+pub(crate) const LAWS_SHA256: &str = include_str!("../templates/laws.json.sha256");
 /// `rust-tops.lock`, the tool pins `init` writes at the crate root.
 pub(crate) const LOCK_TEMPLATE: &str = include_str!("../templates/rust-tops.lock.example");
 
@@ -157,7 +160,7 @@ pub(crate) fn profile_yaml(
 mod tests {
     use std::path::Path;
 
-    use super::{LAWS_JSON, SCHEMA_JSON};
+    use super::{LAWS_JSON, LAWS_SHA256, SCHEMA_JSON};
 
     #[test]
     fn library_only_follows_class_templates() {
@@ -355,6 +358,11 @@ mod tests {
     #[test]
     fn laws_table_matches_the_corpus() {
         expect_vendored(LAWS_JSON, "conformance/laws.json", "laws.json");
+        expect_vendored(
+            LAWS_SHA256,
+            "conformance/laws.json.sha256",
+            "laws.json.sha256",
+        );
     }
 
     #[test]

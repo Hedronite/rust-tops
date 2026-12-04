@@ -18,7 +18,6 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::config::Layer;
 use crate::facts::{self, Choice, Ctx};
@@ -247,8 +246,9 @@ pub(crate) fn law_total() -> usize {
     table().map_or(0, |table| table.laws.len())
 }
 
-fn table_sha256() -> String {
-    format!("{:x}", Sha256::digest(profiles::LAWS_JSON.as_bytes()))
+/// The digest of the embedded table, without the file's newline.
+fn table_sha256() -> &'static str {
+    profiles::LAWS_SHA256.trim_end()
 }
 
 /// What an instance that still says `runner: bend` is told.
@@ -551,6 +551,14 @@ mod tests {
         let line = row.line();
         assert!(line.trim_start().starts_with("not-evaluated"), "{line}");
         assert!(line.ends_with(" why"), "{line}");
+    }
+
+    #[test]
+    fn the_table_digest_is_that_of_the_embedded_table() {
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(profiles::LAWS_JSON.as_bytes()));
+        assert_eq!(table_sha256(), digest);
+        assert_eq!(profiles::LAWS_SHA256, format!("{digest}\n"));
     }
 
     #[test]
