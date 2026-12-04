@@ -1,8 +1,12 @@
 //! Diff the law table between two trees.
 //!
 //! Std-only. It reads `conformance/laws.json`, which `spec/Gen.lean` writes
-//! with one law to a line, and `laws/NAMES`. Anything else about the layout
-//! fails, with or without the label: a table this cannot read is not judged.
+//! with one law to a line, and `laws/NAMES`.
+//!
+//! These fail with or without the label, because there is no table to judge:
+//!
+//! - a file that is missing, or not in the layout above, on either side;
+//! - head `NAMES` and head table naming different laws, or in another order.
 //!
 //! These need the `laws-change-approved` label:
 //!
@@ -10,12 +14,17 @@
 //! - a reordered law or `NAMES` row, and a law added anywhere but the end;
 //! - a removed case, which is also how a changed argument list shows;
 //! - a verdict that drops (`Refuse` to `Ack` or `Allow`, `Ack` to `Allow`);
-//! - a new case on an existing law whose verdict is weaker than the one the
-//!   law forbids with: below `Refuse` on a hard law, below `Ack` on a soft one;
+//! - a new case on an existing law whose verdict is weaker than the strongest
+//!   verdict that law has: a new `Allow` or `Ack` input on a law that refuses,
+//!   a new `Allow` input on a law that acks. A new `Refuse` input never needs it;
 //! - a changed verdict function, or a severity that drops from hard to soft.
 //!
 //! A law added at the end passes, and so does a verdict that gets stricter.
 //! The label is declared intent, not authorization.
+//!
+//! The tests read the frozen trees under `testdata/law-diff/`, never the
+//! tables of this repository, so their result does not depend on what a change
+//! does to the laws.
 
 use std::collections::HashSet;
 use std::env;
@@ -53,14 +62,6 @@ enum Severity {
 }
 
 impl Severity {
-    /// The verdict a law of this severity forbids with.
-    fn forbids_with(self) -> Verdict {
-        match self {
-            Severity::Soft => Verdict::Ack,
-            Severity::Hard => Verdict::Refuse,
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Severity::Soft => "soft",
@@ -110,13 +111,15 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     }
     let base = base.ok_or("law-diff: --base-dir is required")?;
     let head = head.ok_or("law-diff: --head-dir is required")?;
-    let msgs = diff(&load("base", &base)?, &load("head", &head)?);
+    let msgs = judge(&load("base", &base)?, &load("head", &head)?)?;
     if msgs.is_empty() {
         return Ok(());
     }
     if approved {
         println!("{}", msgs.join("\n"));
-        println!("law-diff: laws-change-approved (declared intent; code-owner review still required)");
+        println!(
+            "law-diff: laws-change-approved (declared intent; code-owner review still required)"
+        );
         return Ok(());
     }
     Err(msgs.join("\n"))
@@ -284,10 +287,7 @@ impl Cursor<'_> {
         Ok(value.to_string())
     }
 
-    fn list<T>(
-        &mut self,
-        item: impl Fn(&mut Self) -> Result<T, String>,
-    ) -> Result<Vec<T>, String> {
+    fn list<T>(&mut self, item: impl Fn(&mut Self) -> Result<T, String>) -> Result<Vec<T>, String> {
         self.expect("[")?;
         let mut out = Vec::new();
         if self.take("]") {
@@ -309,6 +309,29 @@ impl Cursor<'_> {
             Err(format!("trailing text {:?}", self.rest))
         }
     }
+}
+
+/// The changes the label has to cover, or the refusal no label covers.
+fn judge(base: &Pack, head: &Pack) -> Result<Vec<String>, String> {
+    names_match_table(head)?;
+    Ok(diff(base, head))
+}
+
+/// `NAMES` and the table name the same laws in the same order.
+fn names_match_table(head: &Pack) -> Result<(), String> {
+    for index in 0..head.names.len().max(head.laws.len()) {
+        let listed = head.names.get(index).map(String::as_str);
+        let held = head.laws.get(index).map(|law| law.name.as_str());
+        if listed != held {
+            return Err(format!(
+                "law-diff: the head {NAMES} and {TABLE} disagree at law {}: NAMES has {}, the table has {}",
+                index + 1,
+                listed.unwrap_or("nothing"),
+                held.unwrap_or("nothing")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Every change from `base` to `head` that needs the label.
@@ -354,7 +377,9 @@ fn diff_law(base: &Law, head: &Law, msgs: &mut Vec<String>) {
     for case in &base.cases {
         let args = args_text(&case.args);
         match head.cases.iter().find(|got| got.args == case.args) {
-            None => msgs.push(format!("law-diff: removed case {args} of law {law} {NEEDS}")),
+            None => msgs.push(format!(
+                "law-diff: removed case {args} of law {law} {NEEDS}"
+            )),
             Some(got) if got.verdict < case.verdict => msgs.push(format!(
                 "law-diff: verdict of case {args} of law {law} dropped from {} to {} {NEEDS}",
                 case.verdict.name(),
@@ -363,7 +388,13 @@ fn diff_law(base: &Law, head: &Law, msgs: &mut Vec<String>) {
             Some(_) => {}
         }
     }
-    let floor = base.severity.forbids_with();
+    // A law with no case has no strongest verdict: ask for the label.
+    let floor = base
+        .cases
+        .iter()
+        .map(|case| case.verdict)
+        .max()
+        .unwrap_or(Verdict::Refuse);
     for got in &head.cases {
         let new = !base.cases.iter().any(|case| case.args == got.args);
         if new && got.verdict < floor {
@@ -392,10 +423,22 @@ fn diff_names(base: &[String], head: &[String], msgs: &mut Vec<String>) {
 mod tests {
     use super::*;
 
-    const REAL_TABLE: &str = include_str!("../conformance/laws.json");
-    const REAL_NAMES: &str = include_str!("../laws/NAMES");
+    const BASE_TABLE: &str = include_str!("testdata/law-diff/base/conformance/laws.json");
+    const BASE_NAMES: &str = include_str!("testdata/law-diff/base/laws/NAMES");
 
-    const FUZZ_ALLOW: &str = "{\"args\":[\"OtherClass\",\"UntrustedFuzzed\"],\"verdict\":\"Allow\"},";
+    /// The frozen head tree of that name.
+    macro_rules! head {
+        ($name:literal) => {
+            pack(
+                include_str!(concat!(
+                    "testdata/law-diff/",
+                    $name,
+                    "/conformance/laws.json"
+                )),
+                include_str!(concat!("testdata/law-diff/", $name, "/laws/NAMES")),
+            )
+        };
+    }
 
     fn pack(table: &str, names: &str) -> Pack {
         Pack {
@@ -404,21 +447,21 @@ mod tests {
         }
     }
 
-    fn real() -> Pack {
-        pack(REAL_TABLE, REAL_NAMES)
+    fn base() -> Pack {
+        pack(BASE_TABLE, BASE_NAMES)
     }
 
-    /// The messages for the real pack changed by `edit` on the head side.
+    /// The messages for the base tree changed by `edit` on the head side.
     fn after(edit: impl FnOnce(&mut Vec<String>, &mut Vec<String>)) -> Vec<String> {
         let mut rows = law_rows();
-        let mut names: Vec<String> = REAL_NAMES.lines().map(str::to_string).collect();
+        let mut names: Vec<String> = BASE_NAMES.lines().map(str::to_string).collect();
         edit(&mut rows, &mut names);
         let head = pack(&table(&rows), &format!("{}\n", names.join("\n")));
-        diff(&real(), &head)
+        diff(&base(), &head)
     }
 
     fn law_rows() -> Vec<String> {
-        let mut lines: Vec<&str> = REAL_TABLE.lines().collect();
+        let mut lines: Vec<&str> = BASE_TABLE.lines().collect();
         lines.pop();
         lines
             .iter()
@@ -428,7 +471,7 @@ mod tests {
     }
 
     fn table(rows: &[String]) -> String {
-        let header = REAL_TABLE.lines().next().expect("a header");
+        let header = BASE_TABLE.lines().next().expect("a header");
         format!("{header}\n{}\n]}}\n", rows.join(",\n"))
     }
 
@@ -455,47 +498,90 @@ mod tests {
     }
 
     #[test]
-    fn the_committed_table_is_canonical_and_equal_to_itself() {
-        let pack = real();
-        assert_eq!(pack.laws.len(), 53);
-        let names: Vec<&str> = pack.laws.iter().map(|law| law.name.as_str()).collect();
-        assert_eq!(names, pack.names);
-        assert_eq!(diff(&pack, &real()), Vec::<String>::new());
-        assert_eq!(table(&law_rows()), REAL_TABLE);
+    fn the_frozen_base_is_canonical_and_equal_to_itself() {
+        assert_eq!(judge(&base(), &base()), Ok(Vec::new()));
+        assert_eq!(table(&law_rows()), BASE_TABLE);
     }
 
     #[test]
-    fn swapped_fmt_verdicts_need_the_label() {
-        let msgs = after(|rows, _| {
-            let was = format!(
-                "{},{}",
-                case_text("FmtTier0", "Allow"),
-                case_text("FmtUngated", "Refuse")
-            );
-            let now = format!(
-                "{},{}",
-                case_text("FmtTier0", "Refuse"),
-                case_text("FmtUngated", "Allow")
-            );
-            change(rows, "fmt_is_tier0", &was, &now);
-        });
+    fn each_frozen_weakening_needs_the_label() {
+        let drop = |law: &str, arg: &str, from: &str| {
+            needs(&format!(
+                "verdict of case [\"{arg}\"] of law {law} dropped from {from} to Allow"
+            ))
+        };
+        let fmt = drop("fmt_is_tier0", "FmtUngated", "Refuse");
+        for (head, message) in [
+            (head!("swapped-fmt"), fmt.clone()),
+            (head!("fmt-refuse-allow"), fmt),
+            (
+                head!("range-ack-allow"),
+                drop("bounded_range_io", "RangeUnbounded", "Ack"),
+            ),
+            (
+                head!("dropped-fuzz-case"),
+                needs(
+                    "removed case [\"OtherClass\",\"UntrustedFuzzed\"] of law fuzz_untrusted_ingress",
+                ),
+            ),
+        ] {
+            assert_eq!(judge(&base(), &head), Ok(vec![message]));
+        }
+    }
+
+    #[test]
+    fn the_frozen_appended_law_passes() {
+        assert_eq!(judge(&base(), &head!("appended-law")), Ok(Vec::new()));
+    }
+
+    fn disagreement(head: &Pack) -> String {
+        judge(&base(), head).expect_err("NAMES and the table disagree")
+    }
+
+    fn disagrees(law: usize, listed: &str, held: &str) -> String {
+        format!(
+            "law-diff: the head laws/NAMES and conformance/laws.json disagree at law {law}: NAMES has {listed}, the table has {held}"
+        )
+    }
+
+    #[test]
+    fn a_law_appended_to_the_table_only_is_refused() {
         assert_eq!(
-            msgs,
-            [needs(
-                "verdict of case [\"FmtUngated\"] of law fmt_is_tier0 dropped from Refuse to Allow"
-            )]
+            disagreement(&head!("appended-to-table-only")),
+            disagrees(54, "nothing", "added_at_the_end")
         );
     }
 
     #[test]
-    fn a_deleted_fuzz_case_needs_the_label() {
-        let msgs = after(|rows, _| change(rows, "fuzz_untrusted_ingress", FUZZ_ALLOW, ""));
+    fn a_law_appended_to_names_only_is_refused() {
         assert_eq!(
-            msgs,
-            [needs(
-                "removed case [\"OtherClass\",\"UntrustedFuzzed\"] of law fuzz_untrusted_ingress"
-            )]
+            disagreement(&head!("appended-to-names-only")),
+            disagrees(54, "added_at_the_end", "nothing")
         );
+    }
+
+    #[test]
+    fn a_law_renamed_in_the_table_only_is_refused() {
+        assert_eq!(
+            disagreement(&head!("renamed-in-table-only")),
+            disagrees(22, "fmt_is_tier0", "fmt_is_tier_zero")
+        );
+    }
+
+    #[test]
+    fn names_in_another_order_than_the_table_are_refused() {
+        let mut head = base();
+        head.names.swap(0, 1);
+        assert_eq!(
+            disagreement(&head),
+            disagrees(1, "vector_replay_required", "evidence_not_self_served")
+        );
+    }
+
+    #[test]
+    fn the_frozen_layout_plant_is_not_read() {
+        let table = include_str!("testdata/law-diff/not-canonical/conformance/laws.json");
+        assert!(parse_table(table).is_err());
     }
 
     #[test]
@@ -538,15 +624,6 @@ mod tests {
                 needs("reordered NAMES")
             ]
         );
-    }
-
-    #[test]
-    fn a_law_added_at_the_end_passes() {
-        let msgs = after(|rows, names| {
-            rows.push(rows[0].replace("evidence_not_self_served", "added_at_the_end"));
-            names.push("added_at_the_end".to_string());
-        });
-        assert_eq!(msgs, Vec::<String>::new());
     }
 
     #[test]
@@ -608,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_case_passes_only_when_the_law_forbids_it_as_strictly() {
+    fn a_new_case_passes_only_at_the_law_s_strongest_verdict() {
         let hard = |verdict| added_case("fmt_is_tier0", "FmtTier0", "Allow", verdict);
         assert_eq!(hard("Refuse"), Vec::<String>::new());
         for verdict in ["Ack", "Allow"] {
@@ -630,6 +707,37 @@ mod tests {
         );
     }
 
+    /// The floor is what the law's cases reach, whatever its severity says.
+    #[test]
+    fn a_soft_law_that_refuses_takes_only_a_new_refusal_freely() {
+        let soft = |pack: &mut Pack| {
+            let law = pack
+                .laws
+                .iter_mut()
+                .find(|law| law.name == "no_write_only_state")
+                .expect("the soft law");
+            law.cases[0].verdict = Verdict::Refuse;
+        };
+        let (mut was, mut now) = (base(), base());
+        soft(&mut was);
+        soft(&mut now);
+        let law = now
+            .laws
+            .iter_mut()
+            .find(|law| law.name == "no_write_only_state")
+            .expect("the soft law");
+        law.cases.push(Case {
+            args: vec!["Added".to_string()],
+            verdict: Verdict::Ack,
+        });
+        assert_eq!(
+            diff(&was, &now),
+            [needs(
+                "added case [\"Added\"] of law no_write_only_state as Ack, weaker than Refuse"
+            )]
+        );
+    }
+
     #[test]
     fn a_changed_function_or_a_softer_severity_needs_the_label() {
         let fun = after(|rows, _| change(rows, "fmt_is_tier0", "fmt_verdict", "other_verdict"));
@@ -642,7 +750,9 @@ mod tests {
         let soft = after(|rows, _| change(rows, "fmt_is_tier0", "\"hard\"", "\"soft\""));
         assert_eq!(
             soft,
-            [needs("severity of law fmt_is_tier0 dropped from hard to soft")]
+            [needs(
+                "severity of law fmt_is_tier0 dropped from hard to soft"
+            )]
         );
     }
 
@@ -660,31 +770,28 @@ mod tests {
             case_text("FromImpl", "Refuse"),
             case_text("FromContract", "Allow")
         );
-        let doubled = format!(
-            "{two_cases},{}",
-            case_text("FromImpl", "Allow")
-        );
+        let doubled = format!("{two_cases},{}", case_text("FromImpl", "Allow"));
         assert!(first.contains(&two_cases), "{first}");
         let mut twice = rows.clone();
         twice.push(first.clone());
         let broken = [
-            REAL_TABLE.replacen("\"law\":", "\"law\": ", 1),
-            REAL_TABLE.replacen("\",\"fun\"", "\",\n\"fun\"", 1),
-            REAL_TABLE.replacen(&two_cases, &swapped, 1),
-            REAL_TABLE.replacen(&two_cases, &doubled, 1),
-            REAL_TABLE.replacen("\"verdict\":\"Refuse\"", "\"verdict\":\"Deny\"", 1),
-            REAL_TABLE.replacen("\"severity\":\"hard\"", "\"severity\":\"firm\"", 1),
-            REAL_TABLE.replacen("FromImpl", "From\\u0049mpl", 1),
-            REAL_TABLE.replacen("}]},\n", "}]}\n", 1),
-            REAL_TABLE.replace('\n', "\r\n"),
-            REAL_TABLE.trim_end().to_string(),
-            format!("{REAL_TABLE} "),
-            format!("\u{feff}{REAL_TABLE}"),
+            BASE_TABLE.replacen("\"law\":", "\"law\": ", 1),
+            BASE_TABLE.replacen("\",\"fun\"", "\",\n\"fun\"", 1),
+            BASE_TABLE.replacen(&two_cases, &swapped, 1),
+            BASE_TABLE.replacen(&two_cases, &doubled, 1),
+            BASE_TABLE.replacen("\"verdict\":\"Refuse\"", "\"verdict\":\"Deny\"", 1),
+            BASE_TABLE.replacen("\"severity\":\"hard\"", "\"severity\":\"firm\"", 1),
+            BASE_TABLE.replacen("FromImpl", "From\\u0049mpl", 1),
+            BASE_TABLE.replacen("}]},\n", "}]}\n", 1),
+            BASE_TABLE.replace('\n', "\r\n"),
+            BASE_TABLE.trim_end().to_string(),
+            format!("{BASE_TABLE} "),
+            format!("\u{feff}{BASE_TABLE}"),
             table(&twice),
             table(&[]),
         ];
         for (index, text) in broken.iter().enumerate() {
-            assert_ne!(text, REAL_TABLE, "plant {index} changed nothing");
+            assert_ne!(text, BASE_TABLE, "plant {index} changed nothing");
             assert!(parse_table(text).is_err(), "plant {index} was read");
         }
     }
