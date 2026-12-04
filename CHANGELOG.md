@@ -13,7 +13,7 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
-Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The package version is unchanged.
+Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The laws are specified in Lean and judged by `cargo tops`. The package version is unchanged.
 
 ### Added
 
@@ -44,6 +44,16 @@ Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP
   - lint and group names match `-` and `_` as one character, in `[lints]` tables and in rustflags alike, so `-A clippy::unwrap-used`, `-A missing-docs` and `-A rust-2018-idioms` lower the rows they name; a row set under both spellings in one table is read at the lower of the two levels;
   - the unnamed `clippy::all` members `ptr_arg` and `too_many_arguments` are no longer required rows, so a direct `allow` on either is legal.
   The absent-section warning no longer names an internal number, and the member-without-a-root-table note leads with `init` in the root.
+- ([#78](https://github.com/Hedronite/rust-tops/pull/78), [#79](https://github.com/Hedronite/rust-tops/pull/79), [#80](https://github.com/Hedronite/rust-tops/pull/80), [#81](https://github.com/Hedronite/rust-tops/pull/81)) The `laws` layer is judged by `cargo tops` itself. The 53 laws and the core verdict rules are specified in Lean 4 under `spec/`, which writes `conformance/laws.json` and `conformance/tops_core.json`; the table is built into `cargo-tops`. The same laws are evaluated, with the same pass rule and verdicts, and nothing is fetched. What an adopter can see:
+  - `runner: bend` is still accepted: the laws are judged the same way, and an enabled layer that says it adds a warning on stdout and in `report.json` `warnings`.
+  - `init` writes `runner: cargo-tops`, and `init --laws` only enables the layer. Law files an earlier `init --laws` wrote are no longer read and can be deleted.
+  - `cases.json` now has the header keys `protocol_layer`, `judge`, `table_sha256` and `passed`; the keys that named the old judge are gone. `laws` keeps its shape.
+  - The laws row of `report.json` has an empty `argv` and `cargo-tops <version>` as its `tool_version`, and the `count:` line says the laws were judged without a command.
+  - This repository's CI has a `lean-spec` check, and `law-diff` compares `conformance/laws.json` and `laws/NAMES`. The Nix package `rust-tops-laws` ships those two files.
+
+### Removed
+
+- ([#79](https://github.com/Hedronite/rust-tops/pull/79), [#80](https://github.com/Hedronite/rust-tops/pull/80)) Bend: the laws pack and `BEND2-INTEGRATION.md`, the Bend spec of the core rules and its generators, the Bend scripts and the `setup-bend` action, the CI jobs `bend-proof`, `bend-verdict`, `bend-proof-macos` and `bend-gate-matrix`, the Nix package `rust-tops-bend` and its `bend-proof` check, the files `init --laws` wrote (`LAWS.bend`, `laws/bend.lock`, `scripts/fetch-bend.sh`), and the gate's fetch and run of `bend`, so a repository's own `LAWS.bend` is no longer read.
 
 ### Fixed
 

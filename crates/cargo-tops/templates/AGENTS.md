@@ -5,7 +5,7 @@ Production: fewest necessary lines that preserve named invariants and measured p
 Tests: as many as the contract needs. Never write tests by reading the implementation.
 
 Protocol 1.5.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
-The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still validates, and `gate` does not call Bend.
+The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still validates, and `gate` judges no law for it.
 
 ## Do this
 
@@ -16,9 +16,9 @@ The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still valida
 
 BeautifulRust is the style companion. The `rust-tops-style`, `rust-tops-review` and `rust-tops-port` skills distill its `rust-best-practices`, `rust-review` and `rust-port` at v1.5.0 (40db61c6fee84bd121cf288755f0e2f22a50e995) into one rule catalog, rewritten in our own words and credited in `NOTICE` (MIT). `rust-tops-review` also runs the style pass on the changed lines and checks that every judgment rule was answered. The gate review stays this protocol.
 
-`cargo tops init --class <class>` adopts the kit. It writes `rust-toolchain.toml` with `channel` set from `crate.msrv`, plus `LAWS.bend`, `laws/bend.lock`, and `scripts/fetch-bend.sh`. Those three are pinned. Do not edit them to get a green gate. `cargo tops init --skills` also writes the agent skills, a one-line `CLAUDE.md` that imports this file, and [`docs/REVIEW.md`](docs/REVIEW.md).
+`cargo tops init --class <class>` adopts the kit. It writes `rust-toolchain.toml` with `channel` set from `crate.msrv`, unless a toolchain file already applies to the crate. It writes the `laws` layer disabled, and `cargo tops init --laws` writes it enabled. Neither writes a law file: the laws are built into `cargo tops`. `cargo tops init --skills` also writes the agent skills, a one-line `CLAUDE.md` that imports this file, and [`docs/REVIEW.md`](docs/REVIEW.md).
 
-`cargo tops gate` runs the mapped layers, then `laws` when that layer is enabled. A Bend `Refuse` fails the run. `not-evaluated` is never a pass. `bend` stops at the first refusal; later laws are `unreported`, which is not a pass. Read `rust-tops/report.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when set, otherwise `cargo metadata`'s `target_directory`). Ignore a file from an earlier run.
+`cargo tops gate` runs the mapped layers, then `laws` when that layer is enabled. `cargo tops` judges the laws itself: any `Refuse` fails the `laws` layer, and every refusal is named. `Ack` never fails it. `not-evaluated` is never a pass. Read `rust-tops/report.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when set, otherwise `cargo metadata`'s `target_directory`). Ignore a file from an earlier run.
 
 The commands the gate runs, when those layers are enabled:
 
@@ -81,8 +81,8 @@ The reviewer is a fresh agent that did not write the diff. Write the inputs befo
 - Adding a dependency that does not delete production lines or buy measured safety/perf.
 - Masking clippy with stacked `allow` / job-level `RUSTFLAGS` so a real lint never fires.
 - Dropping a class-required CI job to look greener on a headerless runner.
-- Editing `LAWS.bend`, `laws/bend.lock`, or `scripts/fetch-bend.sh` so a law passes.
-- Counting `not-evaluated` or `unreported` as a pass.
+- Turning the `laws` layer off to get a green gate.
+- Counting `not-evaluated` as a pass.
 
 ## If a gate fails
 
@@ -94,8 +94,8 @@ The reviewer is a fresh agent that did not write the diff. Write the inputs befo
 - Perf miss → profile, then algorithm / alloc / layout. `unsafe` is last and Miri-clean.
 - Empty LCOV / CRAP JSON → the recorder never ran; fix the kit, do not skip.
 - Spawned-bin ENOENT under llvm-cov → honor CARGO_BIN_EXE_* / $CARGO_TARGET_DIR / one-level `target/` scan.
-- Bend `Refuse` → read that law in rust-tops/report.json and fix the fact it read. Do not edit the pinned kit files.
-- `not-evaluated` → the law was not checked. It is not a pass. Read `reason` in `report.json`. If the runner has no fact for that law, leave it. Do not edit the pinned kit files and do not encode it as `Allow`.
+- A law's `Refuse` → read that law in rust-tops/report.json and fix the fact it read. `rust-tops/cases.json`, beside it, lists what each checked law read.
+- `not-evaluated` → the law was not checked. It is not a pass. Read `reason` in `report.json`. If the runner has no fact for that law, leave it. Do not encode it as `Allow`.
 - Tool missing → install it. `cargo-tops` does not vendor engines. A missing tool is a fail, not a skip.
 
-See [`POLICIES.md`](POLICIES.md) for the CI floor and [`BEND2-INTEGRATION.md`](BEND2-INTEGRATION.md) for the law catalog. A `Refuse` from an enabled `laws` layer fails the run ([`PROTOCOL.md`](PROTOCOL.md) §3.1, §22).
+See [`POLICIES.md`](POLICIES.md) for the CI floor. A `Refuse` from an enabled `laws` layer fails the layer, and so the gate unless `enforce` says otherwise ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §3.1, §22).

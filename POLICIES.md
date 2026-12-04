@@ -87,9 +87,27 @@ threshold. A refresh that lets a score rise is a loosened gate.
 | Darwin / other `cfg(target_os)` | every cfg needs a lane; file the gap, do not drop the cfg |
 | fuzz-smoke | parser-codec; scheduled/manual until a known crash is closed. Crash = fail; timeout = infra |
 | Callgrind / Criterion | no runner → not a gate |
-| Bend2 pack (`LAWS.bend`) | the `laws` layer is protocol 1.1.0. `bend-proof`, `law-diff`, and `bend-verdict` are instance gates on this repo; they are not in the drop-in floor |
+| `laws` layer | added in protocol 1.1.0 and judged by `cargo tops` itself; `init` writes it off and `init --laws` writes it on |
+
+## This repository's checks
+
+These are this repository's own and are not part of the drop-in floor. A pull
+request runs 16 checks. Branch protection requires six of them:
+`fmt-clippy-deny`, `msrv`, `tops-gate`, `nextest-macos`, `publish-dry-run` and
+`workflow-lint`. The other ten are `nextest`, `coverage-crap`, the four
+`feature-matrix` legs, `lean-spec`, `law-diff`, `gate (x86_64-linux, sandbox)`
+and `gate (Determinate Nix)`.
+
+The laws and the core verdict rules are specified in [`spec/`](spec/), which
+writes the two corpora under [`conformance/`](conformance/): `tops_core.json`
+and `laws.json`.
+
+| Check | What it holds |
+| --- | --- |
+| `lean-spec` | [`scripts/lean-spec-check.sh`](scripts/lean-spec-check.sh): the spec type-checks with no banned token, each theorem keeps its statement, and the corpora and the table's digest are byte for byte what the spec writes. The job also runs `scripts/test-fetch-lean.sh`, which checks that a Lean archive off its pin is refused |
+| `law-diff` | on a pull request, compares `conformance/laws.json` and `laws/NAMES` with the base. A weakened, removed or reordered law needs the `laws-change-approved` label ([`laws/README.md`](laws/README.md)) |
 
 ## Agent standing orders
 
 See [`AGENTS.md`](AGENTS.md). Coding agents fail closed on the gates above.
-The `laws` layer is protocol 1.1.0 ([`PROTOCOL.md`](PROTOCOL.md) §3.1). Catalog: [`BEND2-INTEGRATION.md`](BEND2-INTEGRATION.md). Pack: [`laws/LAWS.bend`](laws/LAWS.bend).
+The `laws` layer is protocol 1.1.0 ([`PROTOCOL.md`](PROTOCOL.md) §3.1). The laws are in [`spec/Laws.lean`](spec/Laws.lean), their names in [`laws/NAMES`](laws/NAMES).
