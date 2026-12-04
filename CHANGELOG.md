@@ -7,13 +7,17 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.5.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.5.0`, Cargo `0.5.0` |
+| Package | `cargo-tops` and git tag | `v0.6.0`, Cargo `0.6.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 is not in a release yet.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0.
 
 ## [Unreleased]
 
-Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The laws are specified in Lean and judged by `cargo tops`. The package version is unchanged.
+## [0.6.0] - 2026-12-04
+
+**Breaking 0.x minor.** The Nix package `rust-tops-bend` is removed, a repository's own `LAWS.bend` is no longer read, the header keys of `cases.json` changed, and the lint floor judges more: every instance that sets `enforce` is held to the `tops-strict` table. Package plane moves to **0.6.0**.
+
+Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The laws are specified in Lean and judged by `cargo tops`.
 
 ### Added
 
@@ -74,7 +78,7 @@ An instance that omits `enforce` keeps working with its v1 baseline. To move to 
 4. Run `cargo tops gate` again, commit `rust-tops-baseline.json`, and delete the old `crap-baseline.json`.
 5. In pull requests, run `cargo tops baseline --check --base origin/main` on a branch that is up to date, with the target branch fetched.
 
-These keys and the `baseline` command need a `cargo-tops` built from this tree; 0.5.0 rejects them.
+These keys and the `baseline` command need `cargo-tops` 0.6.0; 0.5.0 rejects them.
 
 ## [0.5.0] - 2026-11-25
 
@@ -345,7 +349,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Hedronite/rust-tops/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Hedronite/rust-tops/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Hedronite/rust-tops/compare/v0.2.0...v0.3.0
