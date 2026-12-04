@@ -1271,7 +1271,7 @@ fn a_property_filter_that_matches_nothing_fails() {
     assert!(!text.contains("\nok: "), "{text}");
 }
 
-/// BR-P1: an instance that still says `runner: bend` is judged like any
+/// An instance that still says `runner: bend` is judged like any
 /// other. Nothing named for the old judge is run, and the report says the
 /// runner is retired.
 #[test]

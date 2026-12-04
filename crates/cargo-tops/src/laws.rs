@@ -255,7 +255,7 @@ fn table_sha256() -> String {
 const RETIRED_RUNNER: &str = "warning: layer laws names `runner: bend`, which is retired: cargo-tops judges the laws itself; set `runner: cargo-tops`";
 
 /// An enabled `laws` layer that still names the retired runner is judged here
-/// like any other, and warned (BR-P1).
+/// like any other, and warned.
 pub(crate) fn retired_runner<'a>(
     layers: impl IntoIterator<Item = &'a Layer>,
 ) -> Option<&'static str> {

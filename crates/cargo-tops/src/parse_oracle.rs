@@ -337,7 +337,7 @@ fn workspace_instance_parses_to_pre_migration_config() {
 
 const YAML11_BOOL_WORDS: &[&str] = &["yes", "no", "on", "off", "y", "n"];
 
-/// BR-P1: an instance written before the native judge still loads, and is the
+/// An instance written before the native judge still loads, and is the
 /// one that is warned.
 #[test]
 fn an_instance_naming_the_bend_runner_still_loads_and_is_warned() {
