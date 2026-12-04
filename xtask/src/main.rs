@@ -277,12 +277,8 @@ fn validate(pairs: &[Pair]) -> Result<()> {
     for pair in pairs {
         inside(&pair.source)?;
         inside(&pair.dest)?;
-        if pair.source != SCHEMA
-            && pair.source != BASELINE_SCHEMA
-            && pair.source != LAW_TABLE
-            && pair.source != BEAUTIFULRUST_MIT
-            && !pair.source.starts_with(TEMPLATES)
-        {
+        let vendored = [SCHEMA, BASELINE_SCHEMA, LAW_TABLE, BEAUTIFULRUST_MIT];
+        if !vendored.contains(&pair.source.as_str()) && !pair.source.starts_with(TEMPLATES) {
             bail!(
                 "source {}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}",
                 pair.source

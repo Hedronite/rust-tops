@@ -93,15 +93,21 @@ pub(crate) fn run(
         "rust-tops gate: {} ({}) max-tier={}",
         cfg.crate_.name, cfg.crate_.class, opts.max_tier
     );
-    report::announce_skipped(&plan);
-    let done = match execute::run(dir, &plan, opts.mode) {
-        Ok(done) => done,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    };
-    match judge::judge(dir, cfg, &plan, &done, opts.mode) {
-        Ok(judged) => report::finish(dir, cfg, opts, &plan, &done, &judged),
-        Err(fault) => report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    }
+    carry_out(dir, cfg, &plan, opts)
+        .unwrap_or_else(|fault| report::fault(dir, Some(cfg), opts, Some(&plan), &fault))
+}
+
+/// Run the plan's commands, judge what ran and write the report.
+fn carry_out(
+    dir: &Path,
+    cfg: &TopsConfig,
+    plan: &plan::GatePlan<'_>,
+    opts: Options,
+) -> Result<ExitCode, Fault> {
+    report::announce_skipped(plan);
+    let done = execute::run(dir, plan, opts.mode)?;
+    let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
+    Ok(report::finish(dir, cfg, opts, plan, &done, &judged))
 }
 
 /// The config could not be loaded or failed `check`: exit 2. The report is
