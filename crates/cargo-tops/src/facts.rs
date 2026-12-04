@@ -1,11 +1,11 @@
 //! Case selection for the `laws` layer (protocol 1.1.0, §3.1).
 //!
-//! Each [`LawFact`] names one law in `LAWS.bend`, its verdict function, and
-//! the two constructors of its case type: `met` when the adopter shows the
-//! fact the law asks for, `unmet` when it does not. `choose` reads files or
-//! this gate run and returns that fact, or `NotEvaluated` when there is
-//! nothing to read. Which constructor `LAWS.bend` refuses is `bend`'s answer;
-//! nothing in this module knows it.
+//! Each [`LawFact`] names one law of the table [`crate::laws`] embeds, its
+//! verdict function, and the two constructors of its case type: `met` when the
+//! adopter shows the fact the law asks for, `unmet` when it does not.
+//! `choose` reads files or this gate run and returns that fact, or
+//! `NotEvaluated` when there is nothing to read. Which constructor is refused
+//! is the table's answer; nothing in this module knows it.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::fs;
@@ -109,7 +109,7 @@ impl LawFact {
     }
 }
 
-/// Every law this slice can read a fact for, in `LAWS.bend` order.
+/// Every law this slice can read a fact for, in the table's order.
 pub(crate) const FACTS: &[LawFact] = &[
     LawFact {
         law: "ci_matrix_matches_class",
@@ -220,18 +220,6 @@ pub(crate) const FACTS: &[LawFact] = &[
 
 pub(crate) fn find(law: &str) -> Option<&'static LawFact> {
     FACTS.iter().find(|fact| fact.law == law)
-}
-
-/// Laws a pack declares: its `law <name>:` lines, read the way the `laws`
-/// layer reads them. The denominator of `laws evaluated: N/<count>`.
-pub(crate) fn pack_law_count(pack: &str) -> usize {
-    pack.lines()
-        .filter(|line| {
-            line.strip_prefix("law ")
-                .and_then(|rest| rest.strip_suffix(':'))
-                .is_some()
-        })
-        .count()
 }
 
 /// Why a law with no [`LawFact`] is `not-evaluated`.
@@ -2183,9 +2171,18 @@ mod tests {
         assert!(matches!(fmt_is_tier0(&ctx), Choice::Fact { met: true, .. }));
     }
 
+    /// The table's law names, in order.
+    fn table_names() -> Vec<String> {
+        let table = crate::laws::table().expect("the embedded table");
+        table.laws.into_iter().map(|law| law.law).collect()
+    }
+
     #[test]
     fn the_shipped_pack_declares_53_laws() {
-        assert_eq!(pack_law_count(profiles::LAWS_BEND), 53);
+        let names = table_names();
+        assert_eq!(names.len(), 53);
+        let listed: Vec<&str> = include_str!("../../../laws/NAMES").lines().collect();
+        assert_eq!(names, listed, "the table is not in laws/NAMES order");
     }
 
     #[test]
@@ -2282,78 +2279,51 @@ mod tests {
 
     #[test]
     fn every_fact_names_a_law_its_function_and_both_constructors() {
-        let pack = profiles::LAWS_BEND;
+        let table = crate::laws::table().expect("the embedded table");
         for fact in FACTS {
-            assert!(
-                pack.contains(&format!("\nlaw {}:\n", fact.law)),
-                "{} is not a law",
-                fact.law
-            );
-            assert!(
-                pack.contains(&format!("{{{}(", fact.fun)),
-                "law {} does not call {}",
-                fact.law,
-                fact.fun
-            );
-            let def = format!("def {}(x: ", fact.fun);
-            let typ = pack
-                .split(&def)
-                .nth(1)
-                .and_then(|rest| rest.split(')').next())
-                .unwrap_or_else(|| panic!("{} has no one-argument def", fact.fun));
-            let block = pack
-                .split(&format!("type {typ} is Data:\n"))
-                .nth(1)
-                .and_then(|rest| rest.split("\n\n").next())
-                .unwrap_or_else(|| panic!("type {typ} is missing"));
-            let ctors: Vec<&str> = block
-                .lines()
-                .map(|line| line.trim().trim_end_matches("{}"))
-                .collect();
-            assert_eq!(ctors.len(), 2, "{typ} is not a two-constructor case");
-            assert!(
-                ctors.contains(&fact.met) && ctors.contains(&fact.unmet),
-                "{typ} is {ctors:?}, not {}/{}",
-                fact.met,
-                fact.unmet
-            );
+            let law = table
+                .laws
+                .iter()
+                .find(|law| law.law == fact.law)
+                .unwrap_or_else(|| panic!("{} is not a law", fact.law));
+            assert_eq!(law.fun, fact.fun, "{}", fact.law);
             assert_ne!(fact.met, fact.unmet);
+            let mut inputs: Vec<&[String]> =
+                law.cases.iter().map(|case| case.args.as_slice()).collect();
+            inputs.sort();
+            let mut ctors = [[fact.met.to_string()], [fact.unmet.to_string()]];
+            ctors.sort();
+            assert_eq!(inputs, ctors, "{}", fact.law);
+            // A law's `unmet` case is the one the table does not allow.
+            for case in &law.cases {
+                let met = case.args == [fact.met];
+                assert_eq!(
+                    case.verdict == crate::laws::LawResult::Allow,
+                    met,
+                    "{}: {:?}",
+                    fact.law,
+                    case.args
+                );
+                assert_ne!(case.verdict, crate::laws::LawResult::NotEvaluated);
+            }
         }
     }
 
     #[test]
     fn facts_follow_pack_order() {
-        let order: Vec<&str> = profiles::LAWS_BEND
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("law ")
-                    .and_then(|rest| rest.strip_suffix(':'))
-            })
-            .collect();
+        let order = table_names();
         let positions: Vec<usize> = FACTS
             .iter()
             .map(|fact| {
                 order
                     .iter()
-                    .position(|law| *law == fact.law)
-                    .expect("law in pack")
+                    .position(|law| law == fact.law)
+                    .expect("law in the table")
             })
             .collect();
         assert!(
-            positions.windows(2).all(|pair| {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                let left = &pair[0];
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                let right = &pair[1];
-                left < right
-            }),
-            "FACTS out of LAWS.bend order"
+            positions.windows(2).all(|pair| pair.first() < pair.last()),
+            "FACTS out of the table's order"
         );
     }
 

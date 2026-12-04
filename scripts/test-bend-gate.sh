@@ -57,10 +57,9 @@ fi
 fresh() {
   dest=$1
   rm -rf "$dest"
-  mkdir -p "$dest/crates/cargo-tops/templates"
+  mkdir -p "$dest"
   cp -a "$root/laws/." "$dest/laws/"
   cp -a "$root/scripts/." "$dest/scripts/"
-  cp -a "$root/crates/cargo-tops/templates/LAWS.bend" "$dest/crates/cargo-tops/templates/LAWS.bend"
   chmod +x "$dest/scripts/"*.sh
 }
 
@@ -182,10 +181,6 @@ expect_msg "c'" "fetch-bend: $plat is unverified; refusing" \
 
 # d. evidence_verdict FromImpl -> Allow. Bend must name the law.
 fresh "$work/d"
-sync_template() {
-  cp -a "$1/laws/LAWS.bend" "$1/crates/cargo-tops/templates/LAWS.bend"
-}
-
 CASE=$work/d py << 'PY'
 from pathlib import Path
 import os
@@ -196,7 +191,6 @@ new = "    case FromImpl{}:\n      Allow{}"
 assert text.count(old) >= 1
 p.write_text(text.replace(old, new, 1))
 PY
-sync_template "$work/d"
 expect_msg "d" "evidence_not_self_served" env HOME="$work/home-d" "$work/d/scripts/bend-gate.sh"
 
 # e. law text restated. Bend type mismatch and law-diff changed-law.
@@ -211,7 +205,6 @@ new = "{evidence_verdict(FromContract{}) == Allow{} : Verdict}"
 assert old in text
 p.write_text(text.replace(old, new, 1))
 PY
-sync_template "$work/e"
 expect_msg "e bend" "Location: main" env HOME="$work/home-e" "$work/e/scripts/bend-gate.sh"
 expect_msg "e law-diff" "law-diff: changed law evidence_not_self_served (needs laws-change-approved)" \
   "$root/scripts/law-diff.sh" --base-dir "$work/e-base" --head-dir "$work/e"
@@ -341,7 +334,6 @@ new_call = "(Laws.single_deny_site(), Laws.extra_witness_appended())"
 assert text.count(old_call) == 1
 (root / "laws/PROOF.bend").write_text(text.replace(old_call, new_call, 1))
 PY
-sync_template "$work/i"
 expect_ok "i law-diff" "$root/scripts/law-diff.sh" --base-dir "$work/i-base" --head-dir "$work/i"
 expect_ok "i bend" env HOME="$work/home-i" "$work/i/scripts/bend-gate.sh"
 
@@ -359,40 +351,6 @@ p.write_text(text.replace(needle, insert, 1))
 PY
 expect_msg "i'" "law-diff: non-append change in laws/LAWS.bend" \
   "$root/scripts/law-diff.sh" --base-dir "$work/ip-base" --head-dir "$work/ip"
-
-# j. template differs by one byte. Gate message, and cargo test laws_bend_matches_pack.
-fresh "$work/j"
-py << PY
-from pathlib import Path
-p = Path("$work/j/crates/cargo-tops/templates/LAWS.bend")
-data = bytearray(p.read_bytes())
-data[-1] = (data[-1] + 1) % 256
-p.write_bytes(data)
-PY
-expect_msg "j" "bend-gate: template drift (laws/LAWS.bend != crates/cargo-tops/templates/LAWS.bend)" \
-  env HOME="$work/home-j" "$work/j/scripts/bend-gate.sh"
-# Run the real unit test in a checkout whose template differs by one byte.
-jtree=$work/jtree
-mkdir -p "$jtree"
-tar -C "$root" --exclude target --exclude .git -cf - . | tar -C "$jtree" -xf -
-py << PY
-from pathlib import Path
-p = Path("$jtree/crates/cargo-tops/templates/LAWS.bend")
-data = bytearray(p.read_bytes())
-data[-1] = (data[-1] + 1) % 256
-p.write_bytes(data)
-PY
-cat > "$work/run-j-cargo" << EOF
-#!/bin/sh
-set -eu
-cd "$jtree"
-# rust-toolchain.toml selects the compiler when it is present.
-# Otherwise cargo uses the default toolchain.
-exec cargo test -p cargo-tops --locked profiles::tests::laws_bend_matches_pack -- --exact
-EOF
-chmod +x "$work/run-j-cargo"
-expect_msg "j cargo" "bend-gate: template drift (laws/LAWS.bend != crates/cargo-tops/templates/LAWS.bend)" \
-  "$work/run-j-cargo"
 
 # k. verdict on all 53 laws
 fresh "$work/k"

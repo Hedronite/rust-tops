@@ -65,7 +65,7 @@ case "$mode" in
     exit 0
     ;;
   laws-ran-empty)
-    write_report 0 true "$LINT"',{"id":"laws","tier":1,"verdict":"pass","argv":[["cargo","bend"]],"tool_version":null,"seconds":1}' ''
+    write_report 0 true "$LINT"',{"id":"laws","tier":1,"verdict":"pass","argv":[],"tool_version":null,"seconds":1}' ''
     printf 'ok: 2 command(s) passed\n'
     exit 0
     ;;

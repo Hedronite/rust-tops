@@ -9,8 +9,10 @@
 //! `copies.toml` at the repo root has one `[[copy]]` table per source: `from`
 //! is the file read, and `to` lists the hand copies written from it. Sources
 //! are under `crates/cargo-tops/templates/`, except
-//! `schema/rust-tops.schema.json`, which the template vendors, and
-//! `LICENSES/BeautifulRust-MIT.txt`, which the crate package ships.
+//! `schema/rust-tops.schema.json`, which the template vendors,
+//! `conformance/laws.json`, which `spec/Gen.lean` writes and the template
+//! vendors, and `LICENSES/BeautifulRust-MIT.txt`, which the crate package
+//! ships.
 //!
 //! - `sync` rewrites every dest that is missing or differs from its source.
 //! - `sync --check` writes nothing. It exits 1 when a dest is missing, is not
@@ -39,6 +41,8 @@ const TEMPLATES: &str = "crates/cargo-tops/templates/";
 /// The schema sources outside `templates/`. The templates keep byte copies.
 const SCHEMA: &str = "schema/rust-tops.schema.json";
 const BASELINE_SCHEMA: &str = "schema/baseline.schema.json";
+/// The law table `spec/Gen.lean` writes. The template keeps a byte copy.
+const LAW_TABLE: &str = "conformance/laws.json";
 /// The BeautifulRust MIT text. The crate package ships a byte copy.
 const BEAUTIFULRUST_MIT: &str = "LICENSES/BeautifulRust-MIT.txt";
 /// `schema/` is a source. The kit workflow and the init goldens are not
@@ -275,11 +279,12 @@ fn validate(pairs: &[Pair]) -> Result<()> {
         inside(&pair.dest)?;
         if pair.source != SCHEMA
             && pair.source != BASELINE_SCHEMA
+            && pair.source != LAW_TABLE
             && pair.source != BEAUTIFULRUST_MIT
             && !pair.source.starts_with(TEMPLATES)
         {
             bail!(
-                "source {}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, or is {BEAUTIFULRUST_MIT}",
+                "source {}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, or is {BEAUTIFULRUST_MIT}",
                 pair.source
             );
         }
