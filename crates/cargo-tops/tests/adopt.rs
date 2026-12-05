@@ -22,8 +22,6 @@ rust-version = "1.89"
 unsafe_code = "forbid"
 "#;
 
-const LOCK: &str = "[tools]\nrustc = \"1.99.1\"\n";
-
 const DENY: &str = "# ours\n[advisories]\nignore = []\n";
 
 /// `metadata` is `cargo`'s own; `nextest list` prints `listing.json`; the
@@ -32,6 +30,7 @@ const DENY: &str = "# ours\n[advisories]\nignore = []\n";
 const CARGO_STUB: &str = r#"#!/bin/sh
 here=${0%/bin/cargo}
 if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+if [ "$1" = mutants ] && [ "$2" != --version ]; then echo ' INFO No mutants to filter' >&2; exit 0; fi
 if [ "$1 $2" = "llvm-cov nextest" ]; then
   mkdir -p "$here/ws/target/nextest/ci"
   cp "$here/junit.xml" "$here/ws/target/nextest/ci/junit.xml"
@@ -99,7 +98,6 @@ impl Fixture {
         fixture.members();
         fixture.write(".gitignore", "/target\n");
         fixture.write("Cargo.lock", "version = 4\n");
-        fixture.write("rust-tops.lock", LOCK);
         for args in [
             &["init", "-q", "-b", "main"][..],
             &["add", "-A"],
@@ -251,6 +249,28 @@ impl Fixture {
         )
     }
 
+    /// `adopt` that writes: exit 1, waiting to be committed.
+    fn written(&self, args: &[&str]) -> String {
+        let (code, out, err) = self.adopt(args);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(out.contains("\n  cargo tops adopt --resume"), "{out}{err}");
+        out
+    }
+
+    fn commit(&self) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "adopt"]);
+    }
+
+    /// Write, commit and resume: what `--resume` printed.
+    fn adopted(&self, args: &[&str]) -> String {
+        self.written(args);
+        self.commit();
+        let (code, out, err) = self.adopt(&["--resume"]);
+        assert_eq!(code, 0, "{out}{err}");
+        out
+    }
+
     fn tree(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut found = BTreeMap::new();
         let mut open = vec![self.root.clone()];
@@ -290,7 +310,7 @@ fn plan_prints_each_guess_and_every_write_and_writes_nothing() {
     assert_eq!(guessed(&out), GUESSES, "{out}");
     for line in [
         "would write crates/core/rust-tops.yaml",
-        "would keep existing rust-tops.lock",
+        "would write rust-tops.lock",
         "would write Cargo.toml",
         "would write crates/os/Cargo.toml",
         "would keep existing deny.toml",
@@ -323,8 +343,7 @@ const ONLY_CORE: [&str; 3] = ["tests::rp_one", "tests::rp_two", "tests::plain"];
 fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
     let fixture = Fixture::new("gaps");
     fixture.listing(&ONLY_CORE);
-    let (code, out, err) = fixture.adopt(&["--yes", "--owner", "me", "--expires", "2099-01-01"]);
-    assert_eq!(code, 0, "{out}{err}");
+    let out = fixture.written(&["--yes", "--owner", "me", "--expires", "2099-01-01"]);
     assert!(
         out.contains("core-x: no test matches `property`; will write gates.property.test_filter: rp_ (2 test(s) match)"),
         "{out}"
@@ -348,9 +367,12 @@ fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
         .read("crates/cli/rust-tops.yaml")
         .contains("class binary-cli requires the acceptance layer"),);
     // The held summary names each record.
+    fixture.commit();
+    let (code, held, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{held}{err}");
     assert!(
-        out.contains("    acceptance (path **, owner me, expires 2099-01-01): class"),
-        "{out}"
+        held.contains("    acceptance (path **, owner me, expires 2099-01-01): class"),
+        "{held}"
     );
 }
 
@@ -359,10 +381,12 @@ fn a_layer_some_test_in_the_workspace_passes_gets_nothing() {
     let fixture = Fixture::new("credit");
     // One member's tests, counted for every member as the gate counts them.
     fixture.listing(&["property_one", "journeys::acceptance_two"]);
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 0, "{out}{err}");
+    let out = fixture.written(&["--yes"]);
     assert!(!out.contains("no test"), "{out}");
-    assert_eq!(out.matches("  exemptions: none").count(), 5, "{out}");
+    fixture.commit();
+    let (code, held, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{held}{err}");
+    assert_eq!(held.matches("  exemptions: none").count(), 5, "{held}");
 }
 
 #[test]
@@ -441,10 +465,12 @@ fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
             "if [ \"$1\" = deny ]; then case \"$PWD\" in */crates/core) exit 1 ;; esac; fi\nprev=\n",
         ),
     );
-    let (code, out, err) = fixture.adopt(&["--yes"]);
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(
-        out.contains("stopped: core-x: security-advisory failed; no baseline is written. The files written are kept."),
+        out.contains("stopped: core-x: security-advisory failed; no baseline is written."),
         "{out}"
     );
     assert!(fixture.root.join("crates/core/rust-tops.yaml").exists());
@@ -452,21 +478,88 @@ fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
 }
 
 #[test]
-fn a_lock_git_does_not_track_is_refused_by_the_laws() {
-    let fixture = Fixture::new("untracked");
-    fixture.git(&["rm", "-q", "rust-tops.lock"]);
-    fixture.git(&["commit", "-q", "-m", "no lock"]);
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 1, "{out}{err}");
-    assert!(out.contains("laws: refused lock_honesty"), "{out}");
-    assert_eq!(ledgers(&fixture), 0, "{out}");
+fn adopt_stops_with_the_paths_to_commit_and_runs_no_gate() {
+    let fixture = Fixture::new("handover");
+    let out = fixture.written(&["--yes"]);
+    assert!(!out.contains("=== cargo tops gate"), "{out}");
+    assert_eq!(ledgers(&fixture), 0);
+    let add = out
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("git add -- "))
+        .expect("the git add line");
+    let paths = add
+        .strip_suffix(" && git commit -m \"Adopt Rust-TOPS\"")
+        .expect("one commit");
+    // Exactly what changed in the tree, so the line commits all of it.
+    let args: Vec<&str> = ["add", "--"].into_iter().chain(paths.split(' ')).collect();
+    fixture.git(&args);
+    fixture.git(&["commit", "-q", "-m", "adopt"]);
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&fixture.root)
+        .output()
+        .expect("git status");
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    for path in paths.split(' ') {
+        assert!(out.contains(&format!("\n  {path}\n")), "{path}: {out}");
+    }
+}
+
+#[test]
+fn resume_needs_the_adoption_committed_and_no_baseline_yet() {
+    let fixture = Fixture::new("resume");
+    let refused = |said: &str| {
+        let before = fixture.tree();
+        let (code, out, err) = fixture.adopt(&["--resume"]);
+        assert_eq!(code, 2, "{said}: {out}{err}");
+        assert!(err.contains(said), "{said}: {err}");
+        assert_eq!(fixture.tree(), before, "{said}");
+    };
+    refused("crates/bare/rust-tops.yaml is not there");
+    fixture.written(&["--yes"]);
+    refused("crates/bare/rust-tops.yaml is not committed at HEAD");
+    fixture.git(&["add", "-A", "--", "crates"]);
+    fixture.git(&["commit", "-q", "-m", "members"]);
+    refused("rust-tops.lock is not committed at HEAD");
+    fixture.commit();
+    let record = fixture.read("RUST-TOPS.md");
+    fixture.write("RUST-TOPS.md", &format!("{record}\nedited\n"));
+    refused("RUST-TOPS.md differs from HEAD");
+    fixture.write("RUST-TOPS.md", &record);
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(ledgers(&fixture), 5);
+    refused("has a baseline already");
+}
+
+#[test]
+fn resume_takes_no_flag_that_would_write_and_adopt_hints_at_it() {
+    let fixture = Fixture::new("flags");
+    for flag in [
+        &["--yes"][..],
+        &["--force"],
+        &["--plan"],
+        &["--owner", "me"],
+    ] {
+        let mut args = vec!["--resume"];
+        args.extend(flag);
+        let (code, _, err) = fixture.adopt(&args);
+        assert_eq!(code, 2, "{flag:?}: {err}");
+        assert!(err.contains("cannot be used with"), "{flag:?}: {err}");
+    }
+    fixture.written(&["--yes"]);
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("--resume to gate them once they are committed"),
+        "{err}"
+    );
 }
 
 #[test]
 fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
     let fixture = Fixture::new("write");
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 0, "{out}{err}");
+    let out = fixture.written(&["--yes"]);
     for rel in [
         "rust-tops.lock",
         "RUST-TOPS.md",
@@ -482,7 +575,6 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
     }
     assert_eq!(fixture.read("deny.toml"), DENY);
     assert!(out.contains("kept existing deny.toml"), "{out}");
-    assert_eq!(fixture.read("rust-tops.lock"), LOCK);
     for member in ["bare", "cli", "core", "ffi", "os"] {
         let dir = fixture.root.join("crates").join(member);
         assert!(dir.join("rust-tops.yaml").is_file(), "{member}");
@@ -499,8 +591,7 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
 #[test]
 fn every_instance_loads_with_the_tier_0_and_1_layers_on() {
     let fixture = Fixture::new("layers");
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 0, "{out}{err}");
+    let out = fixture.adopted(&["--yes"]);
     let held = "  layers: static-lint, unit, doc, integration, acceptance, coverage, crap, mutation, property, security-advisory, laws";
     assert_eq!(out.lines().filter(|line| *line == held).count(), 5, "{out}");
     assert_eq!(ledgers(&fixture), 5, "{out}");
@@ -516,8 +607,7 @@ fn every_instance_loads_with_the_tier_0_and_1_layers_on() {
 #[test]
 fn the_strict_rows_go_to_the_workspace_table_and_to_a_members_own() {
     let fixture = Fixture::new("lints");
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 0, "{out}{err}");
+    fixture.written(&["--yes"]);
     let root = fixture.read("Cargo.toml");
     assert!(root.contains("[workspace.lints.clippy]"), "{root}");
     assert!(root.contains("unwrap_used = \"warn\""), "{root}");
@@ -533,8 +623,7 @@ fn the_strict_rows_go_to_the_workspace_table_and_to_a_members_own() {
 #[test]
 fn the_record_lists_each_member_with_its_reason_and_links_resolve() {
     let fixture = Fixture::new("record");
-    let (code, out, err) = fixture.adopt(&["--yes"]);
-    assert_eq!(code, 0, "{out}{err}");
+    fixture.written(&["--yes"]);
     let record = fixture.read("RUST-TOPS.md");
     assert!(
         record.contains("| `os-x` | `unsafe-kernel` | `crates/os/rust-tops.yaml` |"),
@@ -564,8 +653,7 @@ fn an_existing_instance_stops_the_run_unless_forced() {
         );
         assert_eq!(fixture.tree(), before, "{args:?}");
     }
-    let (code, out, err) = fixture.adopt(&["--yes", "--force"]);
-    assert_eq!(code, 0, "{out}{err}");
+    fixture.written(&["--yes", "--force"]);
     assert!(fixture
         .read("crates/os/rust-tops.yaml")
         .contains("unsafe-kernel"));
@@ -580,8 +668,7 @@ fn a_class_for_every_member_is_consent_and_replaces_the_guess() {
         .flat_map(|name| ["--class".to_string(), format!("{name}=library-util")])
         .collect();
     let args: Vec<&str> = flags.iter().map(String::as_str).collect();
-    let (code, out, err) = fixture.adopt(&args);
-    assert_eq!(code, 0, "{out}{err}");
+    let out = fixture.written(&args);
     assert!(
         out.contains("os-x: library-util (given with --class)"),
         "{out}"

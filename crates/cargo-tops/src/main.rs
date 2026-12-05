@@ -133,12 +133,33 @@ struct AdoptArgs {
     /// The workspace root (default: cwd)
     #[arg(long, default_value = ".")]
     path: PathBuf,
-    /// Print what would be written and run, and write nothing
-    #[arg(long)]
-    plan: bool,
+    #[command(flatten)]
+    mode: AdoptMode,
     /// Take the guessed classes without asking
     #[arg(long)]
     yes: bool,
+}
+
+#[derive(clap::Args)]
+struct AdoptMode {
+    /// Print what would be written and run, and write nothing
+    #[arg(long)]
+    plan: bool,
+    /// Once the adoption is committed: gate each member, write its baseline, gate again
+    #[arg(long, conflicts_with_all = ["classes", "expires", "force", "owner", "plan", "yes"])]
+    resume: bool,
+}
+
+impl AdoptMode {
+    fn chosen(&self) -> adopt::Mode {
+        if self.resume {
+            adopt::Mode::Resume
+        } else if self.plan {
+            adopt::Mode::Plan
+        } else {
+            adopt::Mode::Write
+        }
+    }
 }
 
 impl AdoptArgs {
@@ -147,8 +168,8 @@ impl AdoptArgs {
             dir: &self.path,
             classes: &self.classes,
             yes: self.yes,
-            plan: self.plan,
             force: self.force,
+            mode: self.mode.chosen(),
             owner: self.owner.as_deref(),
             expires: self.expires.as_deref(),
         }
@@ -311,11 +332,13 @@ enum Commands {
     #[command(
         after_help = "A member's class is guessed and printed with its reason. Without a terminal, \
 pass --yes, or --class for every member.\nWhere no test would pass `property` or `acceptance`, \
-the member gets a test_filter from its tests, or a dated exemption that needs --owner.\nThen each \
-member is gated, given a baseline and gated again.\nExit codes:\n  0  adopted, every gate green; or \
---plan\n  1  a gate failed: the files are kept and no baseline is written\n  2  a usage or config \
-error, an instance already there without --force, unconfirmed classes or a missing --owner; nothing \
-was written\n  3  a gate could not run"
+the member gets a test_filter from its tests, or a dated exemption that needs --owner.\nAdopting \
+takes two steps: adopt writes and stops; you commit what it lists; `adopt --resume` gates each \
+member, writes its baseline and gates again.\nExit codes:\n  0  --resume with every gate green, \
+or --plan\n  1  written and waiting to be committed; or, under --resume, a gate failed and no \
+baseline is left\n  2  a usage or config error, an instance already there without --force, \
+unconfirmed classes, a missing --owner or an unmet --resume condition; nothing was written\n  3  \
+a gate could not run"
     )]
     Adopt(AdoptArgs),
     #[command(flatten)]

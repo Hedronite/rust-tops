@@ -52,8 +52,12 @@ impl NewLock {
         Self((!lock.exists()).then_some(lock))
     }
 
-    pub(super) fn keep(mut self) {
-        self.0 = None;
+    /// Keep it; the name of the file, when the listing made one.
+    pub(super) fn keep(mut self) -> Option<&'static str> {
+        self.0
+            .take()
+            .filter(|lock| lock.exists())
+            .map(|_| "Cargo.lock")
     }
 }
 

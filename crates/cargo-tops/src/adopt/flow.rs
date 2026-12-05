@@ -1,5 +1,6 @@
 //! The gate, `baseline --init` and the gate again, one member at a time: the
-//! members of a workspace report into one directory.
+//! members of a workspace report into one directory. No member has a ledger
+//! when it starts (`--resume` checks).
 //!
 //! A first gate may fail only on what the ledger records as debt. Any other
 //! failure stops the run, and no ledger this run wrote is left.
@@ -60,14 +61,11 @@ fn one(tops: &Path, member: &Member, written: &mut Vec<PathBuf>) -> Result<Optio
     }
     let cfg = crate::load_config(&member.dir)?;
     let ledger = baseline::path(&member.dir, &cfg);
-    if ledger.exists() {
-        println!("{name}: keeping the baseline that is there");
-    } else if run(tops, &["baseline", "--init"], &member.dir)? == 0 {
-        written.push(ledger);
-    } else {
+    if run(tops, &["baseline", "--init"], &member.dir)? != 0 {
         let why = format!("{name}: `baseline --init` refused; no baseline is written");
         return Ok(Stop::at(1, why));
     }
+    written.push(ledger);
     let code = gate(tops, &member.dir)?;
     if code == 0 {
         return Ok(None);

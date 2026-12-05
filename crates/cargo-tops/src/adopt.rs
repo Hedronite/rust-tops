@@ -4,7 +4,8 @@
 //! It writes nothing before the classes are confirmed, and nothing at all
 //! over an existing instance without `--force`. Before it asks, it lists the
 //! workspace's tests, which builds them, to say what a gate would not find
-//! ([`presence`]). Then it gates each member ([`flow`]).
+//! ([`presence`]). Then it stops for the files to be committed; `--resume`
+//! gates each member ([`resume`], [`flow`]).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod evidence;
@@ -12,6 +13,7 @@ mod files;
 mod flow;
 mod held;
 mod presence;
+mod resume;
 mod workspace;
 
 use std::io::{BufRead, IsTerminal, Write as _};
@@ -33,14 +35,25 @@ const DAYS: u64 = 90;
 /// The reason recorded for a class given with `--class`.
 const GIVEN: &str = "given with --class";
 
+/// Which half of an adoption is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Write, and stop for the commit.
+    Write,
+    /// Print what would be written and run, and write nothing.
+    Plan,
+    /// Gate and record the committed adoption; nothing else is read.
+    Resume,
+}
+
 /// What `adopt` was asked for.
 pub(crate) struct Request<'a> {
     pub(crate) dir: &'a Path,
     /// `--class <package>=<class>`.
     pub(crate) classes: &'a [String],
     pub(crate) yes: bool,
-    pub(crate) plan: bool,
     pub(crate) force: bool,
+    pub(crate) mode: Mode,
     /// Who owns the exemptions written.
     pub(crate) owner: Option<&'a str>,
     /// When they expire.
@@ -48,9 +61,12 @@ pub(crate) struct Request<'a> {
 }
 
 /// `cargo tops adopt`. Anything that stops it before it writes is an error,
-/// which is exit 2. After it writes, a gate that stops it keeps the files and
-/// is exit 1, or the gate's own code.
+/// which is exit 2. After it writes it is exit 1 until the files are committed
+/// and `--resume` has gated them.
 pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
+    if request.mode == Mode::Resume {
+        return resume::command(request.dir);
+    }
     let terms = terms(request)?;
     let workspace = workspace::discover(request.dir)?;
     let chosen = choose(&workspace, request.classes)?;
@@ -58,23 +74,38 @@ pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
         println!("{}: {} ({})", member.name, guess.class, guess.reason);
     }
     refuse_existing(&workspace, request)?;
-    let force = if request.force {
-        Force::Instances
-    } else {
-        Force::Nothing
-    };
-    if request.plan {
-        let writes = files::plan(&workspace, &chosen, force, (&[], &terms))?;
+    if request.mode == Mode::Plan {
+        let writes = files::plan(&workspace, &chosen, force(request), (&[], &terms))?;
         print_plan(&writes, &chosen);
         return Ok(ExitCode::SUCCESS);
     }
+    adopt(request, &workspace, &chosen, &terms)
+}
+
+fn force(request: &Request<'_>) -> Force {
+    if request.force {
+        Force::Instances
+    } else {
+        Force::Nothing
+    }
+}
+
+/// List, say, confirm and write; then hand over to the one who commits.
+fn adopt(
+    request: &Request<'_>,
+    workspace: &Workspace,
+    chosen: &[Chosen<'_>],
+    terms: &Terms<'_>,
+) -> Result<ExitCode> {
     let lock = NewLock::watch(&workspace.root);
-    let fixes = presence_fixes(&workspace, &chosen, &terms)?;
-    let writes = files::plan(&workspace, &chosen, force, (&fixes, &terms))?;
-    confirm(request, &chosen, ask)?;
-    lock.keep();
+    let fixes = presence_fixes(workspace, chosen, terms)?;
+    let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
+    confirm(request, chosen, ask)?;
+    let made = lock.keep();
     write(&workspace.root, &writes)?;
-    prove(&chosen)
+    let written = writes.files.iter().map(|file| file.rel.clone()).collect();
+    println!("{}", resume::handover(workspace, written, made)?);
+    Ok(ExitCode::from(1))
 }
 
 /// `--owner` and `--expires`, or 90 days from today.
@@ -131,20 +162,6 @@ fn presence_fixes(
     Ok(fixes)
 }
 
-/// The gates and ledgers, then what each member is now held to.
-fn prove(chosen: &[Chosen<'_>]) -> Result<ExitCode> {
-    let members: Vec<_> = chosen.iter().map(|(member, _)| *member).collect();
-    if let Some(stop) = flow::prove(&members)? {
-        println!("\nstopped: {}. The files written are kept.", stop.why);
-        return Ok(ExitCode::from(stop.code));
-    }
-    println!("\nadopted. Each member is held to:");
-    for member in members {
-        println!("{}", held::held(&member.name, &member.dir)?);
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 /// Each member with its class: the `--class` one, or the guess.
 fn choose<'a>(workspace: &'a Workspace, given: &[String]) -> Result<Vec<Chosen<'a>>> {
     let given = given
@@ -196,7 +213,8 @@ fn refuse_existing(workspace: &Workspace, request: &Request<'_>) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "already adopted; nothing was written. Instances: {}. Pass --force to replace them",
+        "already adopted; nothing was written. Instances: {}. Pass --force to replace them, or \
+         --resume to gate them once they are committed",
         at.join(", ")
     )
 }
@@ -209,6 +227,7 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
         println!("would keep existing {name}");
     }
     println!("would run cargo nextest list, and write a test_filter or a dated exemption where no test would pass property or acceptance");
+    println!("would stop for the files to be committed; then `cargo tops adopt --resume` would:");
     for (member, _) in chosen {
         let at = if member.rel.is_empty() {
             "."
