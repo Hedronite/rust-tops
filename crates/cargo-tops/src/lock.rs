@@ -15,6 +15,7 @@ use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, Context, Result};
 
+pub(crate) mod nearest;
 mod probe;
 mod write;
 
