@@ -83,3 +83,31 @@ pub(crate) fn shown(path: &Path, from: &Path) -> String {
     let (up, rest) = near.unwrap_or((0, path));
     format!("{}{}", "../".repeat(up), rest.display())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::inherited;
+
+    #[test]
+    fn nothing_above_the_workspace_root_is_read() {
+        let outer = std::env::temp_dir().join(format!("nearest-top-{}", std::process::id()));
+        fs::remove_dir_all(&outer).ok();
+        let root = outer.join("ws");
+        let member = root.join("member");
+        fs::create_dir_all(&member).expect("mkdir");
+        fs::create_dir_all(root.join(".git")).expect("mkdir");
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("manifest");
+        fs::write(outer.join("marker"), "").expect("marker");
+        let find = || {
+            inherited(&member, |at| at.join("marker").is_file().then_some(())).map(|(at, ())| at)
+        };
+        assert_eq!(find(), None);
+        fs::write(root.join("marker"), "").expect("marker");
+        let found = find();
+        let want = root.canonicalize().expect("root");
+        fs::remove_dir_all(&outer).ok();
+        assert_eq!(found, Some(want));
+    }
+}

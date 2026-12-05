@@ -211,18 +211,20 @@ impl Scan {
                 self.function(name);
                 2
             }
-            _ => self.bracket(rest.first()),
+            _ => {
+                self.bracket(rest.first());
+                1
+            }
         }
     }
 
-    /// Opens or closes a block at a bracket; one token either way.
-    fn bracket(&mut self, token: Option<&&str>) -> usize {
+    /// Opens or closes a block at a bracket.
+    fn bracket(&mut self, token: Option<&&str>) {
         match token.copied() {
             Some("{" | "(") => self.blocks.push(Block::Other),
             Some("}" | ")") => self.close(),
             _ => {}
         }
-        1
     }
 }
 
@@ -236,7 +238,8 @@ fn scan(source: &str, modules: &[String]) -> Vec<Test> {
     };
     let mut rest = tokens.as_slice();
     while !rest.is_empty() {
-        let taken = state.step(rest);
+        // At least one, so the scan always ends.
+        let taken = state.step(rest).max(1);
         rest = rest.get(taken..).unwrap_or_default();
     }
     state.found
@@ -249,7 +252,10 @@ fn tokens(code: &str) -> Vec<&str> {
     let mut rest = code.trim_start();
     while let Some(first) = rest.chars().next() {
         let length = if word(first) {
-            rest.find(|c| !word(c)).unwrap_or(rest.len())
+            // At least the first character, so the split always moves on.
+            rest.find(|c| !word(c))
+                .unwrap_or(rest.len())
+                .max(first.len_utf8())
         } else {
             first.len_utf8()
         };
@@ -262,6 +268,17 @@ fn tokens(code: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_function_pointer_type_is_no_test_and_an_underscore_name_is_one() {
+        let source = "proptest! { #[test] fn rp_a(f in any::<fn(u8)>()) {} }\n\
+                      #[test]\nfn _hidden() {}\n";
+        let names: Vec<String> = super::scan(source, &[])
+            .iter()
+            .map(|test| test.segments.join("::"))
+            .collect();
+        assert_eq!(names, ["rp_a", "_hidden"]);
+    }
+
     use super::{module_path, proposal, scan, shared_prefix, Test, Wanted};
     use std::path::Path;
 

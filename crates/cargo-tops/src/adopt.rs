@@ -14,9 +14,10 @@ mod flow;
 mod held;
 mod presence;
 mod resume;
+mod tools;
 mod workspace;
 
-use std::io::{BufRead, IsTerminal, Write as _};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,12 +75,26 @@ pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
         println!("{}: {} ({})", member.name, guess.class, guess.reason);
     }
     refuse_existing(&workspace, request)?;
+    // What would be written before any test is built: the tools are checked
+    // against it.
+    let draft = files::plan(&workspace, &chosen, force(request), (&[], &terms))?;
     if request.mode == Mode::Plan {
-        let writes = files::plan(&workspace, &chosen, force(request), (&[], &terms))?;
-        print_plan(&writes, &chosen);
+        print_plan(&draft, &chosen);
         return Ok(ExitCode::SUCCESS);
     }
+    if !draft.unready.is_empty() {
+        return Ok(stop_unready(&draft.unready));
+    }
     adopt(request, &workspace, &chosen, &terms)
+}
+
+/// Say what the host lacks. Nothing has been built or written.
+fn stop_unready(unready: &[String]) -> ExitCode {
+    for why in unready {
+        eprintln!("error: {why}");
+    }
+    eprintln!("Nothing was written");
+    ExitCode::from(3)
 }
 
 fn force(request: &Request<'_>) -> Force {
@@ -100,11 +115,13 @@ fn adopt(
     let lock = NewLock::watch(&workspace.root);
     let fixes = presence_fixes(workspace, chosen, terms)?;
     let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
-    if let Some(why) = &writes.unready {
-        eprintln!("error: {why}. Nothing was written");
-        return Ok(ExitCode::from(3));
-    }
-    confirm(request, chosen, ask)?;
+    confirm(request, chosen, || {
+        // A terminal to ask at is one at both ends.
+        let stdin = std::io::stdin();
+        let ends = [stdin.is_terminal(), std::io::stdout().is_terminal()];
+        let terminal = ends.iter().all(|&end| end).then(|| stdin.lock());
+        answer(terminal, std::io::stdout())
+    })?;
     // Kept only once the files are written: until then a failure removes it.
     write(&workspace.root, &writes)?;
     let made = lock.keep();
@@ -134,8 +151,13 @@ fn terms<'a>(request: &Request<'a>) -> Result<Terms<'a>> {
 fn days_from_today(days: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() / 86_400);
-    exemptions::civil_date(now + days)
+        .map_or(0, |since| since.as_secs());
+    days_after(now, days)
+}
+
+/// The UTC date `days` after the one `now`, in seconds since 1970, falls on.
+fn days_after(now: u64, days: u64) -> String {
+    exemptions::civil_date(now / 86_400 + days)
 }
 
 /// What each member needs for a layer a gate would find no test for, printed
@@ -244,7 +266,7 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
     for name in &writes.kept {
         println!("would keep existing {name}");
     }
-    if let Some(why) = &writes.unready {
+    for why in &writes.unready {
         println!("would stop: {why}");
     }
     println!("would run cargo nextest list, and write a test_filter or a dated exemption where no test would pass property or acceptance");
@@ -284,17 +306,15 @@ fn agrees(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// The answer typed at a terminal; `None` when there is none to ask.
-fn ask() -> Option<String> {
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() || !std::io::stdout().is_terminal() {
-        return None;
-    }
-    print!("Adopt with these classes? [y/N] ");
-    std::io::stdout().flush().ok()?;
-    let mut answer = String::new();
-    stdin.lock().read_line(&mut answer).ok()?;
-    Some(answer)
+/// The answer read from `terminal` after the question on `shown`; `None` with
+/// no terminal to ask at.
+fn answer(terminal: Option<impl BufRead>, mut shown: impl Write) -> Option<String> {
+    let mut terminal = terminal?;
+    write!(shown, "Adopt with these classes? [y/N] ").ok()?;
+    shown.flush().ok()?;
+    let mut line = String::new();
+    terminal.read_line(&mut line).ok()?;
+    Some(line)
 }
 
 /// Every file or none, as `init` writes.
@@ -317,7 +337,45 @@ fn write(root: &Path, writes: &Writes) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::agrees;
+    use std::path::Path;
+
+    use super::{agrees, answer, days_after, days_from_today, terms, Mode, Request};
+    use crate::exemptions;
+
+    #[test]
+    fn an_answer_is_asked_for_only_at_a_terminal() {
+        let mut shown = Vec::new();
+        assert_eq!(answer(None::<&[u8]>, &mut shown), None);
+        assert_eq!(shown, b"");
+        let typed = answer(Some(&b"y\nmore\n"[..]), &mut shown);
+        assert_eq!(typed.as_deref(), Some("y\n"));
+        assert_eq!(shown, b"Adopt with these classes? [y/N] ");
+    }
+
+    #[test]
+    fn an_exemption_expires_whole_days_after_today() {
+        assert_eq!(days_after(0, 90), "1970-04-01");
+        assert_eq!(days_after(10 * 86_400 + 5, 1), "1970-01-12");
+        assert_eq!(days_from_today(0), exemptions::today());
+    }
+
+    #[test]
+    fn only_a_real_day_after_today_can_be_an_expiry() {
+        let request = |expires| Request {
+            dir: Path::new("."),
+            classes: &[],
+            yes: true,
+            force: false,
+            mode: Mode::Write,
+            owner: Some("o"),
+            expires: Some(expires),
+        };
+        let today = exemptions::today();
+        for day in [today.as_str(), "2000-01-01", "2099-02-30"] {
+            assert!(terms(&request(day)).is_err(), "{day}");
+        }
+        assert!(terms(&request("2099-01-01")).is_ok());
+    }
 
     #[test]
     fn only_yes_agrees() {

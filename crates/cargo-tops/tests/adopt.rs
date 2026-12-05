@@ -414,6 +414,10 @@ fn a_layer_some_test_in_the_workspace_passes_gets_nothing() {
     let (code, held, err) = fixture.adopt(&["--resume"]);
     assert_eq!(code, 0, "{held}{err}");
     assert_eq!(held.matches("  exemptions: none").count(), 5, "{held}");
+    // Each member's ledger is counted, section by section.
+    let ledger = "  ledger: 0 functions, 0 files under a coverage floor, 0 lint counts, \
+                  0 suppression counts";
+    assert_eq!(held.matches(ledger).count(), 5, "{held}");
 }
 
 #[test]
@@ -755,15 +759,18 @@ fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
     let before = fixture.tree();
     let (code, out, err) = fixture.adopt(&["--yes"]);
     assert_eq!(code, 3, "{out}{err}");
-    assert!(
-        err.contains("run `rustup toolchain install 1.89 --component clippy,rustfmt`. Nothing"),
-        "{err}"
-    );
+    for want in [
+        "rustc: the adoption needs 1.89, `rustc --version` exited 1; run `rustup toolchain \
+         install 1.89 --component clippy,rustfmt`",
+        "Nothing was written",
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
     assert_eq!(fixture.tree(), before);
     let (code, out, err) = fixture.adopt(&["--plan"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        out.contains("would stop: rust-toolchain.toml would name 1.89, and rustc"),
+        out.contains("would stop: rustc: the adoption needs 1.89,"),
         "{out}"
     );
 }
@@ -785,4 +792,77 @@ fn a_workflow_that_is_there_stops_the_run_unless_forced() {
     fixture.written(&["--yes", "--force"]);
     let workflow = fixture.read(".github/workflows/rust-tops.yml");
     assert!(workflow.contains("tops-gate:"), "{workflow}");
+}
+
+#[test]
+fn a_tool_at_another_version_stops_before_anything_is_written() {
+    let fixture = Fixture::new("old-crap");
+    // A `cargo-crap` that cannot read the config `adopt` writes.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("cargo-crap 0.9.0", "cargo-crap 0.5.0"),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains(
+            "cargo-crap: the adoption needs 0.9.0, found 0.5.0; run `cargo install --locked \
+             cargo-crap --version 0.9.0`"
+        ),
+        "{err}"
+    );
+    assert!(!out.contains("listing the workspace's tests"), "{out}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_class_flag_names_one_member_and_no_other() {
+    let fixture = Fixture::new("one-class");
+    let out = fixture.written(&["--yes", "--class", "core-x=library-util"]);
+    assert!(
+        out.contains("core-x: library-util (given with --class)"),
+        "{out}"
+    );
+    assert!(out.contains("os-x: unsafe-kernel ("), "{out}");
+    assert_eq!(out.matches("(given with --class)").count(), 1, "{out}");
+}
+
+#[test]
+fn an_instance_at_a_virtual_root_stops_the_run() {
+    let fixture = Fixture::new("root-instance");
+    fixture.write("rust-tops.yaml", "old\n");
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("Instances: rust-tops.yaml."), "{err}");
+}
+
+#[test]
+fn a_filter_no_listed_test_matches_is_not_written() {
+    let fixture = Fixture::new("unlisted-prefix");
+    // `core-x` has property tests by structure, and none of them is listed.
+    fixture.listing(&["plain"]);
+    let out = fixture.written(&["--yes", "--owner", "me"]);
+    assert!(!out.contains("test_filter"), "{out}");
+    let core = fixture.read("crates/core/rust-tops.yaml");
+    assert!(core.contains("layer: \"property\""), "{core}");
+}
+
+#[test]
+fn with_no_rust_version_the_toolchain_is_the_one_the_kit_pins() {
+    let fixture = Fixture::new("no-msrv");
+    let members = ["bare", "cli", "core", "ffi", "os"].map(|name| format!("crates/{name}/"));
+    for dir in std::iter::once(String::new()).chain(members) {
+        let rel = format!("{dir}Cargo.toml");
+        let kept: String = fixture
+            .read(&rel)
+            .lines()
+            .filter(|line| !line.starts_with("rust-version"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fixture.write(&rel, &kept);
+    }
+    fixture.written(&["--yes"]);
+    let toolchain = fixture.read("rust-toolchain.toml");
+    assert!(toolchain.contains("channel = \"1.99.1\""), "{toolchain}");
 }

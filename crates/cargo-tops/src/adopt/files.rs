@@ -6,15 +6,15 @@
 //! member copy of a root file.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 
 use super::presence::{self, Fix, Terms};
+use super::tools;
 use super::workspace::{Guess, Member, Workspace};
 use crate::init_meta::{self, MemberLints};
-use crate::{lock, profiles, TOOL_LOCK};
+use crate::{profiles, TOOL_LOCK};
 
 /// One file to write: its path from the root, and its bytes.
 #[derive(Debug)]
@@ -31,8 +31,8 @@ pub(super) struct Writes {
     pub(super) files: Vec<Planned>,
     /// Root files that are there already, with the name found.
     pub(super) kept: Vec<String>,
-    /// Why the toolchain file to be written cannot be locked, when it cannot.
-    pub(super) unready: Option<String>,
+    /// A line for each needed tool the host lacks or has at another version.
+    pub(super) unready: Vec<String>,
 }
 
 /// A member with the class chosen for it.
@@ -81,9 +81,10 @@ pub(super) fn plan(
     let channel = init_meta::toolchain_file(&workspace.root, None)
         .is_none()
         .then_some(msrv.as_str());
-    let (lock, unready) = lock_from_path(&workspace.root, channel)?;
-    writes.unready = unready;
-    for (rel, contents) in root_files(chosen, &records, (lock, channel))? {
+    let instances: Vec<&str> = records.iter().map(|record| record.2.as_str()).collect();
+    let tools = tools::check(&workspace.root, channel, &instances)?;
+    writes.unready = tools.unready;
+    for (rel, contents) in root_files(chosen, &records, (tools.lock, channel))? {
         root_file(&workspace.root, (rel, contents), force, &mut writes);
     }
     writes.files.extend(manifests(workspace, chosen)?);
@@ -178,43 +179,6 @@ fn root_file(root: &Path, (rel, contents): (&str, String), force: Force, writes:
             replace,
         }),
     }
-}
-
-/// The lock template with the versions the tools print, by `lock --write`'s
-/// rules: a tool that does not answer keeps the template's pin. With a
-/// `channel`, that of the toolchain file about to be written, the tools are
-/// asked under it, and the second value says why it cannot be locked.
-fn lock_from_path(root: &Path, channel: Option<&str>) -> Result<(String, Option<String>)> {
-    let template = profiles::LOCK_TEMPLATE;
-    let pins =
-        lock::read_lock(template)?.ok_or_else(|| anyhow!("the lock template has no [tools]"))?;
-    let found = match channel {
-        Some(channel) => lock::found_versions(&pins, &mut lock::probe_under(root, channel)),
-        None => lock::found_versions(&pins, &mut lock::probe_in(root)),
-    };
-    let unready = channel.and_then(|channel| unready(channel, &found));
-    let lock = lock::write_values(template, &found).context("write the pins found on PATH")?;
-    Ok((lock, unready))
-}
-
-/// Why the toolchain `channel` cannot be locked: a tool it brings does not
-/// answer with its version. A lock written anyway would fail every gate.
-fn unready(channel: &str, found: &BTreeMap<String, String>) -> Option<String> {
-    let answers = |tool: &str| {
-        found
-            .get(tool)
-            .is_some_and(|version| lock::pin_matches(channel, version))
-    };
-    ["rustc", "clippy", "rustfmt"]
-        .into_iter()
-        .find(|tool| !answers(tool))
-        .map(|tool| {
-            format!(
-                "rust-toolchain.toml would name {channel}, and {tool} does not answer with that \
-                 version under it; run `rustup toolchain install {channel} --component \
-                 clippy,rustfmt`"
-            )
-        })
 }
 
 /// The manifests the strict lint table changes. When a member inherits the
