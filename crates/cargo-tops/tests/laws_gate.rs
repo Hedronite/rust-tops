@@ -754,7 +754,7 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
         reason = "already in this crate when the strict table was turned on"
     )]
     let tops_idx_798_16 = doc["protocol"]["version"].clone();
-    assert_eq!(tops_idx_798_16, "1.5.0");
+    assert_eq!(tops_idx_798_16, "1.6.0");
     #[expect(
         clippy::indexing_slicing,
         reason = "already in this crate when the strict table was turned on"

@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.5.0  
+**Version:** 1.6.0  
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -20,6 +20,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.4.0:** makes the gate pass a layer only on evidence from the run: the mutation base comes from `--base`, `gates.base_ref` or `origin/HEAD`, and a missing base fails under CI (§8.3); a credited `property` or `acceptance` layer needs a matching passed test (§6.5.1); an expired exemption fails the gate for every layer, and survivors are judged per function (§19); a pinned tool at another version fails its layer with exit 3, and `cargo tops lock` checks and writes the pins (§14.5). The schema adds `gates.base_ref`, `gates.property.test_filter` and `gates.acceptance`. No default threshold and no part of the CRAP formula changed.
 
 > **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2), then the lint ratchet: `lints` and `suppressions` sections, the suppression census (§16.3), the strict-table lint floor (§2.3) and the `tops-strict` table in `init` (§5.7). `cargo tops` itself judges the `laws` layer, from the table the Lean spec writes (§3.1). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
+
+> **1.6.0:** a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have: the layer reports `exempt` and is evidence of nothing (§9.5, §19). A workspace member with no lock, toolchain file or workflows of its own reads the nearest one up to the workspace root (§14.5). The schema adds no key. No default threshold and no part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -492,7 +494,7 @@ fn encode_empty_emits_single_zero_block() {
 
 #### 6.5.1 What the gate reads
 
-The gate runs the `acceptance` layer the way it runs `property` (§9.5): the same nextest command, narrowed to the tests it selects by name, with its own filter `gates.acceptance.test_filter` (default `acceptance`). A test counts for the layer when one `::`-separated segment of its nextest name starts with the filter, so `acceptance_encode` and `journeys::acceptance_encode` count and `an_acceptance_helper` does not. When the layer takes the coverage run instead of running itself, it passes only if that run's JUnit report holds a passed test that matches.
+The gate runs the `acceptance` layer the way it runs `property` (§9.5): the same nextest command, narrowed to the tests it selects by name, with its own filter `gates.acceptance.test_filter` (default `acceptance`). A test counts for the layer when one `::`-separated segment of its nextest name starts with the filter, so `acceptance_encode` and `journeys::acceptance_encode` count and `an_acceptance_helper` does not. When the layer takes the coverage run instead of running itself, it passes only if that run's JUnit report holds a passed test that matches. A live `acceptance` record excuses a missing matching test exactly as a `property` record does (§9.5, §19).
 
 ### 6.6 Compile-fail / UI (proc-macros, tricky APIs)
 
@@ -706,6 +708,7 @@ A good property kills operator mutants that example tests miss (`<` vs `<=`, off
 - **It runs itself** when no coverage run is credited. Its command is the shared nextest run with `-E 'test(/(^|::)<filter>/)'` and `--no-tests=fail`, so a filter that selects nothing fails the layer. A filter is letters, digits and underscore only (`^[A-Za-z0-9_]+$`), so it is a plain regex literal and needs no escaping. `check` refuses any other value, and the gate exits 2.
 - **It takes the coverage run** when its command carries `--workspace`, `--all-features` and `--profile ci`. The coverage run must also have written a nextest JUnit report, holding at least one passed test that matches. The gate reads the file where nextest wrote it: the workspace root from `cargo metadata`, then nextest's `[store] dir` from `.config/nextest.toml` (default `target/nextest`), then `ci/<path>` with `path` from `[profile.ci.junit]`. `CARGO_TARGET_DIR` and `build.target-dir` do not move it. A report dated before the credited run began, or in the future, was not written by that run, so it is stale and not evidence; the gate never deletes it. No match, only failed or skipped matches, no report, or a stale report is `fail`. The report's `detail`, the failure line and `problems` all name the filter, the path read (relative to the workspace root), and the fix.
 - **The same rule** applies to the whole workspace, not to one crate, so credit equals running.
+- **A dated exemption** (since 1.6.0, §19). With a live `property` record, finding no matching test is not a failure: the verdict is `exempt`, and the line on stdout, the row's `detail` and the summary name the record. It is found in the same two places: the layer's own run selects no test (`cargo nextest` exits 4), or the credited run's report holds none that matches. Only absence is excused. A matching test that fails or is skipped, a missing or stale report, and a failed coverage run are `fail` as before. Because the search covers the whole workspace, a matching test in any member passes the layer, and the record then has nothing to excuse.
 
 The same keys exist for `acceptance` under `gates.acceptance` (§6.5.1).
 
@@ -953,6 +956,8 @@ The template is [`config/drop-in/RUST-TOPS.md`](config/drop-in/RUST-TOPS.md). `c
 ### 14.5 The tool lock (since 1.4.0)
 
 `rust-tops.lock` pins the tools the gate runs, under `[tools]`. A pin the gate does not check is only a comment, so the gate asks each tool for its version and compares the answer with the pin.
+
+**Which file (since 1.6.0).** The gate reads the `rust-tops.lock` in the crate's directory. A workspace member with none reads the nearest one above it, up to the workspace root and never above. The laws find a toolchain file and `.github/workflows` the same way, and `cases.json` names the file each law read. A directory's own file always wins.
 
 **The lock.** A pin is a string of dot-separated digits, such as `0.9.0` or `0.9`. A `[tools]` value that is not a string, a `tools` that is not a table, a pin of a tool that is not dot-separated digits, and a lock with no `[tools]` table (a misspelt `[tool]` header, say) are errors that name the key or the table: exit 2 in `cargo tops lock`, in `cargo tops check` and in the gate. So is a lock file that cannot be read (a directory, not UTF-8, no permission). A lock file that is not there pins nothing.
 
@@ -1236,6 +1241,17 @@ The `symbol` of a `crap` or `mutation` record matches the function name as cargo
 
 A `Cli::twice` record does not match the trait-impl form above, since that name ends in `Cli>::twice`; write it as the table shows. The `path` is what tells two file modules apart.
 
+**`property` and `acceptance` records (since 1.6.0).** Such a record is about a test that is not there, so it is for the whole crate: its `path` is `.` or `**`, and it has no `symbol`. Any other shape is a config error, and `check` and `gate` exit 2 naming the record. While it is live, the layer stays enabled and a missing matching test gives the verdict `exempt` instead of `fail` (§9.5). `exempt` does not fail the gate. It is never evidence: no law counts the run, and the `ok:` line does not count it as passed. It excuses nothing else, and on its `expires` date it excuses nothing and is reported like every expired record.
+
+```yaml
+exemptions:
+  - path: "**"
+    layer: property
+    reason: no property test yet; the redaction invariants are listed to be written
+    owner: platform
+    expires: "2027-03-01"
+```
+
 ---
 
 ## 20. Worked protocol — a 40-line codec
@@ -1312,7 +1328,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `1.5.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `1.6.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1323,6 +1339,8 @@ This spec is `1.5.0`. Additive layers bump minor. Changing a default threshold o
 1.4.0 makes the gate honest about what a pass rests on. The mutation base resolves from `--base`, then `gates.base_ref`, then `origin/HEAD`, and none found fails under CI (§8.3). A credited `property` or `acceptance` layer passes only when the credited run's nextest report holds a matching passed test, found by the new `test_filter` keys (§6.5.1). Every expired exemption fails the gate, and survivors are judged per function (§19). A pinned tool at another version is an environment failure with exit 3, and `cargo tops lock --verify` and `--write` check and record the pins (§14.5). Every change to the schema is additive, so a 1.3.0 instance still validates. A 1.3.0 gate that went green without a base, without a matching test, or past an expiry can now fail until it is fixed. No default threshold and no part of the formula changed.
 
 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. It then adds the lint ratchet: under `ratchet` and a live `advisory` with a ledger, static-lint counts clippy diagnostics by file and lint code into `lints.json` and censuses the crate's own suppressions into `suppressions.json` (§2.3, §16.3); the ledger's `lints` and `suppressions` objects ratchet those counts, with `regressions` kinds `lints` and `suppressions`, and `baseline`, `--init` and `--check` write, adopt and hold them (§16.1, §16.2). Every instance that sets `enforce` is held to the class-filtered strict table: a missing or lowered row, a group below a row it contains, a lowering rustflag and a lowering `--cap-lints allow` all fail (§2.3). `cargo tops init` merges that table, format-preserving, into the manifest or the workspace root's `[workspace.lints]` (§5.7). No schema key is added for the ratchet: `lints` and `suppressions` were optional objects in `schema/baseline.schema.json` already, and are read now. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. The `laws` layer is judged by `cargo tops` from the table the Lean spec writes (§3.1): the evaluated laws and the pass rule are as before, `runner` stays a free string, no schema key is added or removed, and a retired runner name is accepted with a warning. `cases.json` names the judge and the table's digest. No default threshold and no part of the formula changed.
+
+1.6.0 adds the dated `property` and `acceptance` exemption with its `exempt` verdict (§9.5, §19), and lets a workspace member read the workspace's lock, toolchain file and workflows (§14.5). The schema adds no key.
 
 ---
 
