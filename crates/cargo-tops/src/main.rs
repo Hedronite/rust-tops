@@ -20,6 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod adopt;
 mod baseline;
 mod config;
 mod coverage_floor;
@@ -110,6 +111,52 @@ impl LockArgs {
             }
         } else {
             lock::Action::Write
+        }
+    }
+}
+
+/// The flags of `adopt`.
+#[derive(clap::Args)]
+struct AdoptArgs {
+    /// A member's class in place of the guess; repeat for more members
+    #[arg(long = "class", value_name = "PKG=CLASS")]
+    classes: Vec<String>,
+    /// Replace instances that are already there
+    #[arg(long)]
+    force: bool,
+    /// The workspace root (default: cwd)
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Print what would be written and run, and write nothing
+    #[arg(long)]
+    plan: bool,
+    /// Take the guessed classes without asking
+    #[arg(long)]
+    yes: bool,
+}
+
+impl AdoptArgs {
+    fn request(&self) -> adopt::Request<'_> {
+        adopt::Request {
+            dir: &self.path,
+            classes: &self.classes,
+            yes: self.yes,
+            plan: self.plan,
+            force: self.force,
+        }
+    }
+}
+
+impl InitArgs {
+    /// For a write that keeps every file already there, as `adopt` writes.
+    fn keeping(dir: &Path) -> Self {
+        InitArgs {
+            class: String::new(),
+            path: dir.to_path_buf(),
+            name: None,
+            force: false,
+            skills: false,
+            laws: false,
         }
     }
 }
@@ -252,6 +299,14 @@ impl BaselineArgs {
 enum Commands {
     /// Write rust-tops.yaml, rust-tops.lock, AGENTS.md, RUST-TOPS.md and the drop-in tool configs, read from the crate's Cargo.toml
     Init(InitArgs),
+    /// Adopt a Cargo workspace: one instance per member, the shared files once at the root
+    #[command(
+        after_help = "A member's class is guessed and printed with its reason. Without a terminal, \
+pass --yes, or --class for every member.\nExit codes:\n  0  written, or --plan\n  \
+2  a usage or config error, an instance already there without --force, or unconfirmed classes; \
+nothing was written"
+    )]
+    Adopt(AdoptArgs),
     #[command(flatten)]
     Project(ProjectCommand),
     /// Print the package version, the protocol it implements, and the pins in ./rust-tops.lock
@@ -320,6 +375,7 @@ fn run() -> Result<ExitCode> {
             init(&args)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Adopt(args) => adopt::command(&args.request()),
         Commands::Project(command) => run_project(command),
         Commands::Version => {
             print_version();
@@ -516,7 +572,7 @@ fn init(args: &InitArgs) -> Result<()> {
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
     let merge_notes = merge.report().notes.clone();
-    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan)?
+    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan, &agents_for(args))?
         .into_iter()
         .map(|(rel, contents)| Target::announced(rel, contents))
         .collect();
@@ -524,11 +580,9 @@ fn init(args: &InitArgs) -> Result<()> {
         targets.push(Target::quiet("Cargo.toml", merged));
     }
     if args.skills {
-        targets.extend(
-            skills::plan()
-                .into_iter()
-                .map(|(rel, contents)| Target::announced(&rel, contents)),
-        );
+        targets.extend(skills::plan().into_iter().map(|(rel, contents)| {
+            Target::announced(&rel, profiles::pinned_protocol_links(&contents))
+        }));
     }
     // Every target, the skills tree included, is staged beside itself first
     // and renamed into place after, so a write that fails anywhere leaves the
@@ -567,6 +621,16 @@ fn print_notes(
     }
 }
 
+/// `AGENTS.md` for this run: `--skills` writes `docs/REVIEW.md` beside it.
+fn agents_for(args: &InitArgs) -> String {
+    let also: &[&str] = if args.skills {
+        &["docs/REVIEW.md"]
+    } else {
+        &[]
+    };
+    profiles::agents_md(also)
+}
+
 /// Every file `init` writes, with its contents, computed before the first of
 /// them is: a template that cannot be rendered leaves the directory alone.
 fn init_files(
@@ -574,6 +638,7 @@ fn init_files(
     yaml: &str,
     msrv: &str,
     plan: &init_meta::Plan,
+    agents: &str,
 ) -> Result<Vec<(&'static str, String)>> {
     let mut files: Vec<(&'static str, String)> = vec![
         ("rust-tops.yaml", yaml.to_string()),
@@ -583,7 +648,7 @@ fn init_files(
         files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
     }
     files.extend([
-        ("AGENTS.md", profiles::AGENTS_MD.to_string()),
+        ("AGENTS.md", agents.to_string()),
         ("RUST-TOPS.md", profiles::adoption_record(yaml)),
         ("clippy.toml", profiles::clippy_toml(class)?),
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),

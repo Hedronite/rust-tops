@@ -24,6 +24,35 @@ pub(crate) const NEXTEST_TOML: &str = include_str!("../templates/drop-in/nextest
 pub(crate) const MUTANTS_TOML: &str = include_str!("../templates/drop-in/mutants.toml");
 pub(crate) const CARGO_CRAP_TOML: &str = include_str!("../templates/drop-in/cargo-crap.toml");
 pub(crate) const DENY_TOML: &str = include_str!("../templates/drop-in/deny.toml");
+/// The kit's file `path` at the version that writes the link.
+fn kit_url(path: &str) -> String {
+    format!(
+        "https://github.com/Hedronite/rust-tops/blob/v{}/{path}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// `AGENTS.md` as it is written into a repo: each link to a kit file that the
+/// same run does not write (`also_written` are those it does, beside
+/// `RUST-TOPS.md`) points at that file in the kit, at this version.
+pub(crate) fn agents_md(also_written: &[&str]) -> String {
+    ["PROTOCOL.md", "POLICIES.md", "docs/REVIEW.md"]
+        .into_iter()
+        .filter(|file| !also_written.contains(file))
+        .fold(AGENTS_MD.to_string(), |text, file| {
+            text.replace(&format!("]({file})"), &format!("]({})", kit_url(file)))
+        })
+}
+
+/// A skill file as it is written: `docs/REVIEW.md` links the kit's protocol,
+/// which no adopter has beside it.
+pub(crate) fn pinned_protocol_links(text: &str) -> String {
+    text.replace(
+        "](../PROTOCOL.md)",
+        &format!("]({})", kit_url("PROTOCOL.md")),
+    )
+}
+
 /// The adoption record template (PROTOCOL.md §14.4), with `{{mark}}`s.
 pub(crate) const RUST_TOPS_MD: &str = include_str!("../templates/drop-in/RUST-TOPS.md");
 
@@ -115,7 +144,17 @@ const CLASS_JOBS: [(&str, &str); 4] = [
 
 /// The drop-in workflow plus one job per keyword this class requires (§4).
 pub(crate) fn workflow_yml(class: &str) -> String {
-    let keywords = crate::facts::class_keywords(class).unwrap_or(&[]);
+    workflow_for(&[class])
+}
+
+/// The one workflow of a repo with members of `classes`: the floor, and each
+/// job any of them requires.
+pub(crate) fn workflow_for(classes: &[&str]) -> String {
+    let keywords: Vec<&str> = classes
+        .iter()
+        .flat_map(|class| crate::facts::class_keywords(class).unwrap_or(&[]))
+        .copied()
+        .collect();
     let mut yaml = WORKFLOW_YML.to_string();
     for (keyword, job) in CLASS_JOBS {
         if keywords.contains(&keyword) {
@@ -123,6 +162,49 @@ pub(crate) fn workflow_yml(class: &str) -> String {
         }
     }
     yaml
+}
+
+/// `yaml` with every layer of tier 0 and 1 enabled.
+pub(crate) fn with_every_tier_0_and_1_on(yaml: &str) -> String {
+    crate::tiers::TIERS
+        .iter()
+        .filter(|(_, tier)| *tier <= 1)
+        .fold(yaml.to_string(), |text, (id, _)| {
+            text.replace(
+                &format!("enabled: false\n    id: \"{id}\""),
+                &format!("enabled: true\n    id: \"{id}\""),
+            )
+        })
+}
+
+/// The instance cell of the record's one row.
+const OWN_CELL: &str = "| `rust-tops.yaml` |";
+
+/// The one record at a workspace root, from `(name, instance path, instance,
+/// reason)` of each member: [`adoption_record`] with a row for each, and why
+/// each has its class.
+pub(crate) fn adoption_record_for(members: &[(String, String, String, String)]) -> String {
+    let row = |record: &str| {
+        record
+            .lines()
+            .find(|line| line.contains(OWN_CELL))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let first = members.first().map_or("", |(_, _, yaml, _)| yaml);
+    let record = adoption_record(first);
+    let rows: Vec<String> = members
+        .iter()
+        .map(|(_, at, yaml, _)| {
+            row(&adoption_record(yaml)).replace(OWN_CELL, &format!("| `{at}` |"))
+        })
+        .collect();
+    let why: String = members
+        .iter()
+        .map(|(name, _, _, reason)| format!("- `{name}`: {reason}.\n"))
+        .collect();
+    let table = record.replace(&row(&record), &rows.join("\n"));
+    format!("{table}\n## Why each class\n\n{why}")
 }
 
 /// `rust-toolchain.toml` pinned to the instance's `crate.msrv`.
@@ -325,7 +407,7 @@ mod tests {
         let golden =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/init/shared/AGENTS.md");
         let body = std::fs::read_to_string(&golden).expect("golden AGENTS.md");
-        assert_eq!(super::AGENTS_MD, body);
+        assert_eq!(super::agents_md(&[]), body);
     }
 
     #[test]

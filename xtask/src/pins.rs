@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const DROP_IN: &str = "config/drop-in/rust-tops.yml";
+/// The files `init` writes, as recorded: their links to the kit name a version.
+const GOLDEN: &str = "crates/cargo-tops/tests/golden/init";
+const AGENTS: &str = "shared/AGENTS.md";
+const KIT_LINK: &str = "github.com/Hedronite/rust-tops/blob/v";
 const USAGE: &str = "usage: cargo run -p xtask -- pins [--root DIR]";
 
 /// Run the `pins` task over the arguments after the task name.
@@ -69,13 +73,64 @@ fn check(root: &Path) -> Result<Vec<String>> {
             "{DROP_IN} has no `install cargo-tops --version X` line"
         )]);
     }
-    Ok(pins
+    let mut problems: Vec<String> = pins
         .into_iter()
         .filter(|(_, pin)| *pin != version)
         .map(|(line, pin)| {
             format!("{DROP_IN}:{line} installs cargo-tops {pin}, the workspace is {version}")
         })
-        .collect())
+        .collect();
+    problems.extend(golden_links(root, &version)?);
+    Ok(problems)
+}
+
+/// Every recorded kit link at another version than the workspace's, and an
+/// `AGENTS.md` that pins none. A tree with no goldens has nothing to check.
+fn golden_links(root: &Path, version: &str) -> Result<Vec<String>> {
+    let golden = root.join(GOLDEN);
+    if !golden.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = vec![golden.join(AGENTS)];
+    for entry in fs::read_dir(&golden).with_context(|| format!("read {}", golden.display()))? {
+        let record = entry?.path().join("RUST-TOPS.md");
+        if record.is_file() {
+            files.push(record);
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+        let shown = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        let links = linked_versions(&text);
+        if links.is_empty() {
+            problems.push(format!("{shown} has no link pinned to a kit version"));
+        }
+        problems.extend(links.into_iter().filter(|(_, found)| found != version).map(
+            |(line, found)| {
+                format!("{shown}:{line} links cargo-tops v{found}, the workspace is {version}")
+            },
+        ));
+    }
+    Ok(problems)
+}
+
+/// `(line number, version)` for each link into the kit.
+fn linked_versions(text: &str) -> Vec<(usize, String)> {
+    (1..)
+        .zip(text.lines())
+        .flat_map(|(number, line)| {
+            line.split(KIT_LINK).skip(1).map(move |after| {
+                let version = after.split('/').next().unwrap_or_default();
+                (number, version.to_string())
+            })
+        })
+        .collect()
 }
 
 fn workspace_version(root: &Path) -> Result<String> {
@@ -113,7 +168,45 @@ fn install_pins(text: &str) -> Vec<(usize, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::install_pins;
+    use super::{golden_links, install_pins, linked_versions, AGENTS, GOLDEN};
+
+    #[test]
+    fn each_kit_link_is_read_with_its_line_and_version() {
+        let link = "<https://github.com/Hedronite/rust-tops/blob/v";
+        let text = format!("a\n{link}0.4.0/PROTOCOL.md> and {link}0.5.0/x>\n[b](PROTOCOL.md)\n");
+        assert_eq!(
+            linked_versions(&text),
+            [(2, "0.4.0".to_owned()), (2, "0.5.0".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_golden_link_at_another_version_or_none_at_all_is_a_problem() {
+        let root = std::env::temp_dir().join(format!("xtask-pins-golden-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(golden_links(&root, "1.0.0").expect("no goldens"), [""; 0]);
+        let golden = root.join(GOLDEN);
+        std::fs::create_dir_all(golden.join("shared")).expect("mkdir");
+        std::fs::create_dir_all(golden.join("core")).expect("mkdir");
+        let link = "https://github.com/Hedronite/rust-tops/blob/v";
+        std::fs::write(golden.join(AGENTS), "[p](PROTOCOL.md)\n").expect("write");
+        std::fs::write(golden.join("core/RUST-TOPS.md"), format!("{link}0.9.0/P\n"))
+            .expect("write");
+        assert_eq!(
+            golden_links(&root, "1.0.0").expect("read"),
+            [
+                format!(
+                    "{GOLDEN}/core/RUST-TOPS.md:1 links cargo-tops v0.9.0, the workspace is 1.0.0"
+                ),
+                format!("{GOLDEN}/{AGENTS} has no link pinned to a kit version"),
+            ]
+        );
+        std::fs::write(golden.join(AGENTS), format!("{link}1.0.0/P\n")).expect("write");
+        std::fs::write(golden.join("core/RUST-TOPS.md"), format!("{link}1.0.0/P\n"))
+            .expect("write");
+        assert_eq!(golden_links(&root, "1.0.0").expect("read"), [""; 0]);
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn a_pin_is_read_from_an_install_line_and_comments_are_skipped() {
