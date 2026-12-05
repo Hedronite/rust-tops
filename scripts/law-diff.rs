@@ -324,7 +324,8 @@ fn names_match_table(head: &Pack) -> Result<(), String> {
         let held = head.laws.get(index).map(|law| law.name.as_str());
         if listed != held {
             return Err(format!(
-                "law-diff: the head {NAMES} and {TABLE} disagree at law {}: NAMES has {}, the table has {}",
+                "law-diff: the head {NAMES} and {TABLE} disagree at law {}: \
+                  NAMES has {}, the table has {}",
                 index + 1,
                 listed.unwrap_or("nothing"),
                 held.unwrap_or("nothing")
@@ -521,7 +522,8 @@ mod tests {
             (
                 head!("dropped-fuzz-case"),
                 needs(
-                    "removed case [\"OtherClass\",\"UntrustedFuzzed\"] of law fuzz_untrusted_ingress",
+                    "removed case [\"OtherClass\",\"UntrustedFuzzed\"] \
+                     of law fuzz_untrusted_ingress",
                 ),
             ),
         ] {
@@ -540,7 +542,8 @@ mod tests {
 
     fn disagrees(law: usize, listed: &str, held: &str) -> String {
         format!(
-            "law-diff: the head laws/NAMES and conformance/laws.json disagree at law {law}: NAMES has {listed}, the table has {held}"
+            "law-diff: the head laws/NAMES and conformance/laws.json disagree at law {law}: \
+             NAMES has {listed}, the table has {held}"
         )
     }
 
@@ -744,7 +747,8 @@ mod tests {
         assert_eq!(
             fun,
             [needs(
-                "changed the verdict function of law fmt_is_tier0 from fmt_verdict to other_verdict"
+                "changed the verdict function of law fmt_is_tier0 \
+                 from fmt_verdict to other_verdict"
             )]
         );
         let soft = after(|rows, _| change(rows, "fmt_is_tier0", "\"hard\"", "\"soft\""));

@@ -979,23 +979,42 @@ fn report_carries_enforce_and_unknown_lock_warnings() {
     );
 }
 
+/// A `cargo` stub that writes each report from the returned directory. The
+/// gate removes an earlier run's reports, so a test cannot plant them.
+fn seeded_reports(fixture: &Fixture) -> PathBuf {
+    let seed = fixture.root.join("seed");
+    fs::create_dir_all(&seed).expect("mkdir");
+    stub(
+        &fixture.bin,
+        "cargo",
+        &CARGO_STUB.replacen(
+            "\nexit 0\n",
+            &format!(
+                "\nprev=\nfor arg in \"$@\"; do\n  case $prev in --output-path | --output)\n    \
+                 mkdir -p \"$(dirname \"$arg\")\"\n    \
+                 cp \"{}/$(basename \"$arg\")\" \"$arg\" ;;\n  esac\n  prev=$arg\ndone\nexit 0\n",
+                seed.display()
+            ),
+            1,
+        ),
+    );
+    fs::write(seed.join("lcov.info"), "lcov\n").expect("write lcov");
+    seed
+}
+
 #[test]
 fn report_records_coverage_ratchet_problems() {
     let fixture = fixture("cov-ratchet-report");
     enable(&fixture, &["coverage", "crap"]);
     stub(&fixture.bin, "cargo-llvm-cov", "#!/bin/sh\nexit 0\n");
     stub(&fixture.bin, "cargo-crap", "#!/bin/sh\nexit 0\n");
-    fs::create_dir_all(fixture.repo.join("target/rust-tops")).expect("mkdir");
+    let seed = seeded_reports(&fixture);
     let cov = json!({"type": "llvm.coverage.json.export", "data": [{"files": [
         {"filename": "src/lib.rs", "summary": {"lines": {"covered": 80, "count": 100}, "regions": {"covered": 80, "count": 100}}}
     ]}]});
+    fs::write(seed.join("coverage.json"), cov.to_string()).expect("write coverage");
     fs::write(
-        fixture.repo.join("target/rust-tops/coverage.json"),
-        cov.to_string(),
-    )
-    .expect("write coverage");
-    fs::write(
-        fixture.repo.join("target/rust-tops/crap.json"),
+        seed.join("crap.json"),
         json!({"version": "0.9.0", "entries": [
             {"file": "./src/lib.rs", "function": "ok", "line": 1, "crap": 1.0}
         ]})

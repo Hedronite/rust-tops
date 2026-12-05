@@ -1488,6 +1488,96 @@ fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     }
 }
 
+/// The files a green gate leaves in its report directory for its coverage
+/// and CRAP layers.
+const COVERAGE_FILES: [&str; 3] = ["lcov.info", "coverage.json", "crap.json"];
+
+fn coverage_files_left(fixture: &Fixture) -> Vec<&'static str> {
+    COVERAGE_FILES
+        .into_iter()
+        .filter(|name| fixture.repo.join("target/rust-tops").join(name).exists())
+        .collect()
+}
+
+/// A gate that wrote all three files, then one whose coverage run fails
+/// before it writes: nothing of the first is read by the second.
+#[test]
+fn a_failed_coverage_run_reads_no_file_an_earlier_gate_wrote() {
+    let fixture = fixture_with(
+        "stale-coverage",
+        &["static-lint", "coverage", "crap", "laws"],
+    );
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{text}");
+    // `cargo crap` exits 2 with no LCOV to open.
+    stub_cargo_failing(&fixture, "\"llvm-cov nextest\"*|\"crap --lcov\"*", 2);
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert_eq!(coverage_files_left(&fixture), [""; 0], "{text}");
+    let cases = cases_json(&fixture);
+    for name in ["record_only_artifacts_are_nonempty", "crap_wires_coverage"] {
+        let entry = law(&cases, name);
+        assert_eq!(entry["status"], "not-evaluated", "{name}: {entry}");
+        assert_eq!(entry["reason_code"], "run_dependent", "{name}: {entry}");
+        assert!(
+            entry.to_string().contains("was not written by this gate"),
+            "{name}: {entry}"
+        );
+    }
+}
+
+/// With the coverage layer off, CRAP has no LCOV of this run to read.
+#[test]
+fn a_crap_layer_without_a_coverage_layer_reads_no_earlier_lcov() {
+    let fixture = fixture_with("stale-lcov-crap", &["coverage", "crap"]);
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    edit_yaml(&fixture, |doc| {
+        for layer in doc["layers"].as_array_mut().expect("layers") {
+            if layer["id"] == "coverage" {
+                layer["enabled"] = false.into();
+            }
+        }
+    });
+    let (_, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(coverage_files_left(&fixture), ["crap.json"], "{text}");
+}
+
+/// A coverage layer a pinned tool stops still removes the earlier files, and
+/// a dry run or a gate with neither layer removes none.
+#[test]
+fn only_a_live_gate_with_a_coverage_or_crap_layer_removes_the_files() {
+    let fixture = fixture_with("stale-kept", &["static-lint", "coverage", "crap"]);
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let (_, dry) = gate_with(&fixture, stub_path(&fixture.bin), None, &["--dry-run"]);
+    assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{dry}");
+    edit_yaml(&fixture, |doc| {
+        for layer in doc["layers"].as_array_mut().expect("layers") {
+            if layer["id"] == "coverage" || layer["id"] == "crap" {
+                layer["enabled"] = false.into();
+            }
+        }
+    });
+    let (_, off) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{off}");
+}
+
+#[test]
+fn a_coverage_file_that_cannot_be_removed_stops_the_gate() {
+    let fixture = fixture_with("stale-stuck", &["coverage"]);
+    let stuck = fixture.repo.join("target/rust-tops/coverage.json");
+    fs::create_dir_all(&stuck).expect("a directory where the file goes");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(
+        text.contains(&format!("remove {}", stuck.display())),
+        "{text}"
+    );
+    assert!(!cargo_ran(&fixture, "llvm-cov"), "{text}");
+}
+
 #[test]
 fn one_gate_runs_cargo_metadata_once() {
     let fixture = fixture_with(
