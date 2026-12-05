@@ -319,6 +319,10 @@ fn plan_prints_each_guess_and_every_write_and_writes_nothing() {
         assert!(out.lines().any(|found| found == line), "{line}: {out}");
     }
     assert!(!out.contains("would write deny.toml"), "{out}");
+    assert!(
+        out.contains("this plan builds nothing, so which layers would get a test_filter or a dated exemption is not verified"),
+        "{out}"
+    );
     assert_eq!(fixture.tree(), before);
 }
 

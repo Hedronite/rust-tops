@@ -101,8 +101,9 @@ fn adopt(
     let fixes = presence_fixes(workspace, chosen, terms)?;
     let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
     confirm(request, chosen, ask)?;
-    let made = lock.keep();
+    // Kept only once the files are written: until then a failure removes it.
     write(&workspace.root, &writes)?;
+    let made = lock.keep();
     let written = writes.files.iter().map(|file| file.rel.clone()).collect();
     println!("{}", resume::handover(workspace, written, made)?);
     Ok(ExitCode::from(1))
@@ -227,6 +228,7 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
         println!("would keep existing {name}");
     }
     println!("would run cargo nextest list, and write a test_filter or a dated exemption where no test would pass property or acceptance");
+    println!("this plan builds nothing, so which layers would get a test_filter or a dated exemption is not verified");
     println!("would stop for the files to be committed; then `cargo tops adopt --resume` would:");
     for (member, _) in chosen {
         let at = if member.rel.is_empty() {

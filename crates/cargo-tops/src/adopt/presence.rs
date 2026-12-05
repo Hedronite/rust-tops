@@ -49,7 +49,8 @@ pub(super) struct NewLock(Option<PathBuf>);
 impl NewLock {
     pub(super) fn watch(root: &Path) -> Self {
         let lock = root.join("Cargo.lock");
-        Self((!lock.exists()).then_some(lock))
+        // A link with no target was there too.
+        Self(fs::symlink_metadata(&lock).is_err().then_some(lock))
     }
 
     /// Keep it; the name of the file, when the listing made one.
@@ -269,7 +270,7 @@ fn replace_once(text: &str, from: &str, to: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{names, render, required, with_filter, Fix, Terms};
+    use super::{names, render, required, with_filter, Fix, NewLock, Terms};
 
     #[test]
     fn only_the_tests_a_run_would_run_are_listed() {
@@ -281,6 +282,38 @@ mod tests {
         assert_eq!(names(report).expect("names"), ["one", "m::four"]);
         assert!(names("{}").is_err());
         assert!(names("no").is_err());
+    }
+
+    #[test]
+    fn only_a_cargo_lock_that_was_not_there_is_removed_and_only_if_not_kept() {
+        let root = std::env::temp_dir().join(format!("cargo-tops-newlock-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let lock = root.join("Cargo.lock");
+        let write = || std::fs::write(&lock, "x").expect("write");
+        // Made during the watch, and not kept.
+        let watch = NewLock::watch(&root);
+        write();
+        drop(watch);
+        assert!(!lock.exists());
+        // Made and kept.
+        let watch = NewLock::watch(&root);
+        write();
+        assert_eq!(watch.keep(), Some("Cargo.lock"));
+        assert!(lock.exists());
+        // One that was there is never touched, a dangling link included.
+        let watch = NewLock::watch(&root);
+        assert_eq!(watch.keep(), None);
+        drop(NewLock::watch(&root));
+        assert!(lock.exists());
+        std::fs::remove_file(&lock).expect("remove");
+        std::os::unix::fs::symlink("nowhere", &lock).expect("link");
+        drop(NewLock::watch(&root));
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
+        // A watch under which none was made has none to name.
+        std::fs::remove_file(&lock).expect("remove");
+        assert_eq!(NewLock::watch(&root).keep(), None);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
