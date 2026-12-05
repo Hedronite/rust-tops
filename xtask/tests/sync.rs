@@ -128,8 +128,8 @@ fn the_committed_tree_matches_its_sources() {
 fn one_byte_off_fails_the_check_until_the_byte_is_restored() {
     let root = fixture("one-byte");
     let total = pairs(&root).len();
-    let copy = root.join("LAWS.bend");
-    let committed = fs::read(&copy).expect("read LAWS.bend");
+    let copy = root.join("AGENTS.md");
+    let committed = fs::read(&copy).expect("read AGENTS.md");
     flip_last_byte(&copy);
 
     let (code, text) = sync(&root, true);
@@ -140,7 +140,7 @@ fn one_byte_off_fails_the_check_until_the_byte_is_restored() {
     );
     assert!(
         text.contains(&format!(
-            "  - LAWS.bend differs from {TEMPLATES}/LAWS.bend\n"
+            "  - AGENTS.md differs from {TEMPLATES}/AGENTS.md\n"
         )),
         "{text}"
     );
@@ -238,14 +238,14 @@ fn the_schema_template_is_written_from_schema_not_the_reverse() {
 fn a_missing_copy_fails_the_check_and_sync_writes_it() {
     let root = fixture("missing");
     let total = pairs(&root).len();
-    fs::remove_file(root.join("scripts/fetch-bend.sh")).expect("remove");
+    fs::remove_file(root.join("AGENTS.md")).expect("remove");
     fs::remove_dir_all(root.join(".grok")).expect("remove .grok");
 
     let (code, text) = sync(&root, true);
     assert_eq!(code, 1, "{text}");
     assert!(
         text.contains(&format!(
-            "  - scripts/fetch-bend.sh is missing; its source is {TEMPLATES}/fetch-bend.sh\n"
+            "  - AGENTS.md is missing; its source is {TEMPLATES}/AGENTS.md\n"
         )),
         "{text}"
     );
@@ -270,19 +270,20 @@ fn a_missing_copy_fails_the_check_and_sync_writes_it() {
 fn the_executable_bit_is_part_of_the_copy() {
     use std::os::unix::fs::PermissionsExt;
     let root = fixture("mode");
-    let script = root.join("scripts/fetch-bend.sh");
+    // No source in the list is executable, so this fixture makes one so.
+    let script = root.join("AGENTS.md");
     let mode = |path: &Path| fs::metadata(path).expect("stat").permissions().mode() & 0o777;
-    assert_eq!(
-        mode(&root.join(TEMPLATES).join("fetch-bend.sh")) & 0o111,
-        0o111
-    );
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).expect("chmod");
+    fs::set_permissions(
+        root.join(TEMPLATES).join("AGENTS.md"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod source");
 
     let (code, text) = sync(&root, true);
     assert_eq!(code, 1, "{text}");
     assert!(
         text.contains(&format!(
-            "  - scripts/fetch-bend.sh has a different executable bit from {TEMPLATES}/fetch-bend.sh\n"
+            "  - AGENTS.md has a different executable bit from {TEMPLATES}/AGENTS.md\n"
         )),
         "{text}"
     );
@@ -290,15 +291,15 @@ fn the_executable_bit_is_part_of_the_copy() {
     let (code, text) = sync(&root, false);
     assert_eq!(code, 0, "{text}");
     assert_eq!(mode(&script), 0o755);
-    assert_eq!(mode(&root.join("LAWS.bend")), 0o644, "{text}");
+    assert_eq!(mode(&root.join("CLAUDE.md")), 0o644, "{text}");
     let (code, text) = sync(&root, true);
     assert_eq!(code, 0, "{text}");
 
     // A plain file that turned executable is drift too.
-    fs::set_permissions(root.join("LAWS.bend"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    fs::set_permissions(root.join("CLAUDE.md"), fs::Permissions::from_mode(0o755)).expect("chmod");
     let (code, text) = sync(&root, false);
     assert_eq!(code, 0, "{text}");
-    assert_eq!(mode(&root.join("LAWS.bend")), 0o644, "{text}");
+    assert_eq!(mode(&root.join("CLAUDE.md")), 0o644, "{text}");
 }
 
 #[cfg(unix)]
@@ -483,7 +484,7 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
         (
             pair("config/drop-in/clippy.toml", "clippy.toml"),
             "clippy.toml",
-            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, or is LICENSES/BeautifulRust-MIT.txt",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, or is LICENSES/BeautifulRust-MIT.txt",
         ),
         (
             pair(&format!("{TEMPLATES}/AGENTS.md"), "../AGENTS.md"),
@@ -662,9 +663,14 @@ fn the_list_names_the_hand_copies_and_nothing_else() {
             }
         }
     }
-    for dest in ["LAWS.bend", "laws/LAWS.bend"] {
-        assert!(has(&format!("{TEMPLATES}/LAWS.bend"), dest), "{dest}");
-    }
+    assert!(has(
+        "conformance/laws.json",
+        &format!("{TEMPLATES}/laws.json")
+    ));
+    assert!(has(
+        "conformance/laws.json.sha256",
+        &format!("{TEMPLATES}/laws.json.sha256")
+    ));
     assert!(has(
         &format!("{TEMPLATES}/drop-in/rust-tops.yml"),
         "config/drop-in/rust-tops.yml"
@@ -702,7 +708,7 @@ fn the_list_names_the_hand_copies_and_nothing_else() {
         assert_ne!(dest, "deny.toml");
         assert_ne!(dest, "rust-toolchain.toml");
     }
-    assert_eq!(pairs.len(), 78);
+    assert_eq!(pairs.len(), 76);
 }
 
 /// A link at `config` that comes and goes while sync writes

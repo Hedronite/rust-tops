@@ -1,6 +1,8 @@
 # Hand copies for `cargo run -p xtask -- sync`.
 # One table per source. `from` is read. `to` lists the regular files sync writes.
-# Every `from` is under crates/cargo-tops/templates/ except schema/rust-tops.schema.json.
+# Every `from` is under crates/cargo-tops/templates/ except the schemas, the license
+# text, conformance/laws.json, which spec/Gen.lean writes, and its digest,
+# which scripts/lean-spec-check.sh writes.
 # Nothing under schema/, .github/, or crates/cargo-tops/tests/golden/ is a `to`.
 # Not listed: init goldens, class workflow goldens, rust-toolchain.toml goldens,
 # root deny.toml, the license pairs, and the kit workflow.
@@ -149,16 +151,12 @@ from = "crates/cargo-tops/templates/drop-in/RUST-TOPS.md"
 to = ["config/drop-in/RUST-TOPS.md"]
 
 [[copy]]
-from = "crates/cargo-tops/templates/LAWS.bend"
-to = ["LAWS.bend", "laws/LAWS.bend"]
+from = "conformance/laws.json"
+to = ["crates/cargo-tops/templates/laws.json"]
 
 [[copy]]
-from = "crates/cargo-tops/templates/bend.lock"
-to = ["laws/bend.lock"]
-
-[[copy]]
-from = "crates/cargo-tops/templates/fetch-bend.sh"
-to = ["scripts/fetch-bend.sh"]
+from = "conformance/laws.json.sha256"
+to = ["crates/cargo-tops/templates/laws.json.sha256"]
 
 [[copy]]
 from = "crates/cargo-tops/templates/AGENTS.md"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the sha256-pinned Lean toolchain archive. No elan installer, no curl|sh.
-# Bend resolves lean/leanc from ~/.elan/toolchains/leanprover--lean4---v<ver>/bin
-# before PATH. We fill that directory from the lock, then put it on PATH.
+# The pin is spec/lean.lock. It is unpacked into the directory elan would use,
+# ~/.elan/toolchains/leanprover--lean4---v<ver>, and its bin goes on PATH.
 # Every run re-checks the archive sha256, including after a cache restore.
 
 set -eu
@@ -11,7 +11,7 @@ if [ -n "${RUST_TOPS_ROOT:-}" ]; then
 else
   root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 fi
-lock=$root/laws/bend.lock
+lock=$root/spec/lean.lock
 
 if [ ! -f "$lock" ]; then
   printf 'fetch-lean: missing %s\n' "$lock" >&2

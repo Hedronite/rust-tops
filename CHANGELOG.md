@@ -7,13 +7,17 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.5.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.5.0`, Cargo `0.5.0` |
+| Package | `cargo-tops` and git tag | `v0.6.0`, Cargo `0.6.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 is not in a release yet.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0.
 
 ## [Unreleased]
 
-Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP and coverage ratchets. The package version is unchanged.
+## [0.6.0] - 2026-12-04
+
+**Breaking 0.x minor.** The Nix package `rust-tops-bend` is removed, a repository's own `LAWS.bend` is no longer read, the header keys of `cases.json` changed, and the lint floor judges more: every instance that sets `enforce` is held to the `tops-strict` table. Package plane moves to **0.6.0**.
+
+Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP, coverage and lint ratchets. The laws are specified in Lean and judged by `cargo tops`.
 
 ### Added
 
@@ -24,6 +28,10 @@ Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP
 - Coverage ratchet ([#71](https://github.com/Hedronite/rust-tops/pull/71)): Baseline v2 `coverage` (`crate_line`, `crate_region`, `files`) is read. Under `ratchet`, and a live `advisory` with a ledger, listed coverage below a floor passes down to 0.01 under its entry; `baseline`, `--init` and `--check` write and hold those entries, and `regressions` records take the kinds `coverage` and `coverage.files`.
 - Writer mode for `rust-tops-style` ([#70](https://github.com/Hedronite/rust-tops/pull/70)): `check --base <ref>` reads the working tree and untracked `.rs` files and keeps findings on changed lines; `--committed-only` and `--audit` are new. Test code is exempt from `PANIC-1` and `PANIC-2`, restriction lints follow the crate's own configuration, judgment rules are scoped to the diff, and `vendor/` is skipped.
 - Protocol, README and adoption-record text for the coverage ratchet and writer mode ([#72](https://github.com/Hedronite/rust-tops/pull/72)).
+- Lint ratchet engine and floor ([#74](https://github.com/Hedronite/rust-tops/pull/74)): under `ratchet`, and a live `advisory` with a ledger, static-lint runs `cargo clippy --workspace --all-targets --all-features --message-format=json -- --cap-lints warn` and counts every diagnostic by primary-span file and lint code into `target/rust-tops/lints.json`; a compile error still fails the layer. The suppression census strips comments, string, raw-string and char literals, reads `git ls-files '*.rs'` (skipping `target/` and `vendor/`, tests included, coverage excludes not applied), and counts `#[allow]`/`#[expect]` per lint, `#[mutants::skip]` and `.cargo-crap.toml`'s `exclude` entries into `suppressions.json`. Every instance that sets `enforce` is held to the class-filtered `tops-strict` table: a missing or lowered row, a clippy group the pinned listing puts below a row it contains, any lowering rustflag (`RUSTFLAGS`, the `CARGO_*RUSTFLAGS` variables, and every `.cargo/config` / `.cargo/config.toml` from `CARGO_HOME` down), and `--cap-lints allow` fail; a live whole-crate `static-lint` exemption naming the lint lifts one row; `forbid` satisfies a `deny` row. `hard` and omitted `enforce` keep `-D warnings` and read neither section.
+- Ledger CLI for the two count sections ([#75](https://github.com/Hedronite/rust-tops/pull/75)): `cargo tops baseline` writes, refreshes and checks `lints` and `suppressions` in `rust-tops-baseline.json`. `--init` records both from the last run's artifacts, always present (`{}` when empty), and refuses a run that did not measure them, a missing artifact, or an artifact key naming a file the crate does not have. The refresh only lowers or removes a count and adopts an absent section whole. `--check` holds the whole file to its canonical bytes (two-space pretty, LF, sorted keys one per line, one trailing newline, no zero count), names the first differing line with both texts, the canonical length and its git blob sha, and refuses a rise or a new key without a `regressions` record whose kind is `lints` or `suppressions`; two identical records are refused, and deleting an adopted section fails while adopting one the compared ledger lacks is accepted and printed. The kit's own ledger carries the census: 100 suppression entries (93 `expect`, 6 `allow`, 1 `exclude`) and an empty `lints` object.
+- `tops-strict` in `init` ([#76](https://github.com/Hedronite/rust-tops/pull/76)): `init` merges the class-filtered strict table as a TOML edit. Every legal spelling of a lints table is found; a key the manifest already sets is never rewritten, and a row below the table is reported; comments, line endings and a byte-order mark survive; the merged text is parsed before it is written. A workspace root gets `[workspace.lints]`, a root that is also a package also gets `[lints] workspace = true` for itself, a member of such a root gets that one line, a member whose root has no table gets the line printed instead of an edit to the root, and a member never edits the root. Every write, the skills tree included, is staged beside its target and committed all or nothing; a directory at a target path stops the run with or without `--force`; temp files are created exclusively, so a file already at a temp name is untouched, and a replaced file keeps its permission bits. Closes the coverage ratchet's F1: a crate from a fresh `init` opts into the restriction lints writer mode reads, and a test shows writer mode reporting `PANIC-1` on a new `unwrap()` in that crate.
+- Protocol, README and adoption-record text for the lint ratchet, the lint floor and the strict table ([#77](https://github.com/Hedronite/rust-tops/pull/77)).
 
 ### Changed
 
@@ -31,6 +39,25 @@ Protocol **1.5.0**: enforcement modes and the Baseline v2 debt ledger, with CRAP
 - `cargo tops crap-baseline` and `gates.crap.baseline` (Baseline v1) are deprecated. The command prints a warning that names `cargo tops baseline`.
 - ([#71](https://github.com/Hedronite/rust-tops/pull/71)) Under `ratchet` the gate needs the ledger when it judges any coverage floor, even with the `crap` layer off.
 - ([#70](https://github.com/Hedronite/rust-tops/pull/70)) `rust-tops-style` and `rust-tops-review` accept a newer Nushell of the locked major. `rust-tops-style check --base` now compares the working tree; add `--committed-only` for the former `<ref>...HEAD` range.
+- ([#74](https://github.com/Hedronite/rust-tops/pull/74)) Under `ratchet`, and a live `advisory` with a ledger, the `static-lint` clippy step is the counting command, so a warning no longer stops it at `-D warnings`; the floor and the ledger now decide. Fix: keep the crate clean, or record the debt in the ledger with `cargo tops baseline --init`.
+- ([#76](https://github.com/Hedronite/rust-tops/pull/76)) `cargo tops init` merges the strict lint table into the manifest, so an existing crate gains `[lints]` rows (or a workspace root gains `[workspace.lints]`) on its first run. A key the crate already sets is left as it is.
+- ([#77](https://github.com/Hedronite/rust-tops/pull/77)) The lint floor's required set, group reading and cap change in ways an adopter can see:
+  - a `--cap-lints` below a row's level fails it: a `warn` cap now fails a `deny` row, where only `--cap-lints allow` failed before;
+  - an unknown or misspelled lint or group name in `[lints]` fails every row, fail closed; rustflags already failed closed for such a name and still do;
+  - rustc groups are judged by their membership in the pinned toolchain's listing, in `[lints.rust]` and in rustflags alike: `rust_2024_compatibility = "allow"` now fails `unsafe_op_in_unsafe_fn`, where a non-`warnings` rustc group in `[lints.rust]` was ignored before; and `-A unused` now fails nothing, where every rustc group in rustflags failed every row before;
+  - lint and group names match `-` and `_` as one character, in `[lints]` tables and in rustflags alike, so `-A clippy::unwrap-used`, `-A missing-docs` and `-A rust-2018-idioms` lower the rows they name; a row set under both spellings in one table is read at the lower of the two levels;
+  - the unnamed `clippy::all` members `ptr_arg` and `too_many_arguments` are no longer required rows, so a direct `allow` on either is legal.
+  The absent-section warning no longer names an internal number, and the member-without-a-root-table note leads with `init` in the root.
+- ([#78](https://github.com/Hedronite/rust-tops/pull/78), [#79](https://github.com/Hedronite/rust-tops/pull/79), [#80](https://github.com/Hedronite/rust-tops/pull/80), [#81](https://github.com/Hedronite/rust-tops/pull/81)) The `laws` layer is judged by `cargo tops` itself. The 53 laws and the core verdict rules are specified in Lean 4 under `spec/`, which writes `conformance/laws.json` and `conformance/tops_core.json`; the table is built into `cargo-tops`. The same laws are evaluated, with the same pass rule and verdicts, and nothing is fetched. What an adopter can see:
+  - `runner: bend` is still accepted: the laws are judged the same way, and an enabled layer that says it adds a warning on stdout and in `report.json` `warnings`.
+  - `init` writes `runner: cargo-tops`, and `init --laws` only enables the layer. Law files an earlier `init --laws` wrote are no longer read and can be deleted.
+  - `cases.json` now has the header keys `protocol_layer`, `judge`, `table_sha256` and `passed`; the keys that named the old judge are gone. `laws` keeps its shape.
+  - The laws row of `report.json` has an empty `argv` and `cargo-tops <version>` as its `tool_version`, and the `count:` line says the laws were judged without a command.
+  - This repository's CI has a `lean-spec` check, and `law-diff` compares `conformance/laws.json` and `laws/NAMES`. The Nix package `rust-tops-laws` ships those two files.
+
+### Removed
+
+- ([#79](https://github.com/Hedronite/rust-tops/pull/79), [#80](https://github.com/Hedronite/rust-tops/pull/80)) Bend: the laws pack and `BEND2-INTEGRATION.md`, the Bend spec of the core rules and its generators, the Bend scripts and the `setup-bend` action, the CI jobs `bend-proof`, `bend-verdict`, `bend-proof-macos` and `bend-gate-matrix`, the Nix package `rust-tops-bend` and its `bend-proof` check, the files `init --laws` wrote (`LAWS.bend`, `laws/bend.lock`, `scripts/fetch-bend.sh`), and the gate's fetch and run of `bend`, so a repository's own `LAWS.bend` is no longer read.
 
 ### Fixed
 
@@ -51,7 +78,7 @@ An instance that omits `enforce` keeps working with its v1 baseline. To move to 
 4. Run `cargo tops gate` again, commit `rust-tops-baseline.json`, and delete the old `crap-baseline.json`.
 5. In pull requests, run `cargo tops baseline --check --base origin/main` on a branch that is up to date, with the target branch fetched.
 
-These keys and the `baseline` command need a `cargo-tops` built from this tree; 0.5.0 rejects them.
+These keys and the `baseline` command need `cargo-tops` 0.6.0; 0.5.0 rejects them.
 
 ## [0.5.0] - 2026-11-25
 
@@ -322,7 +349,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Hedronite/rust-tops/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Hedronite/rust-tops/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Hedronite/rust-tops/compare/v0.2.0...v0.3.0

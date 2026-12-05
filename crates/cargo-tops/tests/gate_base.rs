@@ -8,6 +8,8 @@
 //! Each case is a real git repository. Cargo and its plugins are stubs that
 //! log what they are asked, so a test sees whether `cargo mutants` ran and
 //! on which diff. Every report is validated against the schema.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -218,6 +220,9 @@ fn set_base_ref(fixture: &Fixture, base: &str) {
 }
 
 fn gate(fixture: &Fixture, args: &[&str], ci: Option<&str>) -> (Output, String) {
+    if !args.contains(&"init") {
+        lints::write_strict_table(&fixture.repo);
+    }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
         .args(args)
@@ -637,6 +642,7 @@ fn a_dry_run_lists_the_diff_from_the_named_base() {
 }
 
 fn check(fixture: &Fixture) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["check", "--path"])
         .arg(&fixture.repo)

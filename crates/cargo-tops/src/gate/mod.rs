@@ -55,8 +55,6 @@ pub(crate) struct Fault {
     /// `true` for the config (exit 2), `false` for the environment (exit 3).
     pub(crate) config: bool,
     pub(crate) error: anyhow::Error,
-    /// The message is already on stdout.
-    pub(crate) announced: bool,
 }
 
 impl Fault {
@@ -64,7 +62,6 @@ impl Fault {
         Self {
             config: true,
             error,
-            announced: false,
         }
     }
 
@@ -72,15 +69,6 @@ impl Fault {
         Self {
             config: false,
             error,
-            announced: false,
-        }
-    }
-
-    /// An environment fault the run has already printed.
-    pub(crate) fn announced(message: String) -> Self {
-        Self {
-            announced: true,
-            ..Self::env(anyhow::anyhow!(message))
         }
     }
 }
@@ -105,19 +93,21 @@ pub(crate) fn run(
         "rust-tops gate: {} ({}) max-tier={}",
         cfg.crate_.name, cfg.crate_.class, opts.max_tier
     );
-    let prepared = match execute::prepare(dir, &plan, opts.mode) {
-        Ok(prepared) => prepared,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    };
-    report::announce_skipped(&plan);
-    let done = match execute::run(dir, &plan, opts.mode) {
-        Ok(done) => done,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    };
-    match judge::judge(dir, cfg, &plan, &done, prepared, opts.mode) {
-        Ok(judged) => report::finish(dir, cfg, opts, &plan, &done, &judged),
-        Err(fault) => report::fault(dir, Some(cfg), opts, Some(&plan), &fault),
-    }
+    carry_out(dir, cfg, &plan, opts)
+        .unwrap_or_else(|fault| report::fault(dir, Some(cfg), opts, Some(&plan), &fault))
+}
+
+/// Run the plan's commands, judge what ran and write the report.
+fn carry_out(
+    dir: &Path,
+    cfg: &TopsConfig,
+    plan: &plan::GatePlan<'_>,
+    opts: Options,
+) -> Result<ExitCode, Fault> {
+    report::announce_skipped(plan);
+    let done = execute::run(dir, plan, opts.mode)?;
+    let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
+    Ok(report::finish(dir, cfg, opts, plan, &done, &judged))
 }
 
 /// The config could not be loaded or failed `check`: exit 2. The report is
@@ -168,9 +158,53 @@ mod tests {
         .expect("layer")
     }
 
+    fn stub_cfg() -> config::TopsConfig {
+        config::TopsConfig {
+            protocol: config::Protocol {
+                id: "rust-tops".into(),
+                version: "1.5.0".into(),
+            },
+            enforce: None,
+            advisory: None,
+            baseline: None,
+            crate_: config::Crate {
+                name: "demo".into(),
+                class: "library-core".into(),
+            },
+            goals: serde_json::json!({}),
+            layers: Vec::new(),
+            gates: config::Gates {
+                coverage: config::CoverageGate {
+                    line_min_pct: None,
+                    region_min_pct: None,
+                    per_file_line_min_pct: None,
+                    exclude_globs: None,
+                },
+                crap: config::CrapGate {
+                    threshold_agent: None,
+                    threshold_production: None,
+                    fail_on: None,
+                    baseline: None,
+                },
+                mutation: config::MutationGate {
+                    unexplained_survivors_max: 0,
+                },
+                base_ref: None,
+                property: None,
+                acceptance: None,
+            },
+            density: serde_json::json!({}),
+            performance: None,
+            agent: None,
+            exemptions: None,
+        }
+    }
+
     fn chains(id: &str) -> Vec<Vec<Step>> {
         match plan_for(
             &layer(id),
+            Path::new("/r"),
+            &stub_cfg(),
             Path::new("/r"),
             &Base::unused(),
             &Filters::default(),
@@ -306,13 +340,20 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn the_shipped_test_commands_share_one_coverage_run() {
         let layers: Vec<config::Layer> = ["unit", "integration", "coverage", "property"]
             .into_iter()
             .map(layer)
             .collect();
         let enabled: Vec<&config::Layer> = layers.iter().collect();
-        let tests = TestCommands::new(&enabled, Path::new("/r"), &Filters::default());
+        let tests = TestCommands::new(
+            &enabled,
+            Path::new("/r"),
+            &stub_cfg(),
+            Path::new("/r"),
+            &Filters::default(),
+        );
         assert!(tests.coverage_in_range);
         assert!(
             credit::coverage_grants_credit(&tests.coverage),
@@ -332,7 +373,13 @@ mod tests {
             .copied()
             .filter(|l| l.id != "coverage")
             .collect();
-        let tests = TestCommands::new(&unit_only, Path::new("/r"), &Filters::default());
+        let tests = TestCommands::new(
+            &unit_only,
+            Path::new("/r"),
+            &stub_cfg(),
+            Path::new("/r"),
+            &Filters::default(),
+        );
         assert!(!tests.coverage_in_range);
         assert!(tests.coverage.is_empty());
         assert_eq!(tests.shared_from("integration"), Some("unit"));
@@ -397,8 +444,8 @@ mod tests {
             run("unit", Outcome::Passed),
             run("doc", Outcome::ToolMissing),
         ];
-        assert_eq!(ran_commands(&runs, false, &[("unit", "coverage")]), 1);
-        assert_eq!(ran_commands(&runs, true, &[]), 3);
+        assert_eq!(ran_commands(&runs, &[("unit", "coverage")]), 1);
+        assert_eq!(ran_commands(&runs, &[]), 2);
         let layers: Vec<config::Layer> =
             ["coverage", "unit", "doc"].into_iter().map(layer).collect();
         let enabled: Vec<&config::Layer> = layers.iter().collect();
@@ -428,15 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn a_judged_laws_layer_is_covered_without_a_command() {
+        let runs = [run("unit", Outcome::Passed)];
+        let layers: Vec<config::Layer> = ["unit", "laws"].into_iter().map(layer).collect();
+        let enabled: Vec<&config::Layer> = layers.iter().collect();
+        assert_eq!(ran_commands(&runs, &[]), 1);
+        assert_eq!(
+            command_count(1, &enabled, &runs, true, 0, &[]),
+            (
+                "count: 1 command(s) ran; 2 of 2 enabled layer(s) at tier <= 0 ran one; laws judged in-process, no command".to_string(),
+                false
+            )
+        );
+        assert_eq!(
+            command_count(1, &enabled, &runs, false, 0, &[]),
+            (
+                "count: 1 command(s) ran; 1 of 2 enabled layer(s) at tier <= 0 ran one; none ran for: laws".to_string(),
+                true
+            )
+        );
+    }
+
+    #[test]
     fn the_mutation_diff_uses_merge_base_and_the_report_dir() {
         let report = Path::new("/work/target/rust-tops");
         let base = Base::Found {
             source: steps::BaseSource::Flag,
             name: "origin/trunk".to_string(),
         };
-        let Some(Plan::Mutation(plan)) =
-            plan_for(&layer("mutation"), report, &base, &Filters::default())
-        else {
+        let Some(Plan::Mutation(plan)) = plan_for(
+            &layer("mutation"),
+            Path::new("/w"),
+            &stub_cfg(),
+            report,
+            &base,
+            &Filters::default(),
+        ) else {
             panic!("mutation has no plan");
         };
         assert_eq!(plan.diff_path, report.join("rust-tops.diff"));
@@ -494,8 +568,10 @@ mod tests {
                 plan_for(
                     &layer(id),
                     Path::new("/r"),
+                    &stub_cfg(),
+                    Path::new("/r"),
                     &Base::unused(),
-                    &Filters::default()
+                    &Filters::default(),
                 )
                 .is_none(),
                 "{id}"
@@ -539,10 +615,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fault_the_run_already_printed_is_announced() {
-        let said = super::Fault::announced("said".to_string());
-        assert!(said.announced && !said.config);
-        assert!(!super::Fault::env(anyhow::anyhow!("x")).announced);
-        assert!(!super::Fault::config(anyhow::anyhow!("x")).announced);
+    fn a_config_fault_is_marked_and_an_environment_fault_is_not() {
+        let config = super::Fault::config(anyhow::anyhow!("bad key"));
+        assert!(config.config);
+        assert_eq!(config.error.to_string(), "bad key");
+        assert!(!super::Fault::env(anyhow::anyhow!("x")).config);
     }
 }

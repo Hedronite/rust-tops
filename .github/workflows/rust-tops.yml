@@ -19,7 +19,7 @@
 #   7. Do not put --fail-under-lines in this floor. Coverage floors live
 #      in rust-tops.yaml by class. Record the LCOV; assert it is nonempty.
 #
-# Bend jobs below are instance gates on this repo. They are not part of the
+# lean-spec below is an instance gate on this repo. It is not part of the
 # drop-in floor (config/drop-in/rust-tops.yml stays tag-pinned).
 name: rust-tops
 
@@ -269,93 +269,25 @@ jobs:
           path: target/crap.json
           if-no-files-found: error
 
-  # Required when branch protection lists it. Wall time on a cold
-  # `bend PROOF.bend --verdict` was 21.87s (see bend-verdict), under 5 min.
-  bend-proof:
+  # The Lean spec and the two corpora it writes: type-check, banned tokens,
+  # theorem statements, and a byte compare. Not a required check.
+  lean-spec:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bend
-      # Best-effort only, not a control. Hosted runners reject unshare -rn
-      # with uid_map EPERM. The proof exit code is the gate either way.
-      - name: Proof
-        run: |
-          if unshare -rn true >/dev/null 2>&1; then
-            echo "bend-proof: unshare -rn succeeded; best-effort, not a control" >&2
-            unshare -rn -- "$GITHUB_WORKSPACE/scripts/bend-proof-ci.sh"
-          else
-            echo "bend-proof: unshare -rn unavailable; best-effort, not a control" >&2
-            "$GITHUB_WORKSPACE/scripts/bend-proof-ci.sh"
-          fi
-
-  # Required: cold wall time 21.87s on this pack, under Evan's 5 min line.
-  bend-verdict:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Install GNU time and zstd
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends time zstd
-      - uses: ./.github/actions/setup-bend
-      # Cache key is the lock's Lean version and sha256. Token stays
-      # contents:read; actions/cache v6.1.0 allows a read-only save.
-      # fetch-lean.sh sha256-checks the archive after every restore.
+      # A cached archive that fails its pin is refused.
+      - run: scripts/test-fetch-lean.sh
       - uses: ./.github/actions/setup-lean
-      - name: Verdict
-        shell: bash
-        run: |
-          set -euo pipefail
-          scripts/bend-verdict-step.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: verdict-timing
-          path: VERDICT-TIMING.md
-          if-no-files-found: error
-
-  # Permanently non-required (Evan, 2026-10-18). Never add this id to branch protection.
-  bend-proof-macos:
-    if: github.event_name == 'pull_request'
-    runs-on: macos-15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bend
-      - name: Proof
-        run: scripts/bend-proof-ci.sh
-
-  bend-gate-matrix:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Install GNU time and zstd
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends time zstd
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # 2026-10-16
-        with:
-          toolchain: 1.99.1
-      - uses: ./.github/actions/setup-bend
-      - uses: ./.github/actions/setup-lean
-      - name: Mutation matrix
-        run: scripts/test-bend-gate.sh
-      # The pinned Bend (setup-bend) judges cargo-tops' case file for a
-      # refusing repo and for a fresh `init` of every class, which must pass.
-      - name: Laws layer on an adopter
-        run: cargo test -p cargo-tops --locked --test laws_gate -- --ignored
+      - run: scripts/lean-spec-check.sh
 
   # Runs this repository's own gate: every enabled layer at tier <= 1 in
   # rust-tops.yaml, laws included. Not a --dry-run. fetch-depth: 0 because
   # the mutation layer diffs against the base branch, which --base names
   # (a gate with no base fails under CI). cargo-tops is built from
-  # this checkout, so the gate under test is the one on this commit. Bend is
-  # not preinstalled: the laws layer fetches it by laws/bend.lock, as it
-  # does on an adopter.
+  # this checkout, so the gate under test is the one on this commit. The
+  # laws layer is judged inside cargo-tops, as it is on an adopter.
   tops-gate:
     runs-on: ubuntu-24.04
     steps:

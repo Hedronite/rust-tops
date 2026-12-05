@@ -217,7 +217,7 @@ layers:
   -
     enabled: false
     id: "laws"
-    runner: "bend"
+    runner: "cargo-tops"
     scope: "workspace"
     tier: 0
 performance:

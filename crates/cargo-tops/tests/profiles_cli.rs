@@ -36,6 +36,14 @@ fn cargo_tops(args: &[&str], path: &Path) -> (Output, String) {
 }
 
 fn init(class: &str, repo: &Path) -> Value {
+    // `init` writes the strict table itself, so the crate exists before it runs.
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    fs::write(repo.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write manifest");
     let (out, text) = cargo_tops(&["init", "--class", class, "--name", "fixture"], repo);
     assert!(out.status.success(), "init {class}: {text}");
     read_yaml(repo)

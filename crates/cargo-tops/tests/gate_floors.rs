@@ -6,6 +6,8 @@
 //! summary and the CRAP report the test put in the fixture's `reports/`, so
 //! each test states the numbers the gate judges. Only the coverage and crap
 //! layers are on.
+#[path = "support/lints.rs"]
+mod lints;
 mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -202,6 +204,9 @@ fn crap(fixture: &Fixture, entries: &[(&str, &str, f64)]) {
 }
 
 fn tops(fixture: &Fixture, args: &[&str]) -> (Option<i32>, String) {
+    if !args.contains(&"init") {
+        lints::write_strict_table(&fixture.repo);
+    }
     let path = stub_path(fixture);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(args)
@@ -228,6 +233,7 @@ fn stub_path(fixture: &Fixture) -> std::ffi::OsString {
 }
 
 fn gate(fixture: &Fixture) -> (Option<i32>, String) {
+    lints::write_strict_table(&fixture.repo);
     tops(fixture, &["gate"])
 }
 
@@ -567,6 +573,7 @@ fn a_report_that_is_missing_or_not_json_fails_and_a_failed_run_is_not_judged() {
 }
 
 fn tops_failing(fixture: &Fixture, pattern: &str) -> (Option<i32>, String) {
+    lints::write_strict_table(&fixture.repo);
     let path = stub_path(fixture);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["gate", "--path"])
@@ -691,6 +698,7 @@ fn a_failing_advisory_check_fails_security_advisory() {
 /// `gate`, with the cargo stub logging every argv to `log` and failing the
 /// argv that contains `fail`.
 fn tops_with_log(fixture: &Fixture, log: &Path, fail: Option<&str>) -> (Option<i32>, String) {
+    lints::write_strict_table(&fixture.repo);
     fs::remove_file(log).ok();
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .arg("gate")

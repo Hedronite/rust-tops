@@ -9,5 +9,6 @@ wrote {path}/.cargo/mutants.toml
 wrote {path}/.cargo-crap.toml
 wrote {path}/deny.toml
 wrote {path}/.github/workflows/rust-tops.yml
+note: {path}/Cargo.toml gained 41 strict lint row(s) in [lints]
 initialized rust-tops for golden-crate (no-std-embedded) in {path}
 next: cargo tops check && cargo tops gate

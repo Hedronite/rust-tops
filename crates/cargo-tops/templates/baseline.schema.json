@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/Hedronite/rust-tops/v0.5.0/schema/baseline.schema.json",
+  "$id": "https://raw.githubusercontent.com/Hedronite/rust-tops/v0.6.0/schema/baseline.schema.json",
   "title": "Rust-TOPS Baseline v2 debt ledger",
   "description": "rust-tops-baseline.json: what one crate has over the line today (PROTOCOL.md section 16.1). Keys are sorted, one entry per line, with no line numbers; cargo tops baseline --check holds that form, which this schema does not express.",
   "type": "object",
@@ -32,12 +32,14 @@
       }
     },
     "lints": {
-      "description": "Reserved; no gate reads it in 1.5.0.",
-      "type": "object"
+      "description": "<rel-file>::<lint> to diagnostic count under the lint ratchet. Omitted before adoption; {} when zero debt.",
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
     },
     "suppressions": {
-      "description": "Reserved; no gate reads it in 1.5.0.",
-      "type": "object"
+      "description": "Suppression census debt: allow/expect/mutants/skip and crap exclude keys. Omitted before adoption; {} when zero.",
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
     },
     "exemptions": {
       "description": "Reserved; no gate reads it in 1.5.0.",
@@ -52,7 +54,7 @@
         "required": ["kind", "key", "from", "to", "reason", "owner", "date"],
         "properties": {
           "kind": {
-            "description": "The ledger object the key is in: functions, coverage, or coverage.files.",
+            "description": "The ledger object the key is in: functions, coverage, coverage.files, lints, or suppressions.",
             "type": "string",
             "minLength": 1
           },

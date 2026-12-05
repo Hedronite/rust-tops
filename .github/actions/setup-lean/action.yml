@@ -12,7 +12,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        lock="$GITHUB_WORKSPACE/laws/bend.lock"
+        lock="$GITHUB_WORKSPACE/spec/lean.lock"
         read_key() {
           awk -v key="$1" '
             $0 == "[lean.linux-x64]" { in_s = 1; next }

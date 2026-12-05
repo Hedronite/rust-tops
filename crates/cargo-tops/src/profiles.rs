@@ -1,6 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 pub(crate) const AGENTS_MD: &str = include_str!("../templates/AGENTS.md");
 pub(crate) const CLIPPY_TOML: &str = include_str!("../templates/drop-in/clippy.toml");
+pub(crate) const TOPS_STRICT: &str = include_str!("../templates/lints/tops-strict.toml");
+
+/// Whether `[lib]`-only lints of tops-strict apply to this class.
+pub(crate) fn library_only(class: &str) -> bool {
+    !matches!(class, "binary-cli" | "binary-service" | "workspace-root")
+}
 
 /// `clippy.toml` for `class`. Binaries set `avoid-breaking-exported-api` to
 /// false because that is the file clippy reads. Libraries keep clippy's default.
@@ -85,11 +91,14 @@ const JOB_FUZZ: &str = include_str!("../templates/drop-in/jobs/fuzz.yml");
 const JOB_MIRI: &str = include_str!("../templates/drop-in/jobs/miri.yml");
 const JOB_KANI: &str = include_str!("../templates/drop-in/jobs/kani.yml");
 const JOB_CALLGRIND: &str = include_str!("../templates/drop-in/jobs/callgrind.yml");
-pub(crate) const LAWS_BEND: &str = include_str!("../templates/LAWS.bend");
-pub(crate) const BEND_LOCK: &str = include_str!("../templates/bend.lock");
+/// Byte copy of `conformance/laws.json`, which `spec/Gen.lean` writes: the
+/// verdict table the `laws` layer judges against.
+pub(crate) const LAWS_JSON: &str = include_str!("../templates/laws.json");
+/// The SHA-256 of [`LAWS_JSON`], in hex, as `scripts/lean-spec-check.sh`
+/// writes it: `cases.json` names the table it was judged against.
+pub(crate) const LAWS_SHA256: &str = include_str!("../templates/laws.json.sha256");
 /// `rust-tops.lock`, the tool pins `init` writes at the crate root.
 pub(crate) const LOCK_TEMPLATE: &str = include_str!("../templates/rust-tops.lock.example");
-pub(crate) const FETCH_BEND_SH: &str = include_str!("../templates/fetch-bend.sh");
 
 /// Byte copy of `schema/rust-tops.schema.json`; `cargo tops check` validates
 /// against it (`cargo package` ships `templates/`, not the workspace `schema/`).
@@ -151,7 +160,16 @@ pub(crate) fn profile_yaml(
 mod tests {
     use std::path::Path;
 
-    use super::{BEND_LOCK, FETCH_BEND_SH, LAWS_BEND, SCHEMA_JSON};
+    use super::{LAWS_JSON, LAWS_SHA256, SCHEMA_JSON};
+
+    #[test]
+    fn library_only_follows_class_templates() {
+        assert!(super::library_only("library-core"));
+        assert!(super::library_only("ffi-bridge"));
+        assert!(!super::library_only("binary-cli"));
+        assert!(!super::library_only("binary-service"));
+        assert!(!super::library_only("workspace-root"));
+    }
 
     #[test]
     fn binary_clippy_toml_sets_avoid_breaking_exported_api_false() {
@@ -188,7 +206,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("cannot read {}: {err}", source.display()));
         assert_eq!(
             template, body,
-            "bend-gate: template drift ({workspace_rel} != crates/cargo-tops/templates/{template_name})"
+            "template drift ({workspace_rel} != crates/cargo-tops/templates/{template_name})"
         );
     }
 
@@ -338,13 +356,13 @@ mod tests {
     }
 
     #[test]
-    fn laws_bend_matches_pack() {
-        expect_vendored(LAWS_BEND, "laws/LAWS.bend", "LAWS.bend");
-    }
-
-    #[test]
-    fn bend_lock_matches_pack() {
-        expect_vendored(BEND_LOCK, "laws/bend.lock", "bend.lock");
+    fn laws_table_matches_the_corpus() {
+        expect_vendored(LAWS_JSON, "conformance/laws.json", "laws.json");
+        expect_vendored(
+            LAWS_SHA256,
+            "conformance/laws.json.sha256",
+            "laws.json.sha256",
+        );
     }
 
     #[test]
@@ -354,10 +372,5 @@ mod tests {
             "schema/rust-tops.schema.json",
             "rust-tops.schema.json",
         );
-    }
-
-    #[test]
-    fn fetch_bend_matches_script() {
-        expect_vendored(FETCH_BEND_SH, "scripts/fetch-bend.sh", "fetch-bend.sh");
     }
 }

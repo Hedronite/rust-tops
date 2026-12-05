@@ -18,12 +18,6 @@ use crate::mutation::{self, Outcomes};
 use crate::steps::{self, Base, Kind, MutationPlan, Step};
 use crate::{laws, TOOL_LOCK};
 
-/// What the laws layer needs before any work starts.
-pub(crate) struct Prepared {
-    /// The pinned Bend, when the laws layer is on and this is not a dry run.
-    pub(crate) judge: Option<laws::Judge>,
-}
-
 /// When a layer's commands began, as wall time and as a stopwatch.
 struct Clock {
     began: SystemTime,
@@ -62,20 +56,6 @@ pub(crate) struct Executed<'a> {
     /// What `cargo mutants` left in this run's `outcomes.json`: `None` when it
     /// did not finish, `Err` when the file is not the shape [`mutation`] reads.
     pub(crate) found: Option<Result<Outcomes, String>>,
-}
-
-/// The pinned Bend is fetched first: a missing Bend fails before any work.
-pub(crate) fn prepare(dir: &Path, plan: &GatePlan<'_>, mode: Mode) -> Result<Prepared, Fault> {
-    if !plan.laws_on || mode == Mode::DryRun {
-        return Ok(Prepared { judge: None });
-    }
-    match laws::ensure_bend(dir) {
-        Ok(judge) => Ok(Prepared { judge: Some(judge) }),
-        Err(msg) => {
-            println!("\nfail: {msg}");
-            Err(Fault::announced(msg))
-        }
-    }
 }
 
 /// `cargo` subcommands that have no `--version` of their own.
@@ -155,6 +135,9 @@ pub(crate) fn run<'a>(dir: &Path, plan: &GatePlan<'a>, mode: Mode) -> Result<Exe
         asked: HashMap::new(),
     };
     for warning in &plan.pin_warnings {
+        println!("{warning}");
+    }
+    if let Some(warning) = laws::retired_runner(plan.enabled.iter().copied()) {
         println!("{warning}");
     }
     for unit in &plan.units {
@@ -328,17 +311,12 @@ impl<'a> Runner<'_, 'a> {
         Ok(())
     }
 
-    /// A dry run names what the laws layer would run.
+    /// A dry run names what the laws layer would do.
     fn list_laws(&self) {
         if self.plan.laws_on {
             println!(
-                "\n==> [laws] sh {} (only if Bend from {} is not installed)",
-                laws::FETCH,
-                laws::LOCK
-            );
-            println!(
-                "\n==> [laws] bend {}/cases.bend",
-                laws::report_display(self.dir)
+                "\n==> [laws] {} judges the cases; no command runs",
+                laws::JUDGE
             );
         }
     }
@@ -732,7 +710,7 @@ mod tests {
             ["cargo", "--version"]
         );
         assert_eq!(version_ask("cargo", None), ["cargo", "--version"]);
-        assert_eq!(version_ask("bend", Some("run")), ["bend", "--version"]);
+        assert_eq!(version_ask("nu", Some("run")), ["nu", "--version"]);
     }
 
     fn timing(layer: &str, seconds: f64) -> Timing {

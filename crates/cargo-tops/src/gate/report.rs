@@ -205,9 +205,7 @@ pub(crate) fn fault(
     plan: Option<&GatePlan<'_>>,
     fault: &Fault,
 ) -> ExitCode {
-    if !fault.announced {
-        eprintln!("error: {:#}", fault.error);
-    }
+    eprintln!("error: {:#}", fault.error);
     emit(&Parts {
         dir,
         cfg,
@@ -371,11 +369,19 @@ fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
             }
         }
     }
-    if let Some(warnings) = parts
+    let mut warnings: Vec<String> = parts
         .plan
-        .map(|p| &p.pin_warnings)
-        .filter(|w| !w.is_empty())
-    {
+        .map(|p| p.pin_warnings.clone())
+        .unwrap_or_default();
+    let layers = parts
+        .cfg
+        .map(|cfg| cfg.layers.as_slice())
+        .unwrap_or_default();
+    warnings.extend(laws::retired_runner(layers).map(str::to_string));
+    if let Some(judged) = parts.judged {
+        warnings.extend(judged.measured.ledger_warnings.iter().cloned());
+    }
+    if !warnings.is_empty() {
         doc.insert("warnings".into(), json!(warnings));
     }
 }
@@ -452,6 +458,11 @@ fn judged_numbers(parts: &Parts<'_>, id: &str) -> Option<Value> {
             .as_ref()
             .map(CoverageNumbers::to_json),
         "crap" => judged.measured.crap.as_ref().map(CrapNumbers::to_json),
+        "static-lint" => judged
+            .measured
+            .static_lint
+            .as_ref()
+            .map(crate::lint_ratchet::StaticLintNumbers::to_json),
         "mutation" => judged
             .survivors
             .as_ref()
@@ -549,18 +560,17 @@ fn put_judged(entry: &mut Map<String, Value>, key: &str, value: Value) {
     }
 }
 
+/// The laws layer runs no command, so its `argv` is empty. Its version is the
+/// judge's, once it has judged.
 fn laws_row(parts: &Parts<'_>, tier: u8) -> Map<String, Value> {
-    let argv = vec![vec![
-        "bend".to_string(),
-        parts.report_dir.join("cases.bend").display().to_string(),
-    ]];
     let verdict = judge::laws_verdict(parts.judged);
-    let Some(judged) = parts.judged.filter(|judged| judged.bend_ran) else {
-        return row("laws", tier, verdict, &argv, 0.0, None);
-    };
-    let cases = read_cases(&parts.report_dir);
-    let version = cases.as_ref().and_then(|cases| cases.get("bend")?.as_str());
-    row("laws", tier, verdict, &argv, judged.laws_seconds, version)
+    let (seconds, version) = parts
+        .judged
+        .filter(|judged| judged.judged)
+        .map_or((0.0, None), |judged| {
+            (judged.laws_seconds, Some(laws::JUDGE))
+        });
+    row("laws", tier, verdict, &[], seconds, version)
 }
 
 fn read_cases(report_dir: &Path) -> Option<Value> {
@@ -571,7 +581,7 @@ fn read_cases(report_dir: &Path) -> Option<Value> {
 /// Without a `cases.json` from this gate there are none to show.
 fn law_rows(parts: &Parts<'_>) -> (Vec<Value>, usize, Option<usize>) {
     let total = parts.judged.map(|judged| judged.law_total);
-    let ran = parts.judged.is_some_and(|judged| judged.bend_ran);
+    let ran = parts.judged.is_some_and(|judged| judged.judged);
     let cases = ran.then(|| read_cases(&parts.report_dir)).flatten();
     let Some(list) = cases
         .as_ref()
@@ -617,12 +627,47 @@ mod tests {
             vacuous,
             measured: floors::Judged::default(),
             laws_seconds: 0.0,
-            bend_ran: true,
+            judged: true,
             laws_failed: false,
             environment: false,
             law_total: 0,
             survivors: None,
         }
+    }
+
+    #[test]
+    fn judged_numbers_includes_static_lint_debt_counts() {
+        use super::judged_numbers;
+        use crate::lint_ratchet::StaticLintNumbers;
+
+        let mut judged = judged_with(0, 0);
+        judged.measured.static_lint = Some(StaticLintNumbers {
+            lint_keys: 4,
+            suppression_keys: 2,
+            lint_problems: 1,
+            suppression_problems: 0,
+            warnings: vec!["warn".into()],
+        });
+        let parts = super::Parts {
+            dir: std::path::Path::new("."),
+            cfg: None,
+            opts: super::super::Options {
+                max_tier: 1,
+                mode: super::super::Mode::Run,
+            },
+            kind: super::Kind::Pass,
+            enforced: true,
+            error: None,
+            plan: None,
+            done: None,
+            judged: Some(&judged),
+            report_dir: std::path::PathBuf::from("target/rust-tops"),
+        };
+        let nums = judged_numbers(&parts, "static-lint").expect("numbers");
+        assert_eq!(nums.get("lints"), Some(&serde_json::json!(4)));
+        assert_eq!(nums.get("suppressions"), Some(&serde_json::json!(2)));
+        assert_eq!(nums.get("lint_problems"), Some(&serde_json::json!(1)));
+        assert!(judged_numbers(&parts, "coverage").is_none());
     }
 
     #[test]

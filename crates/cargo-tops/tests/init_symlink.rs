@@ -6,7 +6,7 @@
 //! `init` runs is refused too, not followed.
 #![cfg(unix)]
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,13 +145,20 @@ fn a_regular_file_is_skipped_or_rewritten_with_force() {
         fs::read_to_string(repo.join("AGENTS.md")).expect("read"),
         template("AGENTS.md")
     );
-    let script = repo.join("scripts/fetch-bend.sh");
-    assert_eq!(
-        fs::read_to_string(&script).expect("read"),
-        template("fetch-bend.sh")
-    );
-    let mode = fs::metadata(&script).expect("stat").permissions().mode();
-    assert_eq!(mode & 0o777, 0o755, "{text}");
+    // `--laws` turns the layer on in the instance and adds no file.
+    let yaml = fs::read_to_string(repo.join("rust-tops.yaml")).expect("read");
+    let doc: serde_json::Value = serde_saphyr::from_str(&yaml).expect("yaml");
+    let laws = doc
+        .pointer("/layers")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|layers| {
+            layers
+                .iter()
+                .find(|layer| layer.pointer("/id") == Some(&"laws".into()))
+        })
+        .expect("a laws layer");
+    assert_eq!(laws.pointer("/enabled"), Some(&true.into()), "{text}");
+    assert!(!repo.join("scripts").exists(), "{text}");
 }
 
 #[test]

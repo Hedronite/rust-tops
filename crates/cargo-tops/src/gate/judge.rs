@@ -6,14 +6,14 @@ use std::time::Instant;
 
 use std::fmt::Write as _;
 
-use super::execute::{Executed, Prepared};
+use super::execute::Executed;
 use super::plan::GatePlan;
 use super::{Fault, Mode};
 use crate::config::{self, TopsConfig};
 use crate::facts::{self, Outcome, Run};
 use crate::mutation::Ledger;
 use crate::scope::crate_root;
-use crate::{config_path, exemptions, floors, laws, mutation, profiles, steps};
+use crate::{config_path, exemptions, floors, laws, mutation, steps};
 
 /// What the judging found.
 pub(crate) struct Judgement {
@@ -23,17 +23,18 @@ pub(crate) struct Judgement {
     pub(crate) evaluated: String,
     /// The `count:` line.
     pub(crate) count: String,
-    /// Commands that ran: a missing tool ran none, `bend` is one.
+    /// Commands that ran: a missing tool ran none, and the laws layer runs none.
     pub(crate) commands: usize,
     pub(crate) vacuous: usize,
     /// The numbers the coverage floors and the CRAP ratchet judged.
     pub(crate) measured: floors::Judged,
     pub(crate) laws_seconds: f64,
-    pub(crate) bend_ran: bool,
+    /// Whether this gate judged the laws.
+    pub(crate) judged: bool,
     pub(crate) laws_failed: bool,
     /// A command's tool was missing: the verdict rests on the environment.
     pub(crate) environment: bool,
-    /// The laws in the pack, checked or not.
+    /// The laws in the table, checked or not.
     pub(crate) law_total: usize,
     /// The survivors `cargo mutants` left, sorted by the records that cover
     /// them, when it finished.
@@ -46,6 +47,7 @@ impl Judgement {
         match id {
             "coverage" => self.measured.coverage_problems > 0,
             "crap" => self.measured.crap_problems > 0,
+            "static-lint" => self.measured.static_lint_problems > 0,
             "mutation" => self
                 .survivors
                 .as_ref()
@@ -72,16 +74,9 @@ struct Inputs<'p, 'a> {
 /// What the laws layer did.
 struct LawsOutcome {
     evaluated: String,
-    ran: bool,
+    judged: bool,
     failed: bool,
     seconds: f64,
-}
-
-/// The laws in the adopter's pack, or in the one this release ships.
-fn law_total(dir: &Path) -> usize {
-    fs::read_to_string(dir.join(laws::PACK))
-        .map(|pack| facts::pack_law_count(&pack))
-        .unwrap_or_else(|_| facts::pack_law_count(profiles::LAWS_BEND))
 }
 
 /// Judge `done`. A dry run judges nothing: it is never a pass.
@@ -90,10 +85,9 @@ pub(crate) fn judge(
     cfg: &TopsConfig,
     plan: &GatePlan<'_>,
     done: &Executed<'_>,
-    prepared: Prepared,
     mode: Mode,
 ) -> Result<Judgement, Fault> {
-    let total = law_total(dir);
+    let total = laws::law_total();
     if mode == Mode::DryRun {
         return Ok(dry_judgement(cfg, plan, done, total));
     }
@@ -108,11 +102,14 @@ pub(crate) fn judge(
     // The coverage floors and the CRAP ratchet, on the reports just written.
     let measured = floors::judge(dir, cfg, &done.runs, &plan.report);
     failed.extend(measured.problems.iter().cloned());
+    for warning in &measured.ledger_warnings {
+        println!("warning: {warning}");
+    }
     add_expired(cfg, &mut failed);
     if let Some(problem) = cfg.expired_advisory(&exemptions::today()) {
         failed.push(problem);
     }
-    let laws = judge_laws(&inputs, prepared, total, &mut failed)?;
+    let laws = judge_laws(&inputs, total, &mut failed)?;
     Ok(finish(&inputs, failed, measured, laws, total, survivors))
 }
 
@@ -202,13 +199,13 @@ fn dry_judgement(
     }
     Judgement {
         failed,
-        evaluated: format!("laws evaluated: 0/{total} (dry run: bend did not run)"),
+        evaluated: format!("laws evaluated: 0/{total} (dry run: no law was judged)"),
         count,
         commands: 0,
         vacuous: 0,
         measured: floors::Judged::default(),
         laws_seconds: 0.0,
-        bend_ran: false,
+        judged: false,
         laws_failed: false,
         environment: false,
         law_total: total,
@@ -245,7 +242,7 @@ fn finish(
     let (plan, done) = (inputs.plan, inputs.done);
     // The `count:` line, `ok:` line and closing `fail:` line say the same
     // number: commands that ran.
-    let commands = ran_commands(&done.runs, laws.ran, &done.shared);
+    let commands = ran_commands(&done.runs, &done.shared);
     let vacuous = done
         .runs
         .iter()
@@ -255,7 +252,7 @@ fn finish(
         commands,
         &plan.enabled,
         &done.runs,
-        laws.ran,
+        laws.judged,
         plan.max_tier,
         &done.shared,
     );
@@ -270,7 +267,7 @@ fn finish(
         vacuous,
         measured,
         laws_seconds: laws.seconds,
-        bend_ran: laws.ran,
+        judged: laws.judged,
         laws_failed: laws.failed,
         environment: done.runs.iter().any(|run| run.outcome.lacks_tool()),
         law_total,
@@ -306,9 +303,9 @@ pub(crate) fn unreached_verdict() -> &'static str {
     "not-run"
 }
 
-/// The verdict of the laws layer: `not-run` when `bend` did not run.
+/// The verdict of the laws layer: `not-run` unless this gate judged it.
 pub(crate) fn laws_verdict(judged: Option<&Judgement>) -> &'static str {
-    match judged.filter(|judged| judged.bend_ran) {
+    match judged.filter(|judged| judged.judged) {
         None => "not-run",
         Some(judged) if judged.laws_failed => "fail",
         Some(_) => "pass",
@@ -382,52 +379,46 @@ fn laws_ctx<'i>(inputs: &Inputs<'i, '_>) -> facts::Ctx<'i> {
     }
 }
 
-/// The laws layer: `bend` on the reports the other layers wrote.
+/// The laws layer: the cases chosen from the reports the other layers wrote,
+/// judged in this process.
 fn judge_laws(
     inputs: &Inputs<'_, '_>,
-    prepared: Prepared,
     total: usize,
     failed: &mut Vec<String>,
 ) -> Result<LawsOutcome, Fault> {
-    let Some(judge) = prepared.judge else {
+    if !inputs.plan.laws_on {
         return Ok(LawsOutcome {
             evaluated: format!("laws evaluated: 0/{total} (laws layer off)"),
-            ran: false,
+            judged: false,
             failed: false,
             seconds: 0.0,
         });
-    };
+    }
     let cases = inputs.plan.report.join("cases.json");
     clear_cases(&cases)?;
     let ctx = laws_ctx(inputs);
     let clock = Instant::now();
-    let problems = laws::run(&judge, &ctx).map_err(Fault::env)?;
+    let problems = laws::run(&ctx).map_err(Fault::env)?;
     let seconds = clock.elapsed().as_secs_f64();
     let outcome_failed = !problems.is_empty();
     failed.extend(problems);
-    // `cases.json` was removed above, so one here means bend ran.
-    let report = laws_evaluated(&cases);
-    let (checked, of) = report.unwrap_or((0, total));
+    // `cases.json` was removed above, so this one is this run's.
+    let (checked, of) = laws_evaluated(&cases).unwrap_or((0, total));
     Ok(LawsOutcome {
         evaluated: format!("laws evaluated: {checked}/{of}"),
-        ran: report.is_some(),
+        judged: true,
         failed: outcome_failed,
         seconds,
     })
 }
 
-/// Commands that ran: each run whose tool was found, and `bend` once when it
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-/// judged the laws layer. A layer that took another layer's run ran none.
-pub(crate) fn ran_commands(runs: &[Run], bend_ran: bool, shared: &[(&str, &str)]) -> usize {
+/// Commands that ran: each run whose tool was found. A layer that took
+/// another layer's run ran none, and the laws layer runs none.
+pub(crate) fn ran_commands(runs: &[Run], shared: &[(&str, &str)]) -> usize {
     runs.iter()
         .filter(|run| !run.outcome.lacks_tool() && run.ran())
         .filter(|run| !shared.iter().any(|(layer, _)| *layer == run.layer))
         .count()
-        + usize::from(bend_ran)
 }
 
 /// The `count:` line, and whether it is short: an enabled layer in range
@@ -437,12 +428,13 @@ pub(crate) fn ran_commands(runs: &[Run], bend_ran: bool, shared: &[(&str, &str)]
     clippy::fn_params_excessive_bools,
     reason = "already in this crate when the strict table was turned on"
 )]
-/// short count fails the gate.
+/// short count fails the gate. The judged laws layer is covered without a
+/// command, and the line says so.
 pub(crate) fn command_count(
     ran: usize,
     enabled: &[&config::Layer],
     runs: &[Run],
-    bend_ran: bool,
+    laws_judged: bool,
     max_tier: u8,
     shared: &[(&str, &str)],
 ) -> (String, bool) {
@@ -450,7 +442,7 @@ pub(crate) fn command_count(
         .iter()
         .map(|layer| layer.id.as_str())
         .filter(|id| match *id {
-            "laws" => !bend_ran,
+            "laws" => !laws_judged,
             _ => !runs
                 .iter()
                 .any(|run| run.layer == *id && !run.outcome.lacks_tool() && run.ran()),
@@ -477,6 +469,9 @@ pub(crate) fn command_count(
             let _ = write!(line, "; {} took the {from} run", took.join(", "));
         }
     }
+    if laws_judged {
+        line.push_str("; laws judged in-process, no command");
+    }
     if none.is_empty() {
         (line, false)
     } else {
@@ -485,7 +480,7 @@ pub(crate) fn command_count(
 }
 
 /// `(checked, total)` from the `cases.json` the laws layer just wrote. A law
-/// is evaluated when `bend` got a case for it.
+/// is evaluated when it has a case to judge.
 pub(crate) fn laws_evaluated(cases: &Path) -> Option<(usize, usize)> {
     let raw = fs::read_to_string(cases).ok()?;
     let report: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -551,7 +546,7 @@ mod tests {
         let Err(fault) = clear_cases(&cases) else {
             panic!("a directory is not a report");
         };
-        assert!(!fault.config && !fault.announced);
+        assert!(!fault.config);
         assert!(
             format!("{:#}", fault.error).contains("remove"),
             "{:#}",
@@ -582,7 +577,7 @@ mod tests {
             vacuous: 0,
             measured: floors::Judged::default(),
             laws_seconds: 0.0,
-            bend_ran: false,
+            judged: false,
             laws_failed: false,
             environment: false,
             law_total: 0,
@@ -591,25 +586,49 @@ mod tests {
     }
 
     #[test]
-    fn the_laws_row_is_not_run_unless_bend_ran_and_then_pass_or_fail() {
+    fn missed_reports_only_the_static_lint_floor_when_it_has_problems() {
+        let mut judged = quiet();
+        assert!(!judged.missed("static-lint"));
+        judged.measured.static_lint_problems = 1;
+        assert!(judged.missed("static-lint"));
+        assert!(!judged.missed("coverage"));
+        judged.measured.static_lint_problems = 0;
+        assert!(!judged.missed("static-lint"));
+    }
+
+    #[test]
+    fn the_laws_row_is_not_run_until_the_laws_are_judged_and_then_pass_or_fail() {
         assert_eq!(laws_verdict(None), "not-run");
         assert_eq!(laws_verdict(Some(&quiet())), "not-run");
-        let failed_without_bend = Judgement {
+        let failed_but_not_judged = Judgement {
             laws_failed: true,
             ..quiet()
         };
-        assert_eq!(laws_verdict(Some(&failed_without_bend)), "not-run");
+        assert_eq!(laws_verdict(Some(&failed_but_not_judged)), "not-run");
         let passed = Judgement {
-            bend_ran: true,
+            judged: true,
             ..quiet()
         };
         assert_eq!(laws_verdict(Some(&passed)), "pass");
         let failed = Judgement {
-            bend_ran: true,
+            judged: true,
             laws_failed: true,
             ..quiet()
         };
         assert_eq!(laws_verdict(Some(&failed)), "fail");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_cases_file_is_removed_and_its_target_kept() {
+        let scratch = Scratch::new("cases-linked");
+        let target = scratch.0.join("kept.json");
+        let cases = scratch.0.join("cases.json");
+        fs::write(&target, "kept").expect("write");
+        std::os::unix::fs::symlink(&target, &cases).expect("symlink");
+        assert!(clear_cases(&cases).is_ok());
+        assert!(fs::symlink_metadata(&cases).is_err());
+        assert_eq!(fs::read_to_string(&target).expect("read"), "kept");
     }
 
     #[derive(serde::Deserialize)]
@@ -696,6 +715,23 @@ mod tests {
                 (0, 0, 0)
             }
         }
+    }
+
+    /// A regenerated corpus cannot move the core cases unseen. The digest is
+    /// that of `jq -S .cases conformance/tops_core.json`: keys sorted, two
+    /// spaces, and a final newline.
+    #[test]
+    fn the_core_cases_of_the_corpus_are_pinned() {
+        use sha2::{Digest, Sha256};
+        let raw = include_str!("../../../../conformance/tops_core.json");
+        let corpus: serde_json::Value = serde_json::from_str(raw).expect("parse tops_core.json");
+        let cases = corpus.get("cases").expect("a cases array");
+        assert_eq!(cases.as_array().map(Vec::len), Some(3_335));
+        let canonical = format!("{}\n", serde_json::to_string_pretty(cases).expect("json"));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(canonical.as_bytes())),
+            "f1ddf2d702813e4bd89a0151c4baf61f51c7c241574bbded8a796a99d8f6d8e2"
+        );
     }
 
     #[test]

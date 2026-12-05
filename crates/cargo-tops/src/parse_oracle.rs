@@ -104,7 +104,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .collect();
     assert_eq!(
         laws,
-        [serde_json::json!({"enabled": false, "id": "laws", "runner": "bend", "tier": 0})],
+        [serde_json::json!({"enabled": false, "id": "laws", "runner": "cargo-tops", "tier": 0})],
         "template must carry one disabled tier-0 laws layer"
     );
     layers.retain(|layer| layer["id"] != "laws");
@@ -206,7 +206,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .collect();
     assert_eq!(
         laws,
-        [serde_json::json!({"enabled": true, "id": "laws", "runner": "bend", "tier": 0})],
+        [serde_json::json!({"enabled": true, "id": "laws", "runner": "cargo-tops", "tier": 0})],
         "the kit must judge its own laws"
     );
     layers.retain(|layer| layer["id"] != "laws");
@@ -234,7 +234,17 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         reason = "already in this crate when the strict table was turned on"
     )]
     let tops_idx_203_16 = value["exemptions"].clone();
-    assert_eq!(tops_idx_203_16, serde_json::json!([]));
+    assert_eq!(
+        tops_idx_203_16,
+        serde_json::json!([{
+            "expires": "2027-06-01",
+            "layer": "crap",
+            "owner": "protocol",
+            "path": "src/main.rs",
+            "reason": "exhaustive CLI dispatch: one arm per subcommand, each arm one call or expression (PROTOCOL.md §2.2)",
+            "symbol": "run_project",
+        }])
+    );
     #[expect(
         clippy::indexing_slicing,
         reason = "already in this crate when the strict table was turned on"
@@ -326,6 +336,23 @@ fn workspace_instance_parses_to_pre_migration_config() {
 }
 
 const YAML11_BOOL_WORDS: &[&str] = &["yes", "no", "on", "off", "y", "n"];
+
+/// An instance written before the native judge still loads, and is the
+/// one that is warned.
+#[test]
+fn an_instance_naming_the_bend_runner_still_loads_and_is_warned() {
+    let kit = include_str!("../../../rust-tops.yaml");
+    let old = kit.replacen("runner: cargo-tops,", "runner: bend,", 1);
+    assert_ne!(old, kit);
+    let warned =
+        |label: &str, yaml: &str| crate::laws::retired_runner(&load_yaml(label, yaml).layers);
+    assert_eq!(warned("kit", kit), None);
+    let warning = warned("old kit", &old).expect("a warning");
+    assert!(
+        warning.contains("`runner: bend`, which is retired"),
+        "{warning}"
+    );
+}
 
 fn strict_bool_yaml() -> String {
     include_str!("../tests/golden/strict-bool/instance.yaml").to_string()
