@@ -127,6 +127,7 @@ struct DoctorArgs {
     /// Judge only the tools the enabled layers at or below this tier need
     #[arg(long, default_value_t = 1)]
     max_tier: u8,
+    /// Directory of the crate, or of the workspace root, to report on
     #[arg(long, default_value = ".")]
     path: PathBuf,
 }
@@ -195,9 +196,11 @@ Where more than one applies, 2 wins over 3, and 3 over 1.")]
     /// Report the toolchain, tool pins, base ref and agent-file links, writing nothing
     #[command(
         after_help = "Exit codes:\n  0  no finding\n  1  a repo finding, a pin that is not a version among them\n  \
-2  a config or usage finding\n  3  an environment finding: a tool a layer in range needs is missing \
-or at another version\n\
-Where more than one applies, 2 wins over 3, and 3 over 1."
+2  a usage finding, or an instance, lock, toolchain file or agent file that cannot be read\n  \
+3  an environment finding: the toolchain, or a tool a layer in range needs, is missing or at \
+another version, or `cargo metadata` cannot list the workspace\n\
+Where more than one applies, 2 wins over 3, and 3 over 1.\n\
+A toolchain the host lacks is reported, not installed."
     )]
     Doctor(DoctorArgs),
     /// Initialize, refresh, or check the Baseline v2 debt ledger (rust-tops-baseline.json)

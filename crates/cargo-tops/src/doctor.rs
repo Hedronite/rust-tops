@@ -7,15 +7,21 @@
 //!
 //! A tool is judged only when an enabled layer at or below `--max-tier` needs
 //! it, chosen as `lock --verify --max-tier` chooses, over the instance in the
-//! directory and every workspace member's. Every other pin is listed as
-//! `info`. A pin that is not a version is a `repo` finding whatever the tier.
-//! A directory with no instance at all is a `config` finding.
+//! directory and every workspace member's. Each instance is held to the
+//! nearest `rust-tops.lock`, from its directory up to the workspace root.
+//! Every other pin is listed as `info`. A pin that is not a version is a
+//! `repo` finding whatever the tier. A directory with no instance at all is a
+//! `config` finding.
+//!
+//! Nothing is written, outside the directory either: a toolchain the host
+//! lacks is reported, not installed.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{json, Value};
@@ -96,10 +102,10 @@ pub(crate) struct Request<'a> {
     pub(crate) max_tier: u8,
 }
 
-/// Which pins are held to their tools.
+/// Which pins of a lock are held to their tools.
 enum Selection {
     /// The tools the enabled layers up to the tier need, over every instance
-    /// that loaded.
+    /// that reads the lock and loaded.
     Needed(Vec<&'static str>),
     /// There are instances and none loads, so every pin is judged.
     Every,
@@ -107,10 +113,36 @@ enum Selection {
     Nothing,
 }
 
-/// What the instances `doctor` read say.
-struct Instances {
-    /// `gates.base_ref` of the instance in the directory itself.
-    base_ref: Option<String>,
+/// The workspace of the directory, as far as `cargo metadata` tells.
+struct Workspace {
+    /// The workspace root that holds the directory, or the directory itself.
+    top: PathBuf,
+    /// The other member directories with an instance, when the directory is
+    /// the root.
+    members: Vec<PathBuf>,
+    /// There is a workspace here and its members could not be listed.
+    unread: bool,
+}
+
+/// Each instance directory with its config, when that loads: the directory's
+/// own first.
+type Read = Vec<(PathBuf, Option<TopsConfig>)>;
+
+/// A lock and the instances that read it.
+struct Shared<'a> {
+    path: PathBuf,
+    users: Vec<Option<&'a TopsConfig>>,
+}
+
+/// A lock's pins and how they are judged.
+struct Pinned {
+    /// The lock, named from the directory.
+    name: String,
+    /// Where its tools are asked.
+    at: PathBuf,
+    good: BTreeMap<String, String>,
+    /// The keys whose pin is not a version.
+    bad: Vec<String>,
     tools: Selection,
 }
 
@@ -197,11 +229,12 @@ fn notes(all: &[Note]) -> Vec<Value> {
 
 /// `cargo tops doctor`.
 pub(crate) fn command(request: Request<'_>, format: Format) -> ExitCode {
-    let dir = request.dir;
-    let report = if dir.is_dir() {
-        examine(request, &mut lock::probe_in(dir))
-    } else {
-        not_a_directory(dir)
+    let report = match request.dir.canonicalize() {
+        Ok(dir) if dir.is_dir() => examine(Request {
+            dir: &dir,
+            ..request
+        }),
+        _ => not_a_directory(request.dir),
     };
     match format {
         Format::Text => println!("{}", report.text()),
@@ -221,124 +254,55 @@ fn not_a_directory(dir: &Path) -> Report {
     report
 }
 
-fn examine(request: Request<'_>, probe: &mut Probe<'_>) -> Report {
+/// Every check, on a directory named by its canonical path.
+fn examine(request: Request<'_>) -> Report {
     let Request {
         dir,
         base,
         max_tier,
     } = request;
     let mut report = Report::default();
-    let read = instances(dir, max_tier, probe, &mut report);
-    let pins = lock_file(dir, probe, &mut report);
-    toolchain(dir, &pins, probe, &mut report);
-    tool_pins(&pins, (&read.tools, max_tier), probe, &mut report);
-    base_ref(dir, (base, read.base_ref.as_deref()), &mut report);
-    shallow(probe, &mut report);
+    let mut probe = lock::probe_in(dir);
+    let workspace = workspace(dir, &mut probe, &mut report);
+    let read = instances(dir, &workspace, &mut report);
+    let pinned = locks(dir, &workspace.top, &read, &mut report)
+        .iter()
+        .map(|shared| pinned(dir, shared, (read.is_empty(), max_tier), &mut report))
+        .collect::<Vec<_>>();
+    toolchain(dir, &mut probe, &mut report);
+    for lock in &pinned {
+        agreement(lock, &mut report);
+    }
+    for lock in &pinned {
+        tool_pins(lock, max_tier, &mut report);
+    }
+    base_ref(dir, (base, own_base_ref(dir, &read)), &mut report);
+    shallow(&mut probe, &mut report);
     for rel in AGENT_FILES {
         file_links(dir, rel, &mut report);
     }
     report
 }
 
-/// The instance of `dir` and of every workspace member, judged together.
-fn instances(dir: &Path, tier: u8, probe: &mut Probe<'_>, report: &mut Report) -> Instances {
-    let own = crate::config_path(dir).exists();
-    let at = instance_dirs(dir, probe);
-    if at.is_empty() {
-        return no_instance(report);
-    }
-    let read: Vec<Option<TopsConfig>> = at.iter().map(|member| load(dir, member, report)).collect();
-    Instances {
-        base_ref: read
-            .first()
-            .filter(|_| own)
-            .and_then(Option::as_ref)
-            .and_then(|cfg| cfg.gates.base_ref.clone()),
-        tools: selection(&read, tier),
-    }
+/// `path` named from `from`: below it, or by as many `..` as reach it.
+fn shown(path: &Path, from: &Path) -> String {
+    let near = from
+        .ancestors()
+        .enumerate()
+        .find_map(|(up, base)| Some((up, path.strip_prefix(base).ok()?)));
+    let (up, rest) = near.unwrap_or((0, path));
+    format!("{}{}", "../".repeat(up), rest.display())
 }
 
-/// `dir` when it holds an instance, then each other member that does.
-fn instance_dirs(dir: &Path, probe: &mut Probe<'_>) -> Vec<PathBuf> {
-    let own = crate::config_path(dir).exists().then(|| dir.to_path_buf());
-    let here = dir.canonicalize().ok();
-    let others = members(dir, probe)
-        .into_iter()
-        .filter(|member| member.canonicalize().ok() != here);
-    own.into_iter().chain(others).collect()
+/// The workspace root and member manifests `cargo metadata` names, or why it
+/// named none. With `--no-deps` it resolves nothing and writes no lock file.
+fn metadata(probe: &mut Probe<'_>) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let out = probe(&["cargo", "metadata", "--format-version", "1", "--no-deps"])?;
+    read_metadata(&out).ok_or_else(|| "printed no workspace".to_string())
 }
 
-fn no_instance(report: &mut Report) -> Instances {
-    report.find(
-        "instance",
-        Class::Config,
-        "no rust-tops.yaml here or in a member of a workspace rooted here",
-        "run `cargo tops adopt` at the workspace root, or `cargo tops init` in the crate",
-    );
-    Instances {
-        base_ref: None,
-        tools: Selection::Nothing,
-    }
-}
-
-/// The union of what the instances that loaded need up to `tier`.
-fn selection(read: &[Option<TopsConfig>], tier: u8) -> Selection {
-    if read.iter().all(Option::is_none) {
-        return Selection::Every;
-    }
-    let layers = read
-        .iter()
-        .flatten()
-        .flat_map(|cfg| lock::layers_in_range(cfg, tier));
-    Selection::Needed(lock::tools_for(layers))
-}
-
-/// The instance of `member`, named from `dir`.
-fn load(dir: &Path, member: &Path, report: &mut Report) -> Option<TopsConfig> {
-    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let file = crate::config_path(member.strip_prefix(&root).unwrap_or(Path::new("")));
-    let loaded = crate::load_config(member).and_then(|cfg| crate::check(&cfg).map(|()| cfg));
-    match loaded {
-        Ok(cfg) => {
-            report.pass("instance", format!("{} loads", file.display()));
-            Some(cfg)
-        }
-        Err(err) => {
-            report.find(
-                "instance",
-                Class::Config,
-                format!("{err:#}"),
-                format!("correct {} until `cargo tops check` passes", file.display()),
-            );
-            None
-        }
-    }
-}
-
-/// The member directories holding an instance, when `dir` is the root of a
-/// Cargo workspace.
-fn members(dir: &Path, probe: &mut Probe<'_>) -> Vec<PathBuf> {
-    let Some((root, manifests)) = workspace(probe) else {
-        return Vec::new();
-    };
-    if dir.canonicalize().ok() != root.canonicalize().ok() {
-        return Vec::new();
-    }
-    let mut found: Vec<PathBuf> = manifests
-        .iter()
-        .filter_map(|manifest| manifest.parent())
-        .filter(|member| crate::config_path(member).exists())
-        .map(Path::to_path_buf)
-        .collect();
-    found.sort();
-    found
-}
-
-/// The workspace root and member manifests `cargo metadata` names. With
-/// `--no-deps` it resolves nothing and writes no lock file.
-fn workspace(probe: &mut Probe<'_>) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let out = probe(&["cargo", "metadata", "--format-version", "1", "--no-deps"]).ok()?;
-    let doc: Value = serde_json::from_str(&out).ok()?;
+fn read_metadata(out: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let doc: Value = serde_json::from_str(out).ok()?;
     let root = PathBuf::from(doc.get("workspace_root")?.as_str()?);
     let manifests = doc
         .get("packages")?
@@ -346,64 +310,258 @@ fn workspace(probe: &mut Probe<'_>) -> Option<(PathBuf, Vec<PathBuf>)> {
         .iter()
         .filter_map(|package| package.get("manifest_path")?.as_str().map(PathBuf::from))
         .collect();
-    Some((root, manifests))
+    Some((root.canonicalize().unwrap_or(root), manifests))
 }
 
-/// The pins of the lock that can be checked. Each one that cannot is a finding
-/// of its own, so one bad pin hides no other.
-fn lock_file(dir: &Path, probe: &mut Probe<'_>, report: &mut Report) -> BTreeMap<String, String> {
-    match fs::read_to_string(dir.join(TOOL_LOCK)) {
-        Ok(text) => lock_text(&text, probe, report),
+fn workspace(dir: &Path, probe: &mut Probe<'_>, report: &mut Report) -> Workspace {
+    match metadata(probe) {
+        Ok((root, manifests)) => Workspace {
+            members: if root == dir {
+                members(dir, &manifests)
+            } else {
+                Vec::new()
+            },
+            top: if dir.starts_with(&root) {
+                root
+            } else {
+                dir.to_path_buf()
+            },
+            unread: false,
+        },
+        Err(why) => Workspace {
+            top: dir.to_path_buf(),
+            members: Vec::new(),
+            unread: unread_workspace(dir, &why, report),
+        },
+    }
+}
+
+/// Whether members were missed: `dir` declares a workspace that `cargo
+/// metadata` did not list, which is then a finding.
+fn unread_workspace(dir: &Path, why: &str, report: &mut Report) -> bool {
+    let declared = fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|raw| raw.parse::<toml::Table>().ok())
+        .is_some_and(|manifest| manifest.contains_key("workspace"));
+    if declared {
+        report.find(
+            "workspace",
+            Class::Environment,
+            format!("members were not read: `cargo metadata` {why}"),
+            "make `cargo metadata --no-deps` pass here, then run doctor again",
+        );
+    }
+    declared
+}
+
+/// The member directories other than `dir` that hold an instance.
+fn members(dir: &Path, manifests: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = manifests
+        .iter()
+        .filter_map(|manifest| manifest.parent())
+        .map(|member| member.canonicalize().unwrap_or(member.to_path_buf()))
+        .filter(|member| member != dir && crate::config_path(member).exists())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The instance of `dir` and of every workspace member.
+fn instances(dir: &Path, workspace: &Workspace, report: &mut Report) -> Read {
+    let own = crate::config_path(dir).exists().then(|| dir.to_path_buf());
+    let read: Read = own
+        .into_iter()
+        .chain(workspace.members.iter().cloned())
+        .map(|at| {
+            let cfg = load(dir, &at, report);
+            (at, cfg)
+        })
+        .collect();
+    if read.is_empty() && !workspace.unread {
+        no_instance(report);
+    }
+    read
+}
+
+fn no_instance(report: &mut Report) {
+    report.find(
+        "instance",
+        Class::Config,
+        "no rust-tops.yaml here or in a member of a workspace rooted here",
+        "run `cargo tops adopt` at the workspace root, or `cargo tops init` in the crate",
+    );
+}
+
+/// `gates.base_ref` of the instance in the directory itself.
+fn own_base_ref<'a>(dir: &Path, read: &'a Read) -> Option<&'a str> {
+    let (_, cfg) = read.first().filter(|(at, _)| at == dir)?;
+    cfg.as_ref()?.gates.base_ref.as_deref()
+}
+
+/// The instance of `member`, named from `dir`.
+fn load(dir: &Path, member: &Path, report: &mut Report) -> Option<TopsConfig> {
+    let file = crate::config_path(member.strip_prefix(dir).unwrap_or(member));
+    let loaded = crate::load_config(member).and_then(|cfg| crate::check(&cfg).map(|()| cfg));
+    match loaded {
+        Ok(cfg) => {
+            report.pass("instance", format!("{} loads", file.display()));
+            Some(cfg)
+        }
         Err(err) => {
-            unreadable_lock(&err, report);
-            BTreeMap::new()
+            // The same words in every clone of the repo.
+            let here = format!("{}/", dir.display());
+            report.find(
+                "instance",
+                Class::Config,
+                format!("{err:#}").replace(&here, ""),
+                format!("correct {} until `cargo tops check` passes", file.display()),
+            );
+            None
         }
     }
 }
 
-/// [`lock_file`] on the text of the lock.
-fn lock_text(text: &str, probe: &mut Probe<'_>, report: &mut Report) -> BTreeMap<String, String> {
-    let (why, fix) = match lock::read_each(text) {
-        Ok(Some(pins)) => {
-            for (key, why) in &pins.bad {
-                bad_pin(key, why, probe, report);
-            }
-            return pins.good;
+/// The lock `from` reads: its own, or else the first `rust-tops.lock` above it
+/// that is not above `top`.
+fn nearest_lock(from: &Path, top: &Path) -> Option<PathBuf> {
+    from.ancestors()
+        .take_while(|at| *at == from || at.starts_with(top))
+        .map(|at| at.join(TOOL_LOCK))
+        .find(|lock| fs::symlink_metadata(lock).is_ok())
+}
+
+/// The locks to read: the directory's own, then each other one an instance
+/// reads. An instance no lock covers is a finding.
+fn locks<'a>(dir: &Path, top: &Path, read: &'a Read, report: &mut Report) -> Vec<Shared<'a>> {
+    let mut found: Vec<Shared<'a>> = nearest_lock(dir, top)
+        .map(|path| Shared {
+            path,
+            users: Vec::new(),
+        })
+        .into_iter()
+        .collect();
+    for (at, cfg) in read {
+        match nearest_lock(at, top) {
+            Some(path) => use_lock(&mut found, path, cfg.as_ref()),
+            None => no_lock(dir, at, report),
         }
-        Ok(None) => (
-            "rust-tops.lock has no [tools] table".to_string(),
-            "add a [tools] table with one version per tool",
+    }
+    if read.is_empty() && found.is_empty() {
+        no_lock(dir, dir, report);
+    }
+    found
+}
+
+fn use_lock<'a>(found: &mut Vec<Shared<'a>>, path: PathBuf, cfg: Option<&'a TopsConfig>) {
+    match found.iter_mut().find(|shared| shared.path == path) {
+        Some(shared) => shared.users.push(cfg),
+        None => found.push(Shared {
+            path,
+            users: vec![cfg],
+        }),
+    }
+}
+
+/// No lock covers the instance of `at`.
+fn no_lock(dir: &Path, at: &Path, report: &mut Report) {
+    let detail = if at == dir {
+        format!("no {TOOL_LOCK}")
+    } else {
+        let instance = crate::config_path(at);
+        format!("no {TOOL_LOCK} applies to {}", shown(&instance, dir))
+    };
+    report.find(
+        "lock",
+        Class::Repo,
+        detail,
+        "write one with `cargo tops init`",
+    );
+}
+
+/// The union of what the instances that loaded need up to `tier`.
+fn selection(users: &[Option<&TopsConfig>], tier: u8) -> Selection {
+    if !users.is_empty() && users.iter().all(Option::is_none) {
+        return Selection::Every;
+    }
+    let layers = users
+        .iter()
+        .flatten()
+        .flat_map(|cfg| lock::layers_in_range(cfg, tier));
+    Selection::Needed(lock::tools_for(layers))
+}
+
+/// `shared`, read. Its tools are asked where it is, or in the directory when
+/// it is above that.
+fn pinned(
+    dir: &Path,
+    shared: &Shared<'_>,
+    (no_instance, tier): (bool, u8),
+    report: &mut Report,
+) -> Pinned {
+    let name = shown(&shared.path, dir);
+    let at = shared
+        .path
+        .parent()
+        .filter(|at| !dir.starts_with(at))
+        .unwrap_or(dir)
+        .to_path_buf();
+    let pins = lock_file(&shared.path, &name, report);
+    let prefix = prefix_of(&name);
+    let mut probe = lock::probe_in(&at);
+    for (key, why) in &pins.bad {
+        bad_pin(key, format!("{prefix}{why}"), &mut probe, report);
+    }
+    drop(probe);
+    Pinned {
+        bad: pins.bad.into_iter().map(|(key, _)| key).collect(),
+        good: pins.good,
+        tools: if no_instance {
+            Selection::Nothing
+        } else {
+            selection(&shared.users, tier)
+        },
+        name,
+        at,
+    }
+}
+
+/// What starts a line about a lock that is not the directory's `rust-tops.lock`.
+fn prefix_of(name: &str) -> String {
+    if name == TOOL_LOCK {
+        String::new()
+    } else {
+        format!("{name}: ")
+    }
+}
+
+/// The pins of the lock at `path`, each one that cannot be checked set apart,
+/// so one bad pin hides no other.
+fn lock_file(path: &Path, name: &str, report: &mut Report) -> lock::EachPin {
+    let (why, fix) = match fs::read_to_string(path).map(|text| lock::read_each(&text)) {
+        Ok(Ok(Some(pins))) => return pins,
+        Ok(Ok(None)) => (
+            format!("{name} has no [tools] table"),
+            "add a [tools] table with one version per tool".to_string(),
+        ),
+        Ok(Err(err)) => (
+            format!("{name}: {err:#}"),
+            format!("make {name} valid TOML with a [tools] table"),
         ),
         Err(err) => (
-            format!("rust-tops.lock: {err:#}"),
-            "make rust-tops.lock valid TOML with a [tools] table",
+            format!("read {name}: {err}"),
+            format!("make {name} a readable file"),
         ),
     };
     report.find("lock", Class::Config, why, fix);
-    BTreeMap::new()
-}
-
-fn unreadable_lock(err: &std::io::Error, report: &mut Report) {
-    if err.kind() == ErrorKind::NotFound {
-        report.find(
-            "lock",
-            Class::Repo,
-            "no rust-tops.lock",
-            "write one with `cargo tops init`",
-        );
-    } else {
-        report.find(
-            "lock",
-            Class::Config,
-            format!("read rust-tops.lock: {err}"),
-            "make rust-tops.lock a readable file",
-        );
+    lock::EachPin {
+        good: BTreeMap::new(),
+        bad: Vec::new(),
     }
 }
 
 /// A pin that is not a version, with the installed one in the fix when the
 /// tool answers.
-fn bad_pin(key: &str, why: &str, probe: &mut Probe<'_>, report: &mut Report) {
+fn bad_pin(key: &str, why: String, probe: &mut Probe<'_>, report: &mut Report) {
     let asked = BTreeMap::from([(key.to_string(), String::new())]);
     let fix = match lock::found_versions(&asked, probe).remove(key) {
         Some(found) => format!("write {key} = \"{found}\", the version installed here"),
@@ -412,14 +570,8 @@ fn bad_pin(key: &str, why: &str, probe: &mut Probe<'_>, report: &mut Report) {
     report.find("tool-pin", Class::Repo, why, fix);
 }
 
-/// The `rust-toolchain` pin against `rustc` and `cargo` on `PATH` and against
-/// the lock.
-fn toolchain(
-    dir: &Path,
-    pins: &BTreeMap<String, String>,
-    probe: &mut Probe<'_>,
-    report: &mut Report,
-) {
+/// The `rust-toolchain` pin against `rustc` and `cargo` on `PATH`.
+fn toolchain(dir: &Path, probe: &mut Probe<'_>, report: &mut Report) {
     let Some(channel) = channel(dir, report) else {
         return;
     };
@@ -427,16 +579,30 @@ fn toolchain(
         let line = lock::check_row(row, &channel, probe);
         weigh(report, "toolchain", "rust-toolchain", line);
     }
-    for key in ["rustc", "cargo", "clippy", "rustfmt"] {
-        if let Some(pin) = pins.get(key) {
-            agree(key, pin, &channel, report);
-        }
-    }
+}
+
+/// The toolchain file `rustup` reads for `dir`. Beside `rust-toolchain.toml`,
+/// a `rust-toolchain` file is the one it takes.
+fn toolchain_pin(dir: &Path) -> Option<PathBuf> {
+    let found = init_meta::toolchain_file(dir, None)?;
+    let legacy = found.with_file_name("rust-toolchain");
+    Some(if fs::symlink_metadata(&legacy).is_ok() {
+        legacy
+    } else {
+        found
+    })
+}
+
+/// The channel the toolchain file at `file` names.
+fn named(file: &Path) -> Option<String> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| facts::toolchain_channel(&raw))
 }
 
 /// The version the toolchain pin that applies to `dir` names.
 fn channel(dir: &Path, report: &mut Report) -> Option<String> {
-    let Some(file) = init_meta::toolchain_file(dir, None) else {
+    let Some(file) = toolchain_pin(dir) else {
         report.find(
             "toolchain",
             Class::Repo,
@@ -445,11 +611,9 @@ fn channel(dir: &Path, report: &mut Report) -> Option<String> {
         );
         return None;
     };
-    let shown = file.display();
-    let named = fs::read_to_string(&file)
-        .ok()
-        .and_then(|raw| facts::toolchain_channel(&raw));
-    match named {
+    two_files(dir, &file, report);
+    let shown = shown(&file, dir);
+    match named(&file) {
         Some(channel) if lock::is_dotted_digits(&channel) => return Some(channel),
         Some(channel) => report.find(
             "toolchain",
@@ -467,85 +631,114 @@ fn channel(dir: &Path, report: &mut Report) -> Option<String> {
     None
 }
 
+/// A `rust-toolchain.toml` that `rustup` passes over for the file beside it,
+/// and that names another toolchain.
+fn two_files(dir: &Path, read: &Path, report: &mut Report) {
+    let other = read.with_file_name("rust-toolchain.toml");
+    let passed_over = read.ends_with("rust-toolchain") && other.exists();
+    if passed_over && named(&other) != named(read) {
+        let (read, other) = (shown(read, dir), shown(&other, dir));
+        report.find(
+            "toolchain",
+            Class::Repo,
+            format!("{read} and {other} disagree, and rustup reads {read}"),
+            format!("keep one of {read} and {other}"),
+        );
+    }
+}
+
 /// The lock and the toolchain pin name the same toolchain; either may be the
 /// shorter form of the other.
-fn agree(key: &str, pin: &str, channel: &str, report: &mut Report) {
+fn agreement(lock: &Pinned, report: &mut Report) {
+    let pin = toolchain_pin(&lock.at).and_then(|file| named(&file));
+    let Some(channel) = pin.filter(|channel| lock::is_dotted_digits(channel)) else {
+        return;
+    };
+    for key in ["rustc", "cargo", "clippy", "rustfmt"] {
+        if let Some(pin) = lock.good.get(key) {
+            agree((&lock.name, key, pin), &channel, report);
+        }
+    }
+}
+
+fn agree((name, key, pin): (&str, &str, &str), channel: &str, report: &mut Report) {
     if lock::pin_matches(pin, channel) || lock::pin_matches(channel, pin) {
         return;
     }
     report.find(
         "toolchain",
         Class::Repo,
-        format!("rust-tops.lock pins {key} {pin}, and rust-toolchain says {channel}"),
+        format!("{name} pins {key} {pin}, and rust-toolchain says {channel}"),
         "name one toolchain in both files",
     );
 }
 
 /// The selected pins against their tools, as `lock --verify --max-tier` reads
 /// them; every other pin listed.
-fn tool_pins(
-    pins: &BTreeMap<String, String>,
-    (tools, tier): (&Selection, u8),
-    probe: &mut Probe<'_>,
-    report: &mut Report,
-) {
-    let needed = match tools {
+fn tool_pins(lock: &Pinned, tier: u8, report: &mut Report) {
+    let needed = match &lock.tools {
         Selection::Needed(needed) => Some(needed.as_slice()),
         Selection::Every => None,
-        Selection::Nothing => return unjudged(pins, report),
+        Selection::Nothing => return unjudged(lock, report),
     };
-    // The lock's table has no `cargo` row, so `verify` would call it unknown.
-    let known = lock::verify(pins, needed, probe)
+    let mut probe = lock::probe_in(&lock.at);
+    // The lock's table has no `cargo` row, so `verify` would call it unknown;
+    // a pin that is not a version is already a finding, not a missing one.
+    let known = lock::verify(&lock.good, needed, &mut probe)
         .into_iter()
-        .filter(|line| line.key != CARGO.key);
+        .filter(|line| line.key != CARGO.key && !lock.bad.contains(&line.key));
     for line in known {
-        weigh(report, "tool-pin", TOOL_LOCK, line);
+        weigh(report, "tool-pin", &lock.name, line);
     }
-    cargo_pin(pins, (needed, tier), probe, report);
+    cargo_pin(lock, (needed, tier), &mut probe, report);
     if let Some(needed) = needed {
-        not_needed(pins, needed, tier, report);
+        not_needed(lock, needed, tier, report);
     }
 }
 
 /// `cargo` comes with the toolchain, so its pin is judged whenever `rustc` is.
 fn cargo_pin(
-    pins: &BTreeMap<String, String>,
+    lock: &Pinned,
     (needed, tier): (Option<&[&str]>, u8),
     probe: &mut Probe<'_>,
     report: &mut Report,
 ) {
-    let Some(pin) = pins.get(CARGO.key) else {
+    let Some(pin) = lock.good.get(CARGO.key) else {
         return;
     };
     if needed.is_none_or(|needed| needed.contains(&"rustc")) {
         let line = lock::check_row(&CARGO, pin, probe);
-        weigh(report, "tool-pin", TOOL_LOCK, line);
+        weigh(report, "tool-pin", &lock.name, line);
     } else {
+        let prefix = prefix_of(&lock.name);
         report.note(
             "tool-pin",
-            format!("cargo {pin}: not needed at tier {tier}"),
+            format!("{prefix}cargo {pin}: not needed at tier {tier}"),
         );
     }
 }
 
-fn unjudged(pins: &BTreeMap<String, String>, report: &mut Report) {
-    for (key, pin) in pins {
+fn unjudged(lock: &Pinned, report: &mut Report) {
+    let prefix = prefix_of(&lock.name);
+    for (key, pin) in &lock.good {
         report.note(
             "tool-pin",
-            format!("{key} {pin}: no instance to judge it by"),
+            format!("{prefix}{key} {pin}: no instance to judge it by"),
         );
     }
 }
 
 /// The tools the lock pins that no selected layer needs.
-fn not_needed(pins: &BTreeMap<String, String>, needed: &[&str], tier: u8, report: &mut Report) {
-    let others = pins
+fn not_needed(lock: &Pinned, needed: &[&str], tier: u8, report: &mut Report) {
+    let prefix = prefix_of(&lock.name);
+    let others = lock
+        .good
         .iter()
         .filter(|(key, _)| lock::row(key).is_some() && !needed.contains(&key.as_str()));
     for (key, pin) in others {
         report.note(
             "tool-pin",
-            format!("{key} {pin}: not needed at tier {tier}"),
+            format!("{prefix}{key} {pin}: not needed at tier {tier}"),
         );
     }
 }
@@ -556,6 +749,9 @@ fn weigh(report: &mut Report, check: &'static str, source: &str, line: Line) {
     let Line {
         key, pin, verdict, ..
     } = line;
+    // Lines that do not name the lock otherwise; only a pin is skipped or
+    // unknown.
+    let prefix = prefix_of(source);
     match verdict {
         Verdict::Ok { found } => {
             report.pass(check, format!("{key} {found} matches {source} {pin}"));
@@ -572,11 +768,11 @@ fn weigh(report: &mut Report, check: &'static str, source: &str, line: Line) {
             format!("{key}: {source} says {pin}, `{asked}` {why}"),
             install(&key, &pin),
         ),
-        Verdict::Skipped { why } => report.note(check, format!("{key}: {why}")),
+        Verdict::Skipped { why } => report.note(check, format!("{prefix}{key}: {why}")),
         Verdict::Unknown => {
             report.note(
                 check,
-                format!("{key}: not a tool rust-tops knows, not checked"),
+                format!("{prefix}{key}: not a tool rust-tops knows, not checked"),
             );
         }
     }
@@ -593,6 +789,12 @@ fn install(key: &str, version: &str) -> String {
     }
 }
 
+/// The repository `dir` is in: the nearest directory up from it with `.git`.
+fn repository(dir: &Path) -> Option<&Path> {
+    dir.ancestors()
+        .find(|at| fs::symlink_metadata(at.join(".git")).is_ok())
+}
+
 /// The ref the mutation diff would start from, found as `gate` finds it.
 /// `named` is the `--base` flag and `gates.base_ref`.
 fn base_ref(dir: &Path, named: (Option<&str>, Option<&str>), report: &mut Report) {
@@ -605,6 +807,12 @@ fn base_ref(dir: &Path, named: (Option<&str>, Option<&str>), report: &mut Report
             Class::Repo,
             format!("{} names {name}, which is not a commit", source.label()),
             "fetch it, or name a ref that exists",
+        ),
+        Base::Missing { .. } if repository(dir).is_none() => report.find(
+            "base-ref",
+            Class::Repo,
+            "not in a git repository, so there is no base ref",
+            "run doctor in a clone of the repo",
         ),
         Base::Missing { tried, .. } => report.find(
             "base-ref",
@@ -627,71 +835,196 @@ fn shallow(probe: &mut Probe<'_>, report: &mut Report) {
     }
 }
 
+/// The text of the agent file `rel`, when it is there and can be read.
+fn agent_text(dir: &Path, rel: &str, report: &mut Report) -> Option<String> {
+    match fs::read_to_string(dir.join(rel)) {
+        Ok(text) => return Some(text),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => report.find(
+            "link",
+            Class::Config,
+            format!("read {rel}: {err}"),
+            format!("make {rel} a readable text file"),
+        ),
+    }
+    None
+}
+
 /// Every relative link of the agent file `rel`, when it is there, resolves.
 fn file_links(dir: &Path, rel: &str, report: &mut Report) {
-    let path = dir.join(rel);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return,
-        Err(err) => {
-            report.find(
-                "link",
-                Class::Config,
-                format!("read {rel}: {err}"),
-                format!("make {rel} a readable text file"),
-            );
-            return;
-        }
+    let Some(text) = agent_text(dir, rel, report) else {
+        return;
     };
+    let path = dir.join(rel);
     let local: Vec<(usize, String)> = targets(&text)
         .into_iter()
         .filter_map(|(line, target)| Some((line, local_path(&target)?)))
         .collect();
-    let base = path.parent().unwrap_or(dir);
-    let dangling: Vec<&(usize, String)> = local
+    let from = path.parent().unwrap_or(dir);
+    let repo = repository(dir).unwrap_or(dir);
+    let broken: Vec<(usize, &str, &str)> = local
         .iter()
-        .filter(|(_, target)| !resolves(dir, base, target))
+        .filter_map(|(line, target)| {
+            let why = broken(repo, dir, from, target)?;
+            Some((*line, target.as_str(), why))
+        })
         .collect();
-    if dangling.is_empty() {
+    if broken.is_empty() {
         report.pass(
             "link",
             format!("{rel}: {} relative link(s) resolve", local.len()),
         );
     }
-    for (line, target) in dangling {
+    for (line, target, why) in broken {
         report.find(
             "link",
             Class::Repo,
-            format!("{rel}:{line}: {target} is not there"),
+            format!("{rel}:{line}: {target} {why}"),
             "link to a file in the repo, or to a pinned URL",
         );
     }
 }
 
-/// A target that starts with `/` is read from the project directory, any other
+/// Why `target` would not resolve in another clone, on any file system. A
+/// target that starts with `/` is read from the project directory, any other
 /// from the directory of the file that links it.
-fn resolves(dir: &Path, base: &Path, target: &str) -> bool {
-    match target.strip_prefix('/') {
-        Some(rooted) => dir.join(rooted).exists(),
-        None => base.join(target).exists(),
+fn broken(repo: &Path, dir: &Path, from: &Path, target: &str) -> Option<&'static str> {
+    let full = match target.strip_prefix('/') {
+        Some(rooted) => dir.join(rooted),
+        None => from.join(target),
+    };
+    let plain = without_parents(&full);
+    let Ok(inside) = plain.strip_prefix(repo) else {
+        return Some("leaves the repository");
+    };
+    misnamed(repo, inside).or_else(|| (!full.exists()).then_some("is not there"))
+}
+
+/// `path` with each `..` taking away the name before it.
+fn without_parents(path: &Path) -> PathBuf {
+    let mut kept = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            kept.pop();
+        } else {
+            kept.push(part);
+        }
+    }
+    kept
+}
+
+/// The first name of `inside` that its directory under `repo` does not hold
+/// as written, whether or not the file system tells letter cases apart.
+fn misnamed(repo: &Path, inside: &Path) -> Option<&'static str> {
+    let mut at = repo.to_path_buf();
+    for name in inside.iter() {
+        let held = names(&at);
+        if !held.iter().any(|held| held.as_os_str() == name) {
+            let other_case = held.iter().any(|held| held.eq_ignore_ascii_case(name));
+            return Some(if other_case {
+                "differs in letter case from the name on disk"
+            } else {
+                "is not there"
+            });
+        }
+        at.push(name);
+    }
+    None
+}
+
+fn names(dir: &Path) -> Vec<OsString> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.file_name()))
+        .collect()
+}
+
+/// Where a reader of an agent file is among its blocks.
+struct Blocks {
+    /// The run that opened the fenced block the reader is in.
+    fence: Option<String>,
+    indented: bool,
+    list: bool,
+    after_blank: bool,
+}
+
+impl Blocks {
+    fn start() -> Self {
+        Self {
+            fence: None,
+            indented: false,
+            list: false,
+            after_blank: true,
+        }
+    }
+
+    /// Whether `line` is text a link can be in: not a fence, and not code.
+    fn prose(&mut self, line: &str) -> bool {
+        if self.fence.is_some() {
+            self.close(line);
+            return false;
+        }
+        if self.indented_code(line) {
+            return false;
+        }
+        self.fence = opening_fence(line);
+        self.fence.is_none()
+    }
+
+    /// A fence as long as the one that opened, with nothing after it.
+    fn close(&mut self, line: &str) {
+        let closes = fence_run(line).is_some_and(|(run, rest)| {
+            let open = self.fence.as_deref();
+            rest.trim().is_empty() && open.is_some_and(|open| run.starts_with(open))
+        });
+        if closes {
+            self.fence = None;
+            self.after_blank = false;
+        }
+    }
+
+    /// Whether `line` is in an indented code block: four columns in, after a
+    /// blank line, and not under a list item.
+    fn indented_code(&mut self, line: &str) -> bool {
+        let deep = line.starts_with("    ") || line.starts_with('\t');
+        self.indented = deep && !self.list && (self.indented || self.after_blank);
+        self.after_blank = line.trim().is_empty();
+        if !self.indented {
+            self.track_list(line);
+        }
+        self.indented
+    }
+
+    /// A list lasts from its item to the next line that starts a column in.
+    fn track_list(&mut self, line: &str) {
+        if list_item(line) {
+            self.list = true;
+        } else if !line.starts_with(char::is_whitespace) && !line.is_empty() {
+            self.list = false;
+        }
     }
 }
 
+/// Whether `line` starts a bullet or a numbered item.
+fn list_item(line: &str) -> bool {
+    let line = line.trim_start();
+    let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marker = if numbered.len() < line.len() {
+        numbered.strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    marker.is_some_and(|rest| rest.starts_with(' '))
+}
+
 /// Each inline link and reference definition of `text` with its line number,
-/// outside fenced blocks and code spans.
+/// outside code blocks and code spans.
 fn targets(text: &str) -> Vec<(usize, String)> {
-    let mut open: Option<String> = None;
+    let mut blocks = Blocks::start();
     let mut found = Vec::new();
-    for (number, line) in (1..).zip(text.lines()) {
-        let fence = fence_run(line);
-        if let Some(run) = &open {
-            if fence.is_some_and(|closing| closing.starts_with(run.as_str())) {
-                open = None;
-            }
-            continue;
-        }
-        if fence.is_some() {
-            open = fence;
+    for (number, line) in (1..).zip(text.trim_start_matches('\u{feff}').lines()) {
+        if !blocks.prose(line) {
             continue;
         }
         let bare = without_code(line);
@@ -703,12 +1036,22 @@ fn targets(text: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// The run of three or more backticks or tildes that starts `line`.
-fn fence_run(line: &str) -> Option<String> {
+/// The run of three or more backticks or tildes that starts `line`, and what
+/// follows it.
+fn fence_run(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start();
     let first = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let run: String = line.chars().take_while(|c| *c == first).collect();
-    (run.len() >= 3).then_some(run)
+    let rest = line.trim_start_matches(first);
+    let run = line.strip_suffix(rest).unwrap_or(line);
+    (run.len() >= 3).then_some((run, rest))
+}
+
+/// The run that opens a fenced block. A line with a later backtick after a
+/// run of backticks is a code span, not a fence.
+fn opening_fence(line: &str) -> Option<String> {
+    let (run, rest) = fence_run(line)?;
+    let span = run.starts_with('`') && rest.contains('`');
+    (!span).then(|| run.to_string())
 }
 
 /// `line` without its code spans: a run of backticks and the next run of the
@@ -737,7 +1080,17 @@ fn without_code(line: &str) -> String {
 }
 
 fn inline_targets(line: &str) -> Vec<String> {
-    line.split("](").skip(1).map(destination).collect()
+    line.match_indices("](")
+        .filter(|(at, _)| !escaped(line, *at))
+        .filter_map(|(at, mark)| line.get(at + mark.len()..))
+        .map(destination)
+        .collect()
+}
+
+/// Whether an odd number of backslashes stands before byte `at`.
+fn escaped(line: &str, at: usize) -> bool {
+    let before = line.get(..at).unwrap_or_default();
+    before.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
 }
 
 /// `[label]: target`, but not a footnote.
@@ -772,7 +1125,26 @@ fn local_path(target: &str) -> Option<String> {
     if path.is_empty() || path.starts_with("//") || has_scheme(path) {
         return None;
     }
-    Some(path.replace("%20", " "))
+    Some(percent_decoded(path))
+}
+
+/// `path` with each `%` and its two hex digits read as the byte they name.
+fn percent_decoded(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let named = part
+            .get(..2)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        let (byte, rest) = match named {
+            Some(byte) => (byte, part.get(2..).unwrap_or_default()),
+            None => (b'%', part),
+        };
+        bytes.push(byte);
+        bytes.extend_from_slice(rest.as_bytes());
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn has_scheme(path: &str) -> bool {
@@ -786,8 +1158,11 @@ fn has_scheme(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::{
-        destination, has_scheme, install, local_path, targets, without_code, Class, Report,
+        destination, has_scheme, install, list_item, local_path, shown, targets, without_code,
+        without_parents, Class, Report,
     };
 
     fn found(text: &str) -> Vec<(usize, String)> {
@@ -815,6 +1190,56 @@ mod tests {
         // Two marks are no fence: both lines are read.
         let short = "``[a](a.md)\n~~[b](b.md)";
         assert_eq!(found(short), [at(1, "a.md"), at(2, "b.md")]);
+    }
+
+    #[test]
+    fn a_fence_closes_only_bare_and_a_byte_order_mark_hides_no_fence() {
+        let info = "```md\n[a](a.md)\n```rust\n[b](b.md)\n```  \n[c](c.md)\n";
+        assert_eq!(found(info), [at(6, "c.md")]);
+        let marked = "\u{feff}```\n[a](a.md)\n```\n[b](b.md)\n";
+        assert_eq!(found(marked), [at(4, "b.md")]);
+        // A run with another backtick after it is a code span.
+        assert_eq!(found("``` `x` ```\n[c](c.md)\n"), [at(2, "c.md")]);
+        assert_eq!(found("~~~ a`b\n[a](a.md)\n"), []);
+    }
+
+    #[test]
+    fn indented_code_holds_no_link_but_a_list_continuation_does() {
+        let text = "    [top](a.md)\n\n    [more](b.md)\n\t[tab](c.md)\nplain\n    [lazy](d.md)\n\n- item\n\n    [under](e.md)\n\n  - nested\n\nout\n\n    [code](f.md)\n";
+        assert_eq!(found(text), [at(6, "d.md"), at(10, "e.md")]);
+    }
+
+    #[test]
+    fn a_bullet_shown_as_code_starts_no_list() {
+        let text = "\n    - item\n\n    [code](a.md)\n";
+        assert_eq!(found(text), []);
+    }
+
+    #[test]
+    fn a_bullet_or_a_number_with_a_space_starts_a_list_item() {
+        for item in ["- a", "  * a", "+ a", "1. a", "12) a"] {
+            assert!(list_item(item), "{item}");
+        }
+        for other in ["-a", "a - b", "1.a", "1 a", ". a", "**bold**", ""] {
+            assert!(!list_item(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_bracket_is_not_a_link() {
+        assert_eq!(found("\\[a\\](a.md) [b\\\\](b.md)"), [at(1, "b.md")]);
+    }
+
+    #[test]
+    fn a_path_is_named_from_the_directory_and_parents_take_a_name_away() {
+        let from = Path::new("/r/crates/a");
+        assert_eq!(shown(Path::new("/r/crates/a/x"), from), "x");
+        assert_eq!(shown(Path::new("/r/x"), from), "../../x");
+        assert_eq!(shown(Path::new("rel/x"), from), "rel/x");
+        assert_eq!(
+            without_parents(Path::new("/r/docs/../a/./b")),
+            PathBuf::from("/r/a/b")
+        );
     }
 
     #[test]
@@ -850,6 +1275,10 @@ mod tests {
         }
         assert_eq!(local_path("a.md#part").as_deref(), Some("a.md"));
         assert_eq!(local_path("a%20b.md?raw=1").as_deref(), Some("a b.md"));
+        assert_eq!(local_path("a%2Db%c3%a9.md").as_deref(), Some("a-bé.md"));
+        for kept in ["100%.md", "a%zz", "a%+1", "a%2"] {
+            assert_eq!(local_path(kept).as_deref(), Some(kept));
+        }
         assert!(!has_scheme("docs/a:b.md"));
         assert!(!has_scheme("1:2"));
         assert!(!has_scheme("a.md"));

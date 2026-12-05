@@ -140,30 +140,45 @@ impl Scratch {
         git_in(&self.repo(), &self.root, args);
     }
 
-    fn run_at(&self, path: &Path, args: &[&str]) -> Output {
+    /// `cargo tops`, with the shims first on `PATH` and every home in the
+    /// scratch directory.
+    fn tops(&self) -> Command {
         let search = std::env::join_paths([
             self.root.join("bin"),
             PathBuf::from("/usr/bin"),
             PathBuf::from("/bin"),
         ])
         .expect("PATH");
-        Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
-            .args(["tops", "doctor", "--path"])
-            .arg(path)
-            .args(args)
+        let mut tops = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+        tops.arg("tops")
             .env("PATH", search)
             .env("HOME", &self.root)
+            .env("RUSTUP_HOME", self.root.join("rustup"))
+            .env("RUSTUP_AUTO_INSTALL", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("GIT_CEILING_DIRECTORIES", &self.root);
+        tops
+    }
+
+    fn run_at(&self, path: &Path, args: &[&str]) -> Output {
+        self.tops()
+            .args(["doctor", "--path"])
+            .arg(path)
+            .args(args)
             .output()
             .expect("spawn cargo-tops doctor")
     }
 
     /// The exit code and the `--json` object.
     fn json(&self, args: &[&str]) -> (i32, Value) {
+        self.json_at("", args)
+    }
+
+    /// [`Scratch::json`] with `--path` at `rel` under the repo.
+    fn json_at(&self, rel: &str, args: &[&str]) -> (i32, Value) {
         let mut all = args.to_vec();
         all.push("--json");
-        let out = self.run_at(&self.repo(), &all);
+        let out = self.run_at(&self.repo().join(rel), &all);
         let doc: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
         let code = out.status.code().expect("an exit code");
         assert_eq!(at(&doc, "/exit_code"), code, "{doc}");
@@ -593,6 +608,27 @@ fn no_instance_anywhere_is_config_with_a_hint_and_judges_no_tool() {
 }
 
 #[test]
+fn no_instance_and_no_lock_are_both_said_whatever_workspace_is_named() {
+    let repo = Scratch::clean("neither");
+    repo.remove("rust-tops.yaml");
+    repo.remove("rust-tops.lock");
+    let both = [
+        "instance config no rust-tops.yaml here or in a member of a workspace rooted here",
+        "lock repo no rust-tops.lock",
+    ];
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert_eq!(findings(&doc), both);
+    // A workspace that does not hold the directory lends it no lock.
+    let other = repo.root.join("other");
+    fs::create_dir(&other).expect("mkdir");
+    fs::write(repo.root.join("rust-tops.lock"), "[tools]\n").expect("write");
+    repo.metadata(&other, &[""]);
+    let (_, doc) = repo.json(&[]);
+    assert_eq!(findings(&doc), both);
+}
+
+#[test]
 fn the_toolchain_pin_is_held_to_the_tools_and_to_the_lock() {
     let repo = Scratch::clean("toolchain");
     repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.98\"\n");
@@ -696,6 +732,12 @@ fn a_loading_instance_supplies_gates_base_ref_and_a_broken_one_is_config() {
         fix_of(&doc, "rust-tops.yaml"),
         "correct rust-tops.yaml until `cargo tops check` passes"
     );
+    // Said the same in every clone of the repo.
+    let here = repo.root.canonicalize().expect("canonical");
+    assert!(
+        !doc.to_string().contains(&here.display().to_string()),
+        "{doc}"
+    );
 }
 
 #[test]
@@ -769,4 +811,368 @@ fn a_path_that_is_not_a_directory_exits_2_with_the_same_object() {
         findings(&doc),
         [format!("path config {} is not a directory", gone.display())]
     );
+    let file = repo.repo().join("AGENTS.md");
+    let out = repo.run_at(&file, &["--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(
+        findings(&doc),
+        [format!("path config {} is not a directory", file.display())]
+    );
+}
+
+/// Stands for a `rustup` proxy of a toolchain the host lacks: unless installs
+/// are off it writes into `RUSTUP_HOME`, as an install would.
+const ABSENT_PROXY: &str = "#!/bin/sh
+if [ \"$RUSTUP_AUTO_INSTALL\" != 0 ]; then : > \"$RUSTUP_HOME/partial\"; echo 'rustc 1.97.0'; exit 0; fi
+echo \"error: toolchain '1.97.0' is not installed\" >&2
+exit 1
+";
+
+#[test]
+fn a_toolchain_the_host_lacks_is_reported_and_nothing_is_installed() {
+    let repo = Scratch::clean("absent");
+    repo.script("rustc", ABSENT_PROXY);
+    repo.script("cargo", ABSENT_PROXY);
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.97.0\"\n");
+    repo.lock("rustc = \"1.97.0\"\n");
+    let home = repo.root.join("rustup");
+    fs::create_dir(&home).expect("mkdir");
+    let written = || fs::read_dir(&home).expect("read dir").count();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(
+        first(&doc),
+        "toolchain environment rustc: rust-toolchain says 1.97.0, `rustc --version` exited 1"
+    );
+    assert_eq!(
+        fix_of(&doc, "rust-toolchain says 1.97.0"),
+        "run `rustup toolchain install 1.97.0 --component clippy,rustfmt`"
+    );
+    assert_eq!(written(), 0);
+    // `lock --verify` and `lock --write` ask the same way.
+    for (flag, code) in [("--verify", 3), ("--write", 0)] {
+        let out = repo
+            .tops()
+            .args(["lock", flag, "--path"])
+            .arg(repo.repo())
+            .output()
+            .expect("spawn cargo-tops lock");
+        assert_eq!(out.status.code(), Some(code), "{flag}: {out:?}");
+        assert_eq!(written(), 0, "{flag}");
+    }
+}
+
+/// A virtual root whose member `a` has a lock of its own and `b` has none.
+fn two_members(name: &str) -> Scratch {
+    let repo = Scratch::clean(name);
+    repo.gate_tools();
+    repo.remove("rust-tops.yaml");
+    repo.instance("crates/a/");
+    repo.instance("crates/b/");
+    repo.metadata(&repo.repo(), &["crates/a", "crates/b"]);
+    // Says what the file in the directory it is asked in says.
+    repo.script(
+        "cargo-nextest",
+        "#!/bin/sh\nif [ -f nextest.txt ]; then cat nextest.txt; else echo 'cargo-nextest 0.9.145'; fi\n",
+    );
+    repo.lock("rustc = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\n");
+    repo.write(
+        "crates/a/rust-tops.lock",
+        "[tools]\nrustc = \"1.98.0\"\ncargo-nextest = \"0.0.1\"\ncargo-crap = \"crap\"\n",
+    );
+    repo
+}
+
+#[test]
+fn each_member_is_held_to_the_nearest_lock_and_the_finding_names_it() {
+    let repo = two_members("nearest");
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        [
+            "tool-pin repo crates/a/rust-tops.lock: [tools] cargo-crap = \"crap\": a pin is dot-separated digits such as \"0.9.0\" or \"0.9\"",
+            "toolchain repo crates/a/rust-tops.lock pins rustc 1.98.0, and rust-toolchain says 1.99.1",
+            "tool-pin environment rustc: crates/a/rust-tops.lock says 1.98.0, found 1.99.1",
+            "tool-pin environment cargo-nextest: crates/a/rust-tops.lock says 0.0.1, found 0.9.145",
+        ]
+    );
+    // The root lock is `b`'s.
+    assert!(at(&doc, "/ok")
+        .to_string()
+        .contains("cargo-nextest 0.9.145 matches rust-tops.lock 0.9.145"));
+    let noted = info(&doc);
+    assert!(
+        noted
+            .contains(&"tool-pin crates/a/rust-tops.lock: clippy: no pin in rust-tops.lock".into()),
+        "{doc}"
+    );
+    // A pin that is there and is not a version is not also called absent.
+    assert!(
+        !noted
+            .iter()
+            .any(|line| line.contains("a/rust-tops.lock: cargo-crap")),
+        "{doc}"
+    );
+    assert_eq!(repo.tree(), before);
+}
+
+#[test]
+fn a_members_tools_are_asked_where_its_own_lock_is_and_its_toolchain_applies() {
+    let repo = two_members("where");
+    repo.write(
+        "crates/a/rust-tops.lock",
+        "[tools]\nrustc = \"1.98\"\ncargo-nextest = \"0.0.1\"\n",
+    );
+    repo.write("crates/a/nextest.txt", "cargo-nextest 0.0.1\n");
+    repo.write(
+        "crates/a/rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.98\"\n",
+    );
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        at(&doc, "/ok")
+            .to_string()
+            .contains("cargo-nextest 0.0.1 matches crates/a/rust-tops.lock 0.0.1"),
+        "{doc}"
+    );
+    // The lock agrees with the member's own toolchain file.
+    assert_eq!(
+        findings(&doc),
+        ["tool-pin environment rustc: crates/a/rust-tops.lock says 1.98, found 1.99.1"]
+    );
+}
+
+#[test]
+fn path_at_a_member_reads_up_to_the_workspace_root_and_no_further() {
+    let repo = two_members("climb");
+    repo.write("crates/b/nextest.txt", "cargo-nextest 7.7.7\n");
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 3, "{doc}");
+    // A lock above the directory is judged with the directory's tools.
+    assert_eq!(
+        findings(&doc),
+        ["tool-pin environment cargo-nextest: ../../rust-tops.lock says 0.9.145, found 7.7.7"]
+    );
+    // Its own lock wins over the root's.
+    let (_, doc) = repo.json_at("crates/a", &[]);
+    assert!(
+        findings(&doc)
+            .iter()
+            .any(|line| line.ends_with("cargo-nextest: rust-tops.lock says 0.0.1, found 0.9.145")),
+        "{doc}"
+    );
+    // A lock above the workspace root is not read.
+    repo.remove("rust-tops.lock");
+    fs::write(repo.root.join("rust-tops.lock"), "[tools]\nrustc = \"1\"\n").expect("write");
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(findings(&doc), ["lock repo no rust-tops.lock"]);
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        findings(&doc).contains(
+            &"lock repo no rust-tops.lock applies to crates/b/rust-tops.yaml".to_string()
+        ),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_member_outside_the_root_reads_its_own_lock_and_climbs_no_further() {
+    let repo = two_members("outside");
+    let outside = repo.root.join("outside");
+    fs::create_dir(&outside).expect("mkdir");
+    fs::copy(
+        repo.repo().join("crates/a/rust-tops.yaml"),
+        outside.join("rust-tops.yaml"),
+    )
+    .expect("copy");
+    repo.metadata(&repo.repo(), &["../outside"]);
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["lock repo no rust-tops.lock applies to ../outside/rust-tops.yaml"]
+    );
+    fs::write(
+        outside.join("rust-tops.lock"),
+        "[tools]\ncargo-nextest = \"0.0.1\"\n",
+    )
+    .expect("write");
+    fs::write(outside.join("nextest.txt"), "cargo-nextest 0.0.1\n").expect("write");
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        at(&doc, "/ok")
+            .to_string()
+            .contains("cargo-nextest 0.0.1 matches ../outside/rust-tops.lock 0.0.1"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_member_that_does_not_load_has_every_pin_of_its_own_lock_judged() {
+    let repo = two_members("broken-member");
+    repo.write("crates/a/rust-tops.yaml", "protocol: 3\n");
+    repo.lock("rustc = \"1.99.1\"\ncargo-fuzz = \"0.12\"\n");
+    repo.write(
+        "crates/a/rust-tops.lock",
+        "[tools]\ncargo-fuzz = \"0.12\"\n",
+    );
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    let fuzz: Vec<String> = findings(&doc)
+        .into_iter()
+        .filter(|line| line.contains("cargo-fuzz"))
+        .collect();
+    assert_eq!(
+        fuzz,
+        ["tool-pin environment cargo-fuzz: crates/a/rust-tops.lock says 0.12, `cargo fuzz --version` exited 101"]
+    );
+    // A root lock that no instance reads is listed and not judged.
+    repo.write("crates/b/rust-tops.lock", "[tools]\nrustc = \"1.99.1\"\n");
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        info(&doc).contains(&"tool-pin cargo-fuzz 0.12: not needed at tier 1".into()),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_workspace_that_cannot_be_listed_is_an_environment_finding() {
+    let repo = Scratch::clean("unlisted");
+    repo.write("Cargo.toml", "[workspace]\nmembers = []\n");
+    let said = "workspace environment members were not read: `cargo metadata` exited 101";
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(findings(&doc), [said]);
+    // Members may hold the instances, so none here is not called none anywhere.
+    repo.remove("rust-tops.yaml");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(findings(&doc), [said]);
+    repo.tool("cargo-metadata", "nonsense");
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        first(&doc).ends_with("`cargo metadata` printed no workspace"),
+        "{doc}"
+    );
+    // A package that declares no workspace has no members to miss.
+    repo.write("Cargo.toml", "[package]\nname = \"x\"\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(
+        first(&doc).starts_with("instance config no rust-tops.yaml"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_rust_toolchain_file_is_read_over_the_toml_beside_it() {
+    let repo = Scratch::clean("two-files");
+    repo.write("rust-toolchain", "1.99.1\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    // On its own it disagrees with nothing.
+    repo.remove("rust-toolchain.toml");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
+    repo.write("rust-toolchain", "1.95.0\n");
+    repo.lock("cargo-nextest = \"0.9.145\"\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        [
+            "toolchain repo rust-toolchain and rust-toolchain.toml disagree, and rustup reads rust-toolchain",
+            "toolchain environment rustc: rust-toolchain says 1.95.0, found 1.99.1",
+            "toolchain environment cargo: rust-toolchain says 1.95.0, found 1.99.1",
+        ]
+    );
+    assert_eq!(
+        fix_of(&doc, "disagree"),
+        "keep one of rust-toolchain and rust-toolchain.toml"
+    );
+    // A file above the directory is named from it.
+    repo.remove("rust-toolchain");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"stable\"\n");
+    repo.instance("sub/");
+    let (_, doc) = repo.json_at("sub", &[]);
+    assert!(
+        findings(&doc).contains(
+            &"toolchain repo ../rust-toolchain.toml: channel stable is not a version".into()
+        ),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_link_must_stay_in_the_repository_and_match_the_names_letter_for_letter() {
+    let repo = Scratch::clean("strict-links");
+    fs::write(repo.root.join("outside.md"), "x\n").expect("write");
+    std::os::unix::fs::symlink("nowhere.md", repo.repo().join("dead.md")).expect("symlink");
+    repo.write(
+        "AGENTS.md",
+        "[o](../outside.md)\n[c](docs/NOTES.md)\n[f](docs/notes.md/x)\n[d](Docs/notes.md)\n[s](dead.md)\n[ok](docs/../docs/notes%2Emd) [dir](docs/)\n",
+    );
+    repo.write("docs/REVIEW.md", "[rooted](/docs/notes.md)\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    let other_case = "differs in letter case from the name on disk";
+    assert_eq!(
+        findings(&doc),
+        [
+            "link repo AGENTS.md:1: ../outside.md leaves the repository".to_string(),
+            format!("link repo AGENTS.md:2: docs/NOTES.md {other_case}"),
+            "link repo AGENTS.md:3: docs/notes.md/x is not there".to_string(),
+            format!("link repo AGENTS.md:4: Docs/notes.md {other_case}"),
+            "link repo AGENTS.md:5: dead.md is not there".to_string(),
+        ]
+    );
+    // Below the repository's root, a link may go up to it.
+    repo.instance("sub/");
+    repo.write("sub/AGENTS.md", "[up](../docs/notes.md)\n");
+    let (_, doc) = repo.json_at("sub", &[]);
+    assert!(
+        at(&doc, "/ok")
+            .to_string()
+            .contains("AGENTS.md: 1 relative link(s) resolve"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_directory_that_is_in_no_git_repository_is_said_to_be() {
+    let repo = Scratch::clean("no-git");
+    fs::remove_dir_all(repo.repo().join(".git")).expect("remove .git");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["base-ref repo not in a git repository, so there is no base ref"]
+    );
+    assert_eq!(
+        fix_of(&doc, "git repository"),
+        "run doctor in a clone of the repo"
+    );
+}
+
+#[test]
+fn the_help_names_every_cause_of_each_exit() {
+    let repo = Scratch::clean("help");
+    let out = repo
+        .tops()
+        .args(["doctor", "--help"])
+        .output()
+        .expect("spawn help");
+    let help = String::from_utf8_lossy(&out.stdout);
+    for part in [
+        "Directory of the crate, or of the workspace root, to report on",
+        "the toolchain, or a tool a layer in range needs",
+        "A toolchain the host lacks is reported, not installed.",
+    ] {
+        assert!(help.contains(part), "{part}: {help}");
+    }
 }
