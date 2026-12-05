@@ -1544,8 +1544,31 @@ fn a_crap_layer_without_a_coverage_layer_reads_no_earlier_lcov() {
     assert_eq!(coverage_files_left(&fixture), ["crap.json"], "{text}");
 }
 
-/// A coverage layer a pinned tool stops still removes the earlier files, and
-/// a dry run or a gate with neither layer removes none.
+/// The coverage layer stops on its pin before any command of its own, and
+/// the earlier LCOV and summary are gone all the same.
+#[test]
+fn a_coverage_layer_stopped_by_its_pin_still_removes_the_files() {
+    let fixture = fixture_with("stale-pin", &["coverage", "crap"]);
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{text}");
+    let lock = fixture.repo.join("rust-tops.lock");
+    let pins = fs::read_to_string(&lock).expect("read lock");
+    let moved = pins.replacen(
+        "cargo-llvm-cov = \"0.9.1\"",
+        "cargo-llvm-cov = \"9.9.9\"",
+        1,
+    );
+    assert_ne!(moved, pins, "init pins cargo-llvm-cov 0.9.1");
+    fs::write(&lock, moved).expect("write lock");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains("tool-mismatch [coverage]"), "{text}");
+    // `cargo crap` still ran, and its stub writes a report without an LCOV.
+    assert_eq!(coverage_files_left(&fixture), ["crap.json"], "{text}");
+}
+
+/// A dry run, or a gate with neither layer, removes none.
 #[test]
 fn only_a_live_gate_with_a_coverage_or_crap_layer_removes_the_files() {
     let fixture = fixture_with("stale-kept", &["static-lint", "coverage", "crap"]);
