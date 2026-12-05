@@ -118,6 +118,20 @@
     "examples/parser-codec/src/varint.rs::expect(clippy::indexing_slicing)": 1,
     "examples/parser-codec/tests/accept_varint.rs::expect(clippy::expect_used)": 1,
     "examples/parser-codec/tests/accept_varint.rs::expect(missing_docs)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::await_holding_lock)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::fn_params_excessive_bools)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::format_push_string)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::indexing_slicing)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::large_enum_variant)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::manual_let_else)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::missing_panics_doc)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::needless_collect)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::needless_pass_by_value)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::needless_range_loop)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::ptr_arg)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::rc_buffer)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::redundant_clone)": 1,
+    "poire/rust/src/counter.rs::expect(clippy::unwrap_used)": 1,
     "xtask/src/main.rs::expect(clippy::fn_params_excessive_bools)": 2,
     "xtask/src/main.rs::expect(clippy::let_underscore_must_use)": 9,
     "xtask/src/main.rs::expect(clippy::too_many_lines)": 2,
@@ -127,5 +141,133 @@
     "xtask/tests/sync.rs::expect(clippy::let_underscore_must_use)": 6,
     "xtask/tests/sync.rs::expect(clippy::string_add)": 1,
     "xtask/tests/sync.rs::expect(clippy::too_many_lines)": 6
-  }
+  },
+  "regressions": [
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::await_holding_lock)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::fn_params_excessive_bools)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::format_push_string)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::indexing_slicing)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::large_enum_variant)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::manual_let_else)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::missing_panics_doc)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::needless_collect)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::needless_pass_by_value)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::needless_range_loop)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::ptr_arg)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::rc_buffer)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::redundant_clone)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    },
+    {
+      "kind": "suppressions",
+      "key": "poire/rust/src/counter.rs::expect(clippy::unwrap_used)",
+      "from": null,
+      "to": 1,
+      "reason": "deliberate counter-example in the poire/rust exemplar crate; the expect proves the lint fires (PR #73)",
+      "owner": "protocol",
+      "date": "2026-12-04"
+    }
+  ]
 }
