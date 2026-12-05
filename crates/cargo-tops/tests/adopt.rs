@@ -808,7 +808,7 @@ fn a_tool_at_another_version_stops_before_anything_is_written() {
     assert!(
         err.contains(
             "cargo-crap: the adoption needs 0.9.0, found 0.5.0; run `cargo install --locked \
-             cargo-crap --version 0.9.0`"
+             cargo-crap@0.9.0`"
         ),
         "{err}"
     );

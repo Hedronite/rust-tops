@@ -114,6 +114,15 @@ fn complaint(line: &Line) -> Option<String> {
         "{}: the adoption needs {}, {said}; {}",
         line.key,
         line.pin,
-        doctor::install(&line.key, &line.pin)
+        install(&line.key, &line.pin)
     ))
+}
+
+/// The command that installs `tool` at `version`: the toolchain for what it
+/// brings, `cargo install` for a plugin.
+fn install(tool: &str, version: &str) -> String {
+    if RUST.contains(&tool) {
+        return doctor::install(tool, version);
+    }
+    format!("run `cargo install --locked {tool}@{version}`")
 }
