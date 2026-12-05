@@ -136,6 +136,9 @@ fn print_summary(opts: Options, done: &Executed<'_>, judged: &Judgement, unwritt
     println!();
     println!("{}", judged.evaluated);
     println!("{}", judged.count);
+    for (layer, why) in &done.exempt {
+        println!("exempt: [{layer}] {why}");
+    }
     if opts.mode == Mode::DryRun {
         print_dry_run(done, judged);
     } else if judged.failed.is_empty() {
@@ -172,17 +175,23 @@ fn print_dry_run(done: &Executed<'_>, judged: &Judgement) {
     print_problems(judged);
 }
 
-/// Formats the `ok:` summary line so `passed + vacuous == ran_commands`.
+/// Formats the `ok:` summary line so that what passed, what was vacuous and
+/// what was exempt add up to the commands that ran.
 pub(crate) fn ok_line(judged: &Judgement) -> String {
-    if judged.vacuous == 0 {
-        format!("ok: {} command(s) passed", judged.commands)
-    } else {
-        format!(
-            "ok: {} command(s) passed, {} vacuous (counted for no law)",
-            judged.commands.saturating_sub(judged.vacuous),
-            judged.vacuous
-        )
+    let passed = judged
+        .commands
+        .saturating_sub(judged.vacuous)
+        .saturating_sub(judged.exempt_commands);
+    let mut line = format!("ok: {passed} command(s) passed");
+    for (count, what) in [
+        (judged.vacuous, "vacuous"),
+        (judged.exempt_commands, "exempt"),
+    ] {
+        if count > 0 {
+            line.push_str(&format!(", {count} {what} (counted for no law)"));
+        }
     }
+    line
 }
 
 /// No problem: `ok`, unless the report that says so could not be written.
@@ -538,7 +547,9 @@ fn layer_detail(plan: &GatePlan<'_>, done: &Executed<'_>, id: &str) -> Option<St
     if unmapped {
         return Some("enabled and no command is mapped".to_string());
     }
-    run_note(done, id)
+    done.exemption(id)
+        .map(str::to_string)
+        .or_else(|| run_note(done, id))
 }
 
 /// The note `layer`'s run kept: why it stopped, in the words the report and
@@ -625,6 +636,7 @@ mod tests {
             count: String::new(),
             commands,
             vacuous,
+            exempt_commands: 0,
             measured: floors::Judged::default(),
             laws_seconds: 0.0,
             judged: true,

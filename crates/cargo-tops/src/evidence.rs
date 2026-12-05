@@ -144,6 +144,10 @@ pub(crate) fn junit_path(root: &Path) -> Result<PathBuf, String> {
         })
 }
 
+/// What [`credit`]'s detail says when the run's report holds no test at all
+/// whose name matches: the one lack a presence record excuses.
+pub(crate) const NO_MATCH: &str = "(no test matches)";
+
 /// Whether the credited run, which began at `since`, held a passed test
 /// matching `filter` in a report it wrote.
 ///
@@ -191,13 +195,13 @@ pub(crate) fn credit(
         return Ok(found.passed);
     }
     let why = if found.failed > 0 {
-        "every matching test failed or was skipped"
+        "(every matching test failed or was skipped)"
     } else {
-        "no test matches"
+        NO_MATCH
     };
     Err(format!(
         "the credited run's report {shown} holds no passed test whose name has a `::` segment \
-         starting with `{filter}` ({why}); add one, or set gates.{layer}.test_filter"
+         starting with `{filter}` {why}; add one, or set gates.{layer}.test_filter"
     ))
 }
 

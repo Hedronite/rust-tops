@@ -32,6 +32,7 @@ case "$1 $2" in
   "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
 esac
 if [ "$1" = metadata ]; then cat "$REPORTS/metadata.json"; exit 0; fi
+case "$*" in "nextest run"*--no-tests=fail*) [ -f "$REPORTS/nextest-exit" ] && exit "$(cat "$REPORTS/nextest-exit")" ;; esac
 if [ "$1 $2" = "llvm-cov nextest" ] && [ -f "$REPORTS/coverage-fails" ]; then exit 1; fi
 if [ "$1 $2" = "llvm-cov nextest" ] && [ -f "$REPORTS/junit.xml" ]; then
   mkdir -p "$REPORTS/../repo/target/nextest/ci"
@@ -396,6 +397,163 @@ fn acceptance_follows_the_same_rule_with_its_own_filter() {
     set_filter(&without, "acceptance", "property");
     let (_, _, verdict, _) = gate(&without, "acceptance");
     assert_eq!(verdict, "pass", "its own filter, not property's");
+}
+
+/// A whole-crate record for `layer`, over `path`, that expires on `expires`.
+fn excuse(fixture: &Fixture, layer: &str, path: &str, expires: &str) {
+    edit(fixture, |doc| {
+        let record = json!({
+            "path": path,
+            "layer": layer,
+            "owner": "fixture",
+            "reason": "no test is written yet",
+            "expires": expires,
+        });
+        doc.as_object_mut()
+            .expect("an object")
+            .entry("exemptions")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("a list")
+            .push(record);
+    });
+}
+
+const NAMED: &str =
+    "the property exemption (path **, owner fixture, expires 2099-01-01): no test is written yet";
+
+#[test]
+fn a_live_record_excuses_a_missing_property_test_and_says_so() {
+    let fixture = fixture("excused", &[], Some(&junit(&[("plain", true)])));
+    excuse(&fixture, "property", "**", "2099-01-01");
+    let (code, text, verdict, detail) = gate(&fixture, "property");
+    assert_eq!((code, verdict.as_str()), (Some(0), "exempt"), "{text}");
+    let said = format!("no test matches `property`; excused by {NAMED}");
+    assert_eq!(detail, said);
+    for line in ["[property] exempt: ", "exempt: [property] "] {
+        assert!(text.contains(&format!("{line}{said}")), "{text}");
+    }
+    assert!(!text.contains("[property] took the coverage run"), "{text}");
+    assert_eq!(problems(&fixture), Vec::<String>::new());
+}
+
+/// Each law's name, status and verdict in the last gate's report.
+fn law_verdicts(fixture: &Fixture) -> Vec<(Option<Value>, Option<Value>, Option<Value>)> {
+    let raw =
+        fs::read_to_string(fixture.repo.join("target/rust-tops/report.json")).expect("report.json");
+    let report: Value = serde_json::from_str(&raw).expect("report json");
+    report
+        .get("laws")
+        .and_then(Value::as_array)
+        .expect("laws")
+        .iter()
+        .map(|law| {
+            (
+                law.get("law").cloned(),
+                law.get("status").cloned(),
+                law.get("verdict").cloned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn no_law_reads_more_into_an_excused_layer_than_into_a_passed_one() {
+    let excused = fixture("excused-laws", &["laws"], Some(&junit(&[("plain", true)])));
+    excuse(&excused, "property", "**", "2099-01-01");
+    let passing = junit(&[("property_roundtrip", true)]);
+    let passed = fixture("excused-laws-pass", &["laws"], Some(&passing));
+    let (code, text, verdict, _) = gate(&excused, "property");
+    assert_eq!(verdict, "exempt", "{text}");
+    let (passed_code, passed_text, verdict, _) = gate(&passed, "property");
+    assert_eq!(verdict, "pass", "{passed_text}");
+    assert_eq!(code, passed_code, "{text}");
+    assert_eq!(problems(&excused), problems(&passed));
+    assert_eq!(law_verdicts(&excused), law_verdicts(&passed));
+}
+
+#[test]
+fn a_record_excuses_only_the_absence_of_a_test() {
+    // A matching test that fails still fails, and one that passes still passes.
+    for (name, passed, code, verdict) in [
+        ("excused-failing", false, 1, "fail"),
+        ("excused-passing", true, 0, "pass"),
+    ] {
+        let fixture = fixture(name, &[], Some(&junit(&[("property_x", passed)])));
+        excuse(&fixture, "property", "**", "2099-01-01");
+        let (got, text, row, _) = gate(&fixture, "property");
+        assert_eq!((got, row.as_str()), (Some(code), verdict), "{name}: {text}");
+        assert!(!text.contains("exempt"), "{name}: {text}");
+    }
+    // A report that is not there is not a missing test.
+    let unread = fixture("excused-unread", &[], None);
+    excuse(&unread, "property", ".", "2099-01-01");
+    let (code, text, verdict, _) = gate(&unread, "property");
+    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
+    // A record for the other layer excuses nothing here.
+    let other = fixture("excused-other", &[], Some(&junit(&[("plain", true)])));
+    excuse(&other, "acceptance", "**", "2099-01-01");
+    let (code, text, verdict, _) = gate(&other, "property");
+    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
+}
+
+#[test]
+fn an_expired_record_excuses_nothing_and_fails_the_gate() {
+    let fixture = fixture("excused-expired", &[], Some(&junit(&[("plain", true)])));
+    excuse(&fixture, "property", "**", "2020-01-01");
+    let (code, text, verdict, _) = gate(&fixture, "property");
+    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
+    let problems = problems(&fixture);
+    assert!(
+        problems.iter().any(|p| p.contains("expired on 2020-01-01")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_property_layer_that_runs_itself_is_excused_only_when_no_test_is_selected() {
+    let fixture = fixture("excused-own", &["unit"], None);
+    edit(&fixture, |doc| {
+        let layers = doc.pointer_mut("/layers").and_then(Value::as_array_mut);
+        for layer in layers.expect("layers") {
+            if layer.get("id").and_then(Value::as_str) == Some("coverage") {
+                layer
+                    .as_object_mut()
+                    .expect("a layer")
+                    .insert("enabled".into(), Value::Bool(false));
+            }
+        }
+    });
+    // Only the selecting run takes this code; `unit` passes.
+    let exits = |code: &str| {
+        fs::write(fixture.reports.join("nextest-exit"), code).expect("write");
+    };
+    exits("4");
+    let (_, text, verdict, _) = gate(&fixture, "property");
+    assert_eq!(verdict, "fail", "{text}");
+    excuse(&fixture, "property", "**", "2099-01-01");
+    let (code, text, verdict, detail) = gate(&fixture, "property");
+    assert_eq!((code, verdict.as_str()), (Some(0), "exempt"), "{text}");
+    assert!(detail.contains(NAMED), "{detail}");
+    assert!(text.contains("1 exempt (counted for no law)"), "{text}");
+    // A matching test that fails.
+    exits("100");
+    let (code, text, verdict, _) = gate(&fixture, "property");
+    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
+}
+
+#[test]
+fn a_presence_record_for_part_of_the_crate_is_a_config_error() {
+    let fixture = fixture("excused-part", &[], None);
+    excuse(&fixture, "property", "src/**", "2099-01-01");
+    for command in ["check", "gate"] {
+        let (code, text) = run_tops(&fixture, command);
+        assert_eq!(code, Some(2), "{command}: {text}");
+        assert!(
+            text.contains("exemptions: the property record for path \"src/**\""),
+            "{command}: {text}"
+        );
+    }
 }
 
 /// `check` or `gate` on the fixture: the exit code and what it printed.

@@ -56,6 +56,9 @@ pub(crate) struct Executed<'a> {
     /// What `cargo mutants` left in this run's `outcomes.json`: `None` when it
     /// did not finish, `Err` when the file is not the shape [`mutation`] reads.
     pub(crate) found: Option<Result<Outcomes, String>>,
+    /// Presence layers whose missing test a record excused, each with the
+    /// words that say so. Their runs are `Vacuous`: no evidence of anything.
+    pub(crate) exempt: Vec<(String, String)>,
 }
 
 /// `cargo` subcommands that have no `--version` of their own.
@@ -130,6 +133,7 @@ pub(crate) fn run<'a>(dir: &Path, plan: &GatePlan<'a>, mode: Mode) -> Result<Exe
             not_run: Vec::new(),
             listed: 0,
             found: None,
+            exempt: Vec::new(),
         },
         versions: HashMap::new(),
         asked: HashMap::new(),
@@ -300,7 +304,14 @@ impl<'a> Runner<'_, 'a> {
             return Ok(());
         }
         let clock = Clock::start();
-        let run = run_chain(self.dir, &layer.id, chain).map_err(Fault::env)?;
+        let (mut run, code) = run_chain_code(self.dir, &layer.id, chain).map_err(Fault::env)?;
+        // `cargo nextest` run with `--no-tests=fail` exits 4 when its filter
+        // selects no test.
+        if run.outcome == Outcome::Failed && code == Some(NO_TESTS_RUN) {
+            if let Some(why) = self.excused(&layer.id) {
+                self.excuse(&mut run, why);
+            }
+        }
         let version = first_tool(chain)
             // A tool that is not there has no version to ask for, and crap's
             // is named only when the lock pinned it.
@@ -309,6 +320,28 @@ impl<'a> Runner<'_, 'a> {
             .and_then(|argv| version_of(self.dir, argv, &mut self.versions));
         self.done.record(run, &clock, version);
         Ok(())
+    }
+
+    /// What to say of `layer` having no test, when a live record excuses it.
+    fn excused(&self, layer: &str) -> Option<String> {
+        let excuse = self
+            .plan
+            .excuses
+            .iter()
+            .find(|excuse| excuse.layer == layer)?;
+        let filter = self.plan.filters.for_layer(layer)?;
+        Some(format!(
+            "no test matches `{filter}`; excused by {}",
+            excuse.named()
+        ))
+    }
+
+    /// `run` is no evidence and no failure.
+    fn excuse(&mut self, run: &mut Run, why: String) {
+        println!("[{}] exempt: {why}", run.layer);
+        run.outcome = Outcome::Vacuous;
+        run.note = None;
+        self.done.exempt.push((run.layer.clone(), why));
     }
 
     /// A dry run names what the laws layer would do.
@@ -324,7 +357,7 @@ impl<'a> Runner<'_, 'a> {
     /// The run `layer` takes from `from`. `property` and `acceptance` pass
     /// only when that run also wrote a JUnit report holding a passed test
     /// they select by name; the report is read, never produced (HN-P3).
-    fn credited(&self, layer: &str, from: &str) -> Run {
+    fn credited(&mut self, layer: &str, from: &str) -> Run {
         let mut run = self.plan.tests.take(layer, from, &self.done.runs);
         let Some(filter) = self.plan.filters.for_layer(layer) else {
             return run;
@@ -341,8 +374,14 @@ impl<'a> Runner<'_, 'a> {
             .find(|timing| timing.layer == from)
             .map_or(self.done.started, |timing| timing.began);
         if let Err(why) = evidence::credit(layer, &root, filter, since) {
-            run.outcome = Outcome::Failed;
-            run.note = Some(why);
+            let excused = why.contains(evidence::NO_MATCH);
+            match self.excused(layer).filter(|_| excused) {
+                Some(said) => self.excuse(&mut run, said),
+                None => {
+                    run.outcome = Outcome::Failed;
+                    run.note = Some(why);
+                }
+            }
         }
         run
     }
@@ -352,6 +391,8 @@ impl<'a> Runner<'_, 'a> {
         for (layer, from) in self.done.shared.clone() {
             let run = self.credited(layer, from);
             match &run.note {
+                // `excuse` has said why.
+                None if self.done.is_exempt(layer) => {}
                 Some(note) => {
                     println!("[{layer}] took the {from} run, but it is no credit: {note}");
                 }
@@ -369,6 +410,18 @@ impl<'a> Runner<'_, 'a> {
 }
 
 impl Executed<'_> {
+    pub(crate) fn is_exempt(&self, layer: &str) -> bool {
+        self.exempt.iter().any(|(id, _)| id == layer)
+    }
+
+    /// Why `layer` is exempt, when it is.
+    pub(crate) fn exemption(&self, layer: &str) -> Option<&str> {
+        self.exempt
+            .iter()
+            .find(|(id, _)| id == layer)
+            .map(|(_, why)| why.as_str())
+    }
+
     /// Keep `run` with the time since `clock` and the tool's version.
     fn record(&mut self, run: Run, clock: &Clock, tool_version: Option<String>) {
         self.timing.push(Timing {
@@ -419,17 +472,21 @@ pub(crate) fn finish(layer: &str, ran: &[String], outcome: Outcome) -> Run {
     }
 }
 
-pub(crate) fn run_chain(dir: &Path, layer: &str, chain: &[Step]) -> Result<Run> {
+/// What `cargo nextest` exits with when no test was selected.
+const NO_TESTS_RUN: i32 = 4;
+
+/// The run of `chain`, and the exit code of the last step, when it exited.
+fn run_chain_code(dir: &Path, layer: &str, chain: &[Step]) -> Result<(Run, Option<i32>)> {
     let mut ran = Vec::new();
-    let mut outcome = Outcome::Passed;
+    let mut last = (Outcome::Passed, None);
     for step in chain {
         ran.push(step.display());
-        outcome = run_step(dir, step)?;
-        if !steps::chain_continues(outcome) {
+        last = run_step_code(dir, step)?;
+        if !steps::chain_continues(last.0) {
             break;
         }
     }
-    Ok(finish(layer, &ran, outcome))
+    Ok((finish(layer, &ran, last.0), last.1))
 }
 
 /// A layer that stopped because a pinned tool prints another version than its
@@ -559,24 +616,30 @@ fn stopped(layer: &str, ran: &[String], base: &Base, diff: Outcome) -> Run {
 }
 
 pub(crate) fn run_step(dir: &Path, step: &Step) -> Result<Outcome> {
+    run_step_code(dir, step).map(|(outcome, _)| outcome)
+}
+
+fn run_step_code(dir: &Path, step: &Step) -> Result<(Outcome, Option<i32>)> {
     match step.kind {
         Kind::Artifact => {
-            return Ok(step.artifact_path().map_or(Outcome::Failed, |path| {
+            let outcome = step.artifact_path().map_or(Outcome::Failed, |path| {
                 steps::artifact_outcome(&dir.join(path))
-            }));
+            });
+            return Ok((outcome, None));
         }
         Kind::Tool => {
             if let Err(missing) = steps::check_tool(&step.argv) {
                 println!("{missing}");
-                return Ok(Outcome::ToolMissing);
+                return Ok((Outcome::ToolMissing, None));
             }
         }
         Kind::Command => {}
     }
     Ok(match spawn(dir, step)? {
-        Spawned::Exited(status) if status.success() => Outcome::Passed,
-        Spawned::Exited(_) | Spawned::NoProgram => Outcome::Failed,
-        Spawned::Missing => Outcome::ToolMissing,
+        Spawned::Exited(status) if status.success() => (Outcome::Passed, status.code()),
+        Spawned::Exited(status) => (Outcome::Failed, status.code()),
+        Spawned::NoProgram => (Outcome::Failed, None),
+        Spawned::Missing => (Outcome::ToolMissing, None),
     })
 }
 
@@ -732,6 +795,7 @@ mod tests {
             not_run: Vec::new(),
             listed: 0,
             found: None,
+            exempt: Vec::new(),
         };
         assert!((done.seconds("a") - 3.5).abs() < 1e-9);
         assert!((done.seconds("b") - 4.0).abs() < 1e-9);

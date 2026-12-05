@@ -189,11 +189,17 @@ fn fixture(name: &str) -> Fixture {
     fixture
 }
 
-/// One record for `layer` over `src/**`, expiring on `expires`.
+/// One record for `layer`, expiring on `expires`: over `src/**`, or over the
+/// whole crate for a layer whose record must be.
 fn exempt(fixture: &Fixture, layer: &str, expires: &str) {
     edit(fixture, |doc| {
+        let path = if matches!(layer, "property" | "acceptance") {
+            "**"
+        } else {
+            "src/**"
+        };
         let record = json!({
-            "path": "src/**",
+            "path": path,
             "layer": layer,
             "owner": "fixture",
             "reason": "planted for the expiry rule",

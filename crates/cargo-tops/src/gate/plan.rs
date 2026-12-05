@@ -6,6 +6,7 @@ use anyhow::anyhow;
 
 use super::Fault;
 use crate::config::{self, TopsConfig};
+use crate::exemptions::{self, Excuse};
 use crate::facts::{Outcome, Run};
 use crate::lock::{self, Row};
 use crate::{credit, laws, steps};
@@ -348,6 +349,8 @@ pub(crate) struct GatePlan<'a> {
     pub(crate) pins: LayerPins,
     /// What to say about keys of the lock that nothing will check.
     pub(crate) pin_warnings: Vec<String>,
+    /// The live records that excuse `property` or `acceptance` a missing test.
+    pub(crate) excuses: Vec<Excuse>,
     pub(crate) units: Vec<Unit<'a>>,
 }
 
@@ -532,6 +535,7 @@ pub(crate) fn build<'a>(
         filters,
         pins,
         pin_warnings,
+        excuses: exemptions::excuses(cfg.exemptions.as_ref(), &exemptions::today()),
     })
 }
 
@@ -758,6 +762,7 @@ mod tests {
             filters: super::Filters::default(),
             pins: Vec::new(),
             pin_warnings: Vec::new(),
+            excuses: Vec::new(),
             units: Vec::new(),
         };
         assert!(plan.argv_of("static-lint").is_empty());

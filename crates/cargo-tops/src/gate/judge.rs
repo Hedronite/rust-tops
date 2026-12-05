@@ -26,6 +26,8 @@ pub(crate) struct Judgement {
     /// Commands that ran: a missing tool ran none, and the laws layer runs none.
     pub(crate) commands: usize,
     pub(crate) vacuous: usize,
+    /// Commands that ran for a layer a record then excused.
+    pub(crate) exempt_commands: usize,
     /// The numbers the coverage floors and the CRAP ratchet judged.
     pub(crate) measured: floors::Judged,
     pub(crate) laws_seconds: f64,
@@ -203,6 +205,7 @@ fn dry_judgement(
         count,
         commands: 0,
         vacuous: 0,
+        exempt_commands: 0,
         measured: floors::Judged::default(),
         laws_seconds: 0.0,
         judged: false,
@@ -246,7 +249,13 @@ fn finish(
     let vacuous = done
         .runs
         .iter()
-        .filter(|run| run.outcome == Outcome::Vacuous)
+        .filter(|run| run.outcome == Outcome::Vacuous && !done.is_exempt(&run.layer))
+        .count();
+    let exempt_commands = done
+        .runs
+        .iter()
+        .filter(|run| done.is_exempt(&run.layer))
+        .filter(|run| !done.shared.iter().any(|(layer, _)| *layer == run.layer))
         .count();
     let (count, short) = command_count(
         commands,
@@ -265,6 +274,7 @@ fn finish(
         count,
         commands,
         vacuous,
+        exempt_commands,
         measured,
         laws_seconds: laws.seconds,
         judged: laws.judged,
@@ -331,6 +341,9 @@ pub(crate) fn layer_verdict(
     } else {
         Floor::Met
     };
+    if done.is_exempt(id) {
+        return "exempt";
+    }
     row_verdict(&runs, floor)
 }
 
@@ -575,6 +588,7 @@ mod tests {
             count: String::new(),
             commands: 0,
             vacuous: 0,
+            exempt_commands: 0,
             measured: floors::Judged::default(),
             laws_seconds: 0.0,
             judged: false,
