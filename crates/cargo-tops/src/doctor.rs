@@ -8,7 +8,9 @@
 //! A tool is judged only when an enabled layer at or below `--max-tier` needs
 //! it, chosen as `lock --verify --max-tier` chooses, over the instance in the
 //! directory and every workspace member's. Each instance is held to the
-//! nearest `rust-tops.lock`, from its directory up to the workspace root.
+//! nearest `rust-tops.lock`, from its directory up to the workspace root. When
+//! `cargo metadata` fails, that root is the nearest one a manifest in the
+//! repository declares, and the failure is a finding.
 //! Every other pin is listed as `info`. A pin that is not a version is a
 //! `repo` finding whatever the tier. A directory with no instance at all is a
 //! `config` finding.
@@ -120,7 +122,7 @@ struct Workspace {
     /// The other member directories with an instance, when the directory is
     /// the root.
     members: Vec<PathBuf>,
-    /// There is a workspace here and its members could not be listed.
+    /// The directory is a workspace root and its members could not be listed.
     unread: bool,
 }
 
@@ -328,22 +330,15 @@ fn workspace(dir: &Path, probe: &mut Probe<'_>, report: &mut Report) -> Workspac
             },
             unread: false,
         },
-        Err(why) => Workspace {
-            top: dir.to_path_buf(),
-            members: Vec::new(),
-            unread: unread_workspace(dir, &why, report),
-        },
+        Err(why) => unlisted(dir, &why, report),
     }
 }
 
-/// Whether members were missed: `dir` declares a workspace that `cargo
-/// metadata` did not list, which is then a finding.
-fn unread_workspace(dir: &Path, why: &str, report: &mut Report) -> bool {
-    let declared = fs::read_to_string(dir.join("Cargo.toml"))
-        .ok()
-        .and_then(|raw| raw.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| manifest.contains_key("workspace"));
-    if declared {
+/// The workspace when `cargo metadata` named none: the root the manifests
+/// declare, which is then a finding, or else the directory itself.
+fn unlisted(dir: &Path, why: &str, report: &mut Report) -> Workspace {
+    let root = declared_root(dir);
+    if root.is_some() {
         report.find(
             "workspace",
             Class::Environment,
@@ -351,7 +346,36 @@ fn unread_workspace(dir: &Path, why: &str, report: &mut Report) -> bool {
             "make `cargo metadata --no-deps` pass here, then run doctor again",
         );
     }
-    declared
+    Workspace {
+        unread: root.as_deref() == Some(dir),
+        top: root.unwrap_or_else(|| dir.to_path_buf()),
+        members: Vec::new(),
+    }
+}
+
+/// The nearest directory from `dir` upward, not above its repository, whose
+/// manifest declares a workspace.
+fn declared_root(dir: &Path) -> Option<PathBuf> {
+    let repo = repository(dir);
+    dir.ancestors()
+        .take_while(|at| repo.is_none_or(|repo| at.starts_with(repo)))
+        .find(|at| declares_workspace(at))
+        .map(Path::to_path_buf)
+}
+
+fn declares_workspace(dir: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(dir.join("Cargo.toml")) else {
+        return false;
+    };
+    match raw.parse::<toml::Table>() {
+        Ok(manifest) => manifest.contains_key("workspace"),
+        // One that does not parse, which `cargo` cannot list either, is read
+        // for its table headers.
+        Err(_) => raw
+            .lines()
+            .map(str::trim_start)
+            .any(|line| line.starts_with("[workspace]") || line.starts_with("[workspace.")),
+    }
 }
 
 /// The member directories other than `dir` that hold an instance.

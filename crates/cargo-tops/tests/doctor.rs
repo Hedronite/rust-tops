@@ -1068,6 +1068,134 @@ fn a_workspace_that_cannot_be_listed_is_an_environment_finding() {
     );
 }
 
+/// [`two_members`] with the manifests `cargo` would read, and a root pin that
+/// is not the installed one, so it shows whether the root lock is judged.
+fn declared_members(name: &str) -> Scratch {
+    let repo = two_members(name);
+    repo.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n",
+    );
+    repo.write("crates/a/Cargo.toml", "[package]\nname = \"a\"\n");
+    repo.write("crates/b/Cargo.toml", "[package]\nname = \"b\"\n");
+    repo.lock("rustc = \"1.99.1\"\ncargo-nextest = \"0.9.998\"\n");
+    repo
+}
+
+const UNLISTED: &str = "workspace environment members were not read: `cargo metadata` exited 101";
+
+#[test]
+fn a_member_whose_workspace_cargo_cannot_list_is_still_held_to_the_root_lock() {
+    let repo = declared_members("sibling");
+    // As a sibling manifest that does not parse makes `cargo metadata`.
+    fs::remove_file(repo.root.join("bin/cargo-metadata")).expect("remove shim");
+    let judged =
+        "tool-pin environment cargo-nextest: ../../rust-tops.lock says 0.9.998, found 0.9.145";
+    let before = repo.tree();
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(findings(&doc), [UNLISTED, judged]);
+    // The root run says the same of the workspace.
+    let (_, at_root) = repo.json(&[]);
+    assert_eq!(first(&at_root), UNLISTED);
+    assert_eq!(
+        fix_of(&doc, "members were not read"),
+        fix_of(&at_root, "members were not read")
+    );
+    // A member's own lock still wins.
+    let (_, doc) = repo.json_at("crates/a", &[]);
+    assert!(
+        findings(&doc).contains(
+            &"tool-pin environment cargo-nextest: rust-tops.lock says 0.0.1, found 0.9.145".into()
+        ),
+        "{doc}"
+    );
+    assert_eq!(repo.tree(), before);
+    // A member with no instance of its own is told so, as when `cargo` answers.
+    repo.remove("crates/b/rust-tops.yaml");
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 2, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        [
+            UNLISTED,
+            "instance config no rust-tops.yaml here or in a member of a workspace rooted here",
+        ]
+    );
+}
+
+#[test]
+fn a_root_manifest_that_does_not_parse_still_declares_its_workspace() {
+    let repo = declared_members("bad-root");
+    fs::remove_file(repo.root.join("bin/cargo-metadata")).expect("remove shim");
+    for manifest in [
+        "[workspace]\nmembers = [\n",
+        "  [workspace.package]\nversion = \n",
+    ] {
+        repo.write("Cargo.toml", manifest);
+        let (code, doc) = repo.json_at("crates/b", &[]);
+        assert_eq!(code, 3, "{manifest}: {doc}");
+        assert_eq!(findings(&doc).len(), 2, "{manifest}: {doc}");
+        assert_eq!(first(&doc), UNLISTED, "{manifest}");
+    }
+    // One that names no workspace table is not taken for a root.
+    repo.write("Cargo.toml", "[package]\nname = \n");
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(findings(&doc), ["lock repo no rust-tops.lock"]);
+}
+
+#[test]
+fn a_member_under_a_toolchain_the_host_lacks_is_still_held_to_the_root_lock() {
+    let repo = declared_members("absent-member");
+    repo.script("rustc", ABSENT_PROXY);
+    repo.script("cargo", ABSENT_PROXY);
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.97.0\"\n");
+    repo.lock("rustc = \"1.97.0\"\n");
+    let home = repo.root.join("rustup");
+    fs::create_dir(&home).expect("mkdir");
+    let (code, doc) = repo.json_at("crates/b", &[]);
+    assert_eq!(code, 3, "{doc}");
+    let said = findings(&doc);
+    assert_eq!(
+        first(&doc),
+        "workspace environment members were not read: `cargo metadata` exited 1"
+    );
+    assert!(
+        said.contains(&"tool-pin environment rustc: ../../rust-tops.lock says 1.97.0, `rustc --version` exited 1".into()),
+        "{doc}"
+    );
+    assert!(!said.iter().any(|line| line.starts_with("lock ")), "{doc}");
+    assert_eq!(fs::read_dir(&home).expect("read dir").count(), 0);
+}
+
+#[test]
+fn a_workspace_above_the_repository_lends_a_directory_nothing() {
+    let repo = Scratch::clean("above");
+    repo.remove("rust-tops.lock");
+    fs::write(repo.root.join("Cargo.toml"), "[workspace]\n").expect("write");
+    fs::write(
+        repo.root.join("rust-tops.lock"),
+        "[tools]\ncargo-nextest = \"0.0.1\"\n",
+    )
+    .expect("write");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(findings(&doc), ["lock repo no rust-tops.lock"]);
+    // In no repository the walk is `cargo`'s own, all the way up.
+    fs::remove_dir_all(repo.repo().join(".git")).expect("remove .git");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(first(&doc), UNLISTED);
+    assert!(
+        findings(&doc).contains(
+            &"tool-pin environment cargo-nextest: ../rust-tops.lock says 0.0.1, found 0.9.145"
+                .into()
+        ),
+        "{doc}"
+    );
+}
+
 #[test]
 fn a_rust_toolchain_file_is_read_over_the_toml_beside_it() {
     let repo = Scratch::clean("two-files");
