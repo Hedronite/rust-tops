@@ -36,7 +36,10 @@ if [ "$1 $2" = "llvm-cov nextest" ]; then
   cp "$here/junit.xml" "$here/ws/target/nextest/ci/junit.xml"
 fi
 case "$1 $2" in
-  "nextest list") cat "$here/listing.json"; exit $? ;;
+  "nextest list")
+    echo "$*" > "$here/list-args"
+    [ -f Cargo.lock ] || echo 'version = 4' > Cargo.lock
+    cat "$here/listing.json"; exit $? ;;
   "nextest --version") echo "cargo-nextest 0.9.145 (stub)"; exit 0 ;;
   "llvm-cov --version") echo "cargo-llvm-cov 0.9.1"; exit 0 ;;
   "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
@@ -865,4 +868,104 @@ fn with_no_rust_version_the_toolchain_is_the_one_the_kit_pins() {
     fixture.written(&["--yes"]);
     let toolchain = fixture.read("rust-toolchain.toml");
     assert!(toolchain.contains("channel = \"1.99.1\""), "{toolchain}");
+}
+
+#[test]
+fn only_tests_that_run_a_crate_s_own_binary_look_like_acceptance_tests() {
+    let fixture = Fixture::new("journeys");
+    fixture.write(
+        "crates/cli/tests/other.rs",
+        "#[test]\nfn other() {\n    cargo_bin(\"cli-x\");\n}\n",
+    );
+    fixture.write("crates/cli/tests/plain.rs", "#[test]\nfn nothing() {}\n");
+    // `ffi-x` builds no binary, whatever its tests say.
+    fixture.write(
+        "crates/ffi/tests/j.rs",
+        "#[test]\nfn j() {\n    cargo_bin(\"x\");\n}\n",
+    );
+    fixture.listing(&["plain"]);
+    fixture.written(&["--yes", "--owner", "me"]);
+    let ffi = fixture.read("crates/ffi/rust-tops.yaml");
+    assert!(!ffi.contains("look like"), "{ffi}");
+    let cli = fixture.read("crates/cli/rust-tops.yaml");
+    let want = "3 of this crate's tests look like acceptance tests";
+    assert!(cli.contains(want), "{cli}");
+}
+
+#[test]
+fn the_tests_are_listed_with_the_ci_profile_when_there_is_one() {
+    let listed_with = |name: &str, config: Option<&str>| {
+        let fixture = Fixture::new(name);
+        if let Some(config) = config {
+            fixture.write(".config/nextest.toml", config);
+        }
+        fixture.written(&["--yes"]);
+        fs::read_to_string(fixture.base.join("list-args")).expect("listed")
+    };
+    let plain = listed_with("no-profile", None);
+    assert!(!plain.contains("--profile"), "{plain}");
+    let ci = listed_with("ci-profile", Some("[profile.ci]\n"));
+    assert!(ci.contains("--profile ci"), "{ci}");
+}
+
+#[test]
+fn a_gate_that_cannot_run_gives_resume_its_exit_code() {
+    let fixture = Fixture::new("no-run");
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("cargo-nextest 0.9.145", "cargo-nextest 0.9.100"),
+    );
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(out.contains("the gate could not run (exit 3)"), "{out}");
+}
+
+#[test]
+fn a_hand_over_with_nothing_to_warn_of_has_no_note() {
+    let fixture = Fixture::new("no-note");
+    let out = fixture.written(&["--yes"]);
+    assert!(!out.contains("note:"), "{out}");
+    assert!(out.contains("  git add -- "), "{out}");
+    assert!(!out.contains("Cargo.lock"), "{out}");
+}
+
+#[test]
+fn a_cargo_lock_the_run_made_is_handed_over_with_the_rest() {
+    let fixture = Fixture::new("made-lock");
+    fixture.git(&["rm", "-q", "Cargo.lock"]);
+    fixture.git(&["commit", "-q", "-m", "no lock"]);
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains(" Cargo.lock && git commit"), "{out}");
+    assert!(!out.contains("note:"), "{out}");
+}
+
+#[test]
+fn the_hand_over_says_what_the_commit_would_miss() {
+    let fixture = Fixture::new("notes");
+    // A lock that is there and not tracked, an ignored file, an old ledger.
+    fixture.git(&["rm", "-q", "--cached", "Cargo.lock"]);
+    fixture.git(&["commit", "-q", "-m", "untracked lock"]);
+    fixture.write(".gitignore", "/target\nRUST-TOPS.md\n");
+    fixture.write("crates/core/rust-tops-baseline.json", "{}\n");
+    let out = fixture.written(&["--yes"]);
+    for want in [
+        "note: Cargo.lock is not committed, and the lock_honesty law asks for it to be",
+        "note: RUST-TOPS.md is ignored by git",
+        "git add --force -- ",
+        "note: remove crates/core/rust-tops-baseline.json before --resume",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
+#[test]
+fn a_pinned_toolchain_the_host_lacks_is_the_one_asked_for() {
+    let fixture = Fixture::new("pinned-missing");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fs::write(fixture.base.join("home/missing"), "1.95.0\n").expect("write");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains("rustc: the adoption needs 1.95.0,"), "{err}");
 }

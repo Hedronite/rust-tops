@@ -88,7 +88,37 @@ pub(crate) fn shown(path: &Path, from: &Path) -> String {
 mod tests {
     use std::fs;
 
-    use super::inherited;
+    use super::{declared_root, inherited};
+
+    /// A fresh directory of its own with a `.git` at `repo` under it.
+    fn tree(name: &str, repo: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("nearest-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join(repo).join(".git")).expect("mkdir");
+        root
+    }
+
+    #[test]
+    fn the_search_for_a_declared_root_stops_at_the_repository() {
+        let outer = tree("repo", "repo");
+        let member = outer.join("repo/member");
+        fs::create_dir_all(&member).expect("mkdir");
+        fs::write(outer.join("Cargo.toml"), "[workspace]\n").expect("manifest");
+        let found = declared_root(&member);
+        fs::remove_dir_all(&outer).ok();
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_parse_is_read_for_its_headers() {
+        for (name, header) in [("table", "[workspace]"), ("sub", "[workspace.package]")] {
+            let root = tree(name, "");
+            fs::write(root.join("Cargo.toml"), format!("{header}\n[bad\n")).expect("manifest");
+            let found = declared_root(&root);
+            fs::remove_dir_all(&root).ok();
+            assert_eq!(found, Some(root), "{header}");
+        }
+    }
 
     #[test]
     fn nothing_above_the_workspace_root_is_read() {

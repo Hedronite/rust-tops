@@ -434,6 +434,8 @@ fn a_live_record_excuses_a_missing_property_test_and_says_so() {
         assert!(text.contains(&format!("{line}{said}")), "{text}");
     }
     assert!(!text.contains("[property] took the coverage run"), "{text}");
+    // A layer that took another's run ran no command to leave out of the count.
+    assert!(!text.contains("exempt (counted"), "{text}");
     assert_eq!(problems(&fixture), Vec::<String>::new());
 }
 
