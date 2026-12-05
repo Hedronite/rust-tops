@@ -969,3 +969,12 @@ fn a_pinned_toolchain_the_host_lacks_is_the_one_asked_for() {
     assert_eq!(code, 3, "{out}{err}");
     assert!(err.contains("rustc: the adoption needs 1.95.0,"), "{err}");
 }
+
+#[test]
+fn a_root_file_under_the_other_name_its_tool_reads_is_kept() {
+    let fixture = Fixture::new("also-read");
+    fixture.write(".clippy.toml", "# ours\n");
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains("kept existing .clippy.toml"), "{out}");
+    assert!(!fixture.root.join("clippy.toml").exists());
+}
