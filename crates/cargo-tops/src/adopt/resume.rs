@@ -57,29 +57,11 @@ pub(super) fn handover(
     made: Option<&str>,
 ) -> Result<String> {
     let root = &workspace.root;
-    let mut notes = Vec::new();
-    if let Some(lock) = made.filter(|_| !ignored(root, "Cargo.lock").unwrap_or(true)) {
-        written.push(lock.to_string());
-    } else if !committed(root, "Cargo.lock")? {
-        notes.push(
-            "Cargo.lock is not committed, and the lock_honesty law asks for it to be".to_string(),
-        );
-    }
-    let mut force = "";
-    for rel in &written {
-        if ignored(root, rel)? {
-            force = " --force";
-            notes.push(format!("{rel} is ignored by git"));
-        }
-    }
-    for member in &workspace.members {
-        if member.dir.join(baseline::DEFAULT_BASELINE).exists() {
-            notes.push(format!(
-                "remove {} before --resume, which writes a first baseline",
-                member.shown(baseline::DEFAULT_BASELINE)
-            ));
-        }
-    }
+    let mut notes: Vec<String> = cargo_lock(root, made, &mut written)?.into_iter().collect();
+    let ignored = ignored_among(root, &written)?;
+    let force = if ignored.is_empty() { "" } else { " --force" };
+    notes.extend(ignored.iter().map(|rel| format!("{rel} is ignored by git")));
+    notes.extend(old_ledgers(workspace));
     let listed: String = written.iter().map(|rel| format!("\n  {rel}")).collect();
     let words: Vec<String> = written.iter().map(|rel| quoted(rel)).collect();
     let notes: String = notes.iter().map(|note| format!("\nnote: {note}")).collect();
@@ -90,6 +72,46 @@ pub(super) fn handover(
         root.display(),
         words.join(" ")
     ))
+}
+
+/// Lists with what was written the `Cargo.lock` this run made, or says that
+/// one git does not track is wanted.
+fn cargo_lock(
+    root: &Path,
+    made: Option<&str>,
+    written: &mut Vec<String>,
+) -> Result<Option<String>> {
+    if let Some(lock) = made.filter(|_| !ignored(root, "Cargo.lock").unwrap_or(true)) {
+        written.push(lock.to_string());
+        return Ok(None);
+    }
+    let note = "Cargo.lock is not committed, and the lock_honesty law asks for it to be";
+    Ok((!committed(root, "Cargo.lock")?).then(|| note.to_string()))
+}
+
+/// The files of `written` that git ignores.
+fn ignored_among<'a>(root: &Path, written: &'a [String]) -> Result<Vec<&'a String>> {
+    let mut found = Vec::new();
+    for rel in written {
+        if ignored(root, rel)? {
+            found.push(rel);
+        }
+    }
+    Ok(found)
+}
+
+/// A line for each ledger that is there already.
+fn old_ledgers(workspace: &Workspace) -> impl Iterator<Item = String> + '_ {
+    workspace
+        .members
+        .iter()
+        .filter(|member| member.dir.join(baseline::DEFAULT_BASELINE).exists())
+        .map(|member| {
+            format!(
+                "remove {} before --resume, which writes a first baseline",
+                member.shown(baseline::DEFAULT_BASELINE)
+            )
+        })
 }
 
 /// `cargo tops adopt --resume`.

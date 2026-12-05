@@ -19,7 +19,7 @@ pub(crate) mod nearest;
 mod probe;
 mod write;
 
-pub(crate) use probe::{probe_in, run_probe, PROBE_LIMIT};
+pub(crate) use probe::{probe_in, probe_under, run_probe, PROBE_LIMIT};
 pub(crate) use write::write_values;
 
 /// One pinned tool: its lock key, the argv that prints its version, and the

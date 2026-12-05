@@ -100,6 +100,10 @@ fn adopt(
     let lock = NewLock::watch(&workspace.root);
     let fixes = presence_fixes(workspace, chosen, terms)?;
     let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
+    if let Some(why) = &writes.unready {
+        eprintln!("error: {why}. Nothing was written");
+        return Ok(ExitCode::from(3));
+    }
     confirm(request, chosen, ask)?;
     // Kept only once the files are written: until then a failure removes it.
     write(&workspace.root, &writes)?;
@@ -227,9 +231,17 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
     for name in &writes.kept {
         println!("would keep existing {name}");
     }
+    if let Some(why) = &writes.unready {
+        println!("would stop: {why}");
+    }
     println!("would run cargo nextest list, and write a test_filter or a dated exemption where no test would pass property or acceptance");
     println!("this plan builds nothing, so which layers would get a test_filter or a dated exemption is not verified");
     println!("would stop for the files to be committed; then `cargo tops adopt --resume` would:");
+    print_runs(chosen);
+}
+
+/// The commands `--resume` runs, for each member.
+fn print_runs(chosen: &[Chosen<'_>]) {
     for (member, _) in chosen {
         let at = if member.rel.is_empty() {
             "."

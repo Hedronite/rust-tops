@@ -88,19 +88,26 @@ fn tests_of(member: &Member) -> Vec<Test> {
     for (top, integration) in [("src", None), ("tests", Some(member.has_bin()))] {
         let root = member.dir.join(top);
         for file in rust_files(&root) {
-            let Ok(text) = fs::read_to_string(&file) else {
-                continue;
-            };
-            let journey = integration == Some(true) && runs_binary(&text);
-            let modules = match integration {
-                Some(_) => Vec::new(),
-                None => module_path(file.strip_prefix(&root).unwrap_or(&file)),
-            };
-            found.extend(scan(&text, &modules).into_iter().map(|mut test| {
-                test.journey = journey;
-                test
-            }));
+            found.extend(file_tests(&root, &file, integration));
         }
+    }
+    found
+}
+
+/// The tests of `file`, under `root`. `integration` is `None` for a unit-test
+/// tree, and otherwise says whether the crate has a binary to run.
+fn file_tests(root: &Path, file: &Path, integration: Option<bool>) -> Vec<Test> {
+    let Ok(text) = fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let journey = integration == Some(true) && runs_binary(&text);
+    let modules = match integration {
+        Some(_) => Vec::new(),
+        None => module_path(file.strip_prefix(root).unwrap_or(file)),
+    };
+    let mut found = scan(&text, &modules);
+    for test in &mut found {
+        test.journey = journey;
     }
     found
 }
@@ -204,16 +211,18 @@ impl Scan {
                 self.function(name);
                 2
             }
-            [open, ..] if matches!(*open, "{" | "(") => {
-                self.blocks.push(Block::Other);
-                1
-            }
-            [close, ..] if matches!(*close, "}" | ")") => {
-                self.close();
-                1
-            }
-            _ => 1,
+            _ => self.bracket(rest.first()),
         }
+    }
+
+    /// Opens or closes a block at a bracket; one token either way.
+    fn bracket(&mut self, token: Option<&&str>) -> usize {
+        match token.copied() {
+            Some("{" | "(") => self.blocks.push(Block::Other),
+            Some("}" | ")") => self.close(),
+            _ => {}
+        }
+        1
     }
 }
 

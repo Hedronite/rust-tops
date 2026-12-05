@@ -620,27 +620,35 @@ pub(crate) fn run_step(dir: &Path, step: &Step) -> Result<Outcome> {
 }
 
 fn run_step_code(dir: &Path, step: &Step) -> Result<(Outcome, Option<i32>)> {
-    match step.kind {
-        Kind::Artifact => {
-            let outcome = step.artifact_path().map_or(Outcome::Failed, |path| {
-                steps::artifact_outcome(&dir.join(path))
-            });
-            return Ok((outcome, None));
-        }
-        Kind::Tool => {
-            if let Err(missing) = steps::check_tool(&step.argv) {
-                println!("{missing}");
-                return Ok((Outcome::ToolMissing, None));
-            }
-        }
-        Kind::Command => {}
+    if let Some(outcome) = unstarted(dir, step) {
+        return Ok((outcome, None));
     }
-    Ok(match spawn(dir, step)? {
+    Ok(ended_as(&spawn(dir, step)?))
+}
+
+/// What `step` comes to with nothing to run: an artifact check, or a tool
+/// that is not there.
+fn unstarted(dir: &Path, step: &Step) -> Option<Outcome> {
+    match step.kind {
+        Kind::Artifact => Some(step.artifact_path().map_or(Outcome::Failed, |path| {
+            steps::artifact_outcome(&dir.join(path))
+        })),
+        Kind::Tool => steps::check_tool(&step.argv).err().map(|missing| {
+            println!("{missing}");
+            Outcome::ToolMissing
+        }),
+        Kind::Command => None,
+    }
+}
+
+/// The outcome of a spawned step, and its exit code when it exited.
+fn ended_as(spawned: &Spawned) -> (Outcome, Option<i32>) {
+    match spawned {
         Spawned::Exited(status) if status.success() => (Outcome::Passed, status.code()),
         Spawned::Exited(status) => (Outcome::Failed, status.code()),
         Spawned::NoProgram => (Outcome::Failed, None),
         Spawned::Missing => (Outcome::ToolMissing, None),
-    })
+    }
 }
 
 /// How `cargo mutants` ended: its outcome, exit code and what it printed.

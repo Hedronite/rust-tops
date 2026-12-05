@@ -71,6 +71,26 @@ impl Drop for Fixture {
     }
 }
 
+/// `rustc` as the `rustup` proxy answers: the toolchain `RUSTUP_TOOLCHAIN`
+/// names, or else the one a toolchain file here or above names, or else
+/// 1.99.1. One named in `$HOME/missing` is not installed.
+const RUSTC_STUB: &str = r#"#!/bin/sh
+channel=${RUSTUP_TOOLCHAIN:-}
+dir=$PWD
+while [ -z "$channel" ] && [ "$dir" != / ]; do
+  if [ -f "$dir/rust-toolchain.toml" ]; then
+    channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$dir/rust-toolchain.toml")
+  fi
+  dir=$(dirname "$dir")
+done
+channel=${channel:-1.99.1}
+if [ -f "$HOME/missing" ] && grep -qx "$channel" "$HOME/missing"; then exit 1; fi
+case $channel in
+  1.89) echo 'rustc 1.89.0 (stub)' ;;
+  *) echo "rustc $channel (stub)" ;;
+esac
+"#;
+
 fn manifest(name: &str, rest: &str) -> String {
     format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n{rest}"
@@ -141,7 +161,7 @@ impl Fixture {
 
     fn stubs(&self) {
         self.stub("cargo", CARGO_STUB);
-        self.stub("rustc", "#!/bin/sh\necho 'rustc 1.99.1 (stub)'\n");
+        self.stub("rustc", RUSTC_STUB);
         for plugin in [
             "cargo-nextest",
             "cargo-llvm-cov",
@@ -228,6 +248,7 @@ impl Fixture {
             .env("GIT_CEILING_DIRECTORIES", &self.base)
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CI")
+            .env_remove("RUSTUP_TOOLCHAIN")
             .arg("tops")
             .args(args)
             .arg("--path")
@@ -701,4 +722,48 @@ fn a_class_flag_or_a_path_that_names_nothing_real_is_exit_2() {
     let none = fixture.tops("crates", &["adopt", "--yes"]);
     assert_eq!(none.status.code(), Some(2));
     assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn the_lock_holds_the_toolchain_adopt_names() {
+    // The members ask for 1.89; the toolchain at hand is 1.99.1.
+    let fixture = Fixture::new("msrv");
+    fixture.written(&["--yes"]);
+    assert!(fixture
+        .read("rust-toolchain.toml")
+        .contains("channel = \"1.89\""));
+    let lock = fixture.read("rust-tops.lock");
+    for tool in ["rustc", "clippy", "rustfmt"] {
+        let pin = format!("{tool} = \"1.89.0\"");
+        assert!(lock.contains(&pin), "{pin}: {lock}");
+    }
+}
+
+#[test]
+fn a_toolchain_file_that_is_there_is_the_one_locked() {
+    let fixture = Fixture::new("pinned");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fixture.written(&["--yes"]);
+    let lock = fixture.read("rust-tops.lock");
+    assert!(lock.contains("rustc = \"1.95.0\""), "{lock}");
+}
+
+#[test]
+fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-toolchain");
+    fs::write(fixture.base.join("home/missing"), "1.89\n").expect("write");
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains("run `rustup toolchain install 1.89 --component clippy,rustfmt`. Nothing"),
+        "{err}"
+    );
+    assert_eq!(fixture.tree(), before);
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("would stop: rust-toolchain.toml would name 1.89, and rustc"),
+        "{out}"
+    );
 }

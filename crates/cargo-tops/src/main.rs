@@ -338,7 +338,8 @@ member, writes its baseline and gates again.\nExit codes:\n  0  --resume with ev
 or --plan\n  1  written and waiting to be committed; or, under --resume, a gate failed and no \
 baseline is left\n  2  a usage or config error, an instance already there without --force, \
 unconfirmed classes, a missing --owner or an unmet --resume condition; nothing was written\n  3  \
-a gate could not run"
+the toolchain rust-toolchain.toml would name is not installed (nothing was written), or a gate \
+could not run"
     )]
     Adopt(AdoptArgs),
     #[command(flatten)]

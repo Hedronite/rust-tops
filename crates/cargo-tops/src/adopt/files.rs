@@ -6,6 +6,7 @@
 //! member copy of a root file.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
@@ -30,6 +31,8 @@ pub(super) struct Writes {
     pub(super) files: Vec<Planned>,
     /// Root files that are there already, with the name found.
     pub(super) kept: Vec<String>,
+    /// Why the toolchain file to be written cannot be locked, when it cannot.
+    pub(super) unready: Option<String>,
 }
 
 /// A member with the class chosen for it.
@@ -70,7 +73,13 @@ pub(super) fn plan(
             replace: force == Force::Instances,
         });
     }
-    for (rel, contents) in root_files(workspace, chosen, &records, &msrv)? {
+    // The channel of the toolchain file to write, when none applies yet.
+    let channel = init_meta::toolchain_file(&workspace.root, None)
+        .is_none()
+        .then_some(msrv.as_str());
+    let (lock, unready) = lock_from_path(&workspace.root, channel)?;
+    writes.unready = unready;
+    for (rel, contents) in root_files(chosen, &records, (lock, channel))? {
         root_file(&workspace.root, rel, contents, &mut writes);
     }
     writes.files.extend(manifests(workspace, chosen)?);
@@ -108,17 +117,16 @@ fn instance(member: &Member, guess: &Guess, rustc: &str) -> Result<(String, Stri
 type Record = (String, String, String, String);
 
 fn root_files(
-    workspace: &Workspace,
     chosen: &[Chosen<'_>],
     records: &[Record],
-    msrv: &str,
+    (lock, channel): (String, Option<&str>),
 ) -> Result<Vec<(&'static str, String)>> {
     let classes: Vec<&str> = chosen
         .iter()
         .map(|(_, guess)| guess.class.as_str())
         .collect();
     let mut files = vec![
-        (TOOL_LOCK, lock_from_path(&workspace.root)?),
+        (TOOL_LOCK, lock),
         ("AGENTS.md", profiles::agents_md(&[])),
         ("RUST-TOPS.md", profiles::adoption_record_for(records)),
         ("deny.toml", profiles::DENY_TOML.to_string()),
@@ -134,8 +142,9 @@ fn root_files(
             profiles::workflow_for(&classes),
         ),
     ];
-    if init_meta::toolchain_file(&workspace.root, None).is_none() {
-        files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
+    if let Some(channel) = channel {
+        let text = profiles::rust_toolchain_toml(channel);
+        files.push(("rust-toolchain.toml", text));
     }
     Ok(files)
 }
@@ -170,13 +179,40 @@ fn root_file(root: &Path, rel: &str, contents: String, writes: &mut Writes) {
 }
 
 /// The lock template with the versions the tools print, by `lock --write`'s
-/// rules: a tool that does not answer keeps the template's pin.
-fn lock_from_path(root: &Path) -> Result<String> {
+/// rules: a tool that does not answer keeps the template's pin. With a
+/// `channel`, that of the toolchain file about to be written, the tools are
+/// asked under it, and the second value says why it cannot be locked.
+fn lock_from_path(root: &Path, channel: Option<&str>) -> Result<(String, Option<String>)> {
     let template = profiles::LOCK_TEMPLATE;
     let pins =
         lock::read_lock(template)?.ok_or_else(|| anyhow!("the lock template has no [tools]"))?;
-    let found = lock::found_versions(&pins, &mut lock::probe_in(root));
-    lock::write_values(template, &found).context("write the pins found on PATH")
+    let found = match channel {
+        Some(channel) => lock::found_versions(&pins, &mut lock::probe_under(root, channel)),
+        None => lock::found_versions(&pins, &mut lock::probe_in(root)),
+    };
+    let unready = channel.and_then(|channel| unready(channel, &found));
+    let lock = lock::write_values(template, &found).context("write the pins found on PATH")?;
+    Ok((lock, unready))
+}
+
+/// Why the toolchain `channel` cannot be locked: a tool it brings does not
+/// answer with its version. A lock written anyway would fail every gate.
+fn unready(channel: &str, found: &BTreeMap<String, String>) -> Option<String> {
+    let answers = |tool: &str| {
+        found
+            .get(tool)
+            .is_some_and(|version| lock::pin_matches(channel, version))
+    };
+    ["rustc", "clippy", "rustfmt"]
+        .into_iter()
+        .find(|tool| !answers(tool))
+        .map(|tool| {
+            format!(
+                "rust-toolchain.toml would name {channel}, and {tool} does not answer with that \
+                 version under it; run `rustup toolchain install {channel} --component \
+                 clippy,rustfmt`"
+            )
+        })
 }
 
 /// The manifests the strict lint table changes. When a member inherits the
@@ -187,35 +223,53 @@ fn manifests(workspace: &Workspace, chosen: &[Chosen<'_>]) -> Result<Vec<Planned
         .iter()
         .map(|(member, _)| init_meta::member_lints(&member.dir.join("Cargo.toml")))
         .collect::<Result<_>>()?;
-    let inherits = held.contains(&MemberLints::Defers);
-    let mut edits = Vec::new();
-    if inherits {
-        let classes: Vec<&str> = chosen
+    if !held.contains(&MemberLints::Defers) {
+        return chosen
             .iter()
-            .map(|(_, guess)| guess.class.as_str())
+            .map(own_rows)
+            .filter_map(Result::transpose)
             .collect();
-        let merge = init_meta::plan_merge(&workspace.root, shared_class(&classes))?;
-        edits.extend(
-            merge
-                .into_write()
-                .map(|(_, text)| manifest("Cargo.toml", text)),
-        );
     }
-    for ((member, guess), lints) in chosen.iter().zip(held) {
+    let mut edits: Vec<Planned> = root_rows(workspace, chosen)?.into_iter().collect();
+    for (member, lints) in chosen.iter().zip(held) {
         // A root package is part of the root's own merge.
-        if inherits && member.rel.is_empty() {
-            continue;
+        if !member.0.rel.is_empty() {
+            edits.extend(inheriting(member, lints)?);
         }
-        let at = member.dir.join("Cargo.toml");
-        let edit = match lints {
-            MemberLints::Defers => None,
-            MemberLints::Own => init_meta::merge_own_table(&at, &guess.class)?,
-            MemberLints::Without if inherits => init_meta::defer_to_workspace(&at)?,
-            MemberLints::Without => init_meta::merge_own_table(&at, &guess.class)?,
-        };
-        edits.extend(edit.map(|text| manifest(&member.shown("Cargo.toml"), text)));
     }
     Ok(edits)
+}
+
+/// The strict rows in the root's table, for the members that inherit it.
+fn root_rows(workspace: &Workspace, chosen: &[Chosen<'_>]) -> Result<Option<Planned>> {
+    let classes: Vec<&str> = chosen
+        .iter()
+        .map(|(_, guess)| guess.class.as_str())
+        .collect();
+    let merge = init_meta::plan_merge(&workspace.root, shared_class(&classes))?;
+    Ok(merge
+        .into_write()
+        .map(|(_, text)| manifest("Cargo.toml", text)))
+}
+
+/// The strict rows in a member's own table.
+fn own_rows((member, guess): &Chosen<'_>) -> Result<Option<Planned>> {
+    let edit = init_meta::merge_own_table(&member.dir.join("Cargo.toml"), &guess.class)?;
+    Ok(edit.map(|text| manifest(&member.shown("Cargo.toml"), text)))
+}
+
+/// A member of a workspace whose table takes the rows: one with no table of
+/// its own starts to inherit it.
+fn inheriting(chosen: &Chosen<'_>, lints: MemberLints) -> Result<Option<Planned>> {
+    let (member, _) = chosen;
+    match lints {
+        MemberLints::Defers => Ok(None),
+        MemberLints::Own => own_rows(chosen),
+        MemberLints::Without => {
+            let edit = init_meta::defer_to_workspace(&member.dir.join("Cargo.toml"))?;
+            Ok(edit.map(|text| manifest(&member.shown("Cargo.toml"), text)))
+        }
+    }
 }
 
 fn manifest(rel: &str, contents: String) -> Planned {
