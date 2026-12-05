@@ -789,11 +789,21 @@ fn a_directory_link_that_appears_while_sync_writes_is_never_followed() {
     }
 }
 
+/// Asks GitHub, so it runs only when `XTASK_NETWORK_TESTS=1`, which the
+/// `upstream-drift` CI job sets.
 #[test]
 fn upstream_diff_reports_no_change_at_the_beautifulrust_pin() {
+    if std::env::var("XTASK_NETWORK_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipped: upstream-diff needs the network; set XTASK_NETWORK_TESTS=1");
+        return;
+    }
     let (code, text) = xtask(&["upstream-diff", "beautifulrust"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("no change"), "{text}");
+}
+
+#[test]
+fn upstream_diff_refuses_another_name() {
     let (code, text) = xtask(&["upstream-diff", "other"]);
     assert_eq!(code, 2, "{text}");
 }

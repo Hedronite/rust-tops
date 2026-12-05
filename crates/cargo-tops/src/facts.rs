@@ -2234,6 +2234,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// These two laws are about the file itself. The gate removes an earlier
+    /// run's files first, so one that is absent was not written: they refuse.
+    #[test]
+    fn an_absent_or_empty_artifact_refuses_the_laws_about_it() {
+        let cfg = cfg();
+        let dir = std::env::temp_dir().join(format!("cargo-tops-record-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).expect("mkdir");
+        let runs = [
+            run("coverage", "cargo llvm-cov nextest", Outcome::Failed),
+            run("crap", "cargo crap", Outcome::Failed),
+        ];
+        let ctx = Ctx {
+            artifacts: &dir,
+            ..ctx_with(&cfg, &runs)
+        };
+        let refused = |choice: Choice| matches!(choice, Choice::Fact { met: false, .. });
+        assert!(refused(record_nonempty(&ctx)));
+        assert!(refused(crap_wires_coverage(&ctx)));
+        fs::write(dir.join(steps::LCOV), "lcov\n").expect("write lcov");
+        assert!(refused(record_nonempty(&ctx)));
+        fs::write(dir.join(steps::CRAP), "").expect("empty crap");
+        assert!(refused(record_nonempty(&ctx)));
+        fs::write(dir.join(steps::CRAP), "{}").expect("write crap");
+        assert!(!refused(record_nonempty(&ctx)));
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_missing_tool_beside_a_vacuous_run_is_still_read() {
         let cfg = cfg();

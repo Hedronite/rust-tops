@@ -105,9 +105,24 @@ fn carry_out(
     opts: Options,
 ) -> Result<ExitCode, Fault> {
     report::announce_skipped(plan);
+    drop_old_coverage(plan, opts.mode)?;
     let done = execute::run(dir, plan, opts.mode)?;
     let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
     Ok(report::finish(dir, cfg, opts, plan, &done, &judged))
+}
+
+/// Before any command, a run with a coverage or crap layer removes the
+/// coverage files an earlier gate left ([`crate::steps::clear_coverage`]), even
+/// when a pinned tool then stops the layer. A dry run removes nothing.
+fn drop_old_coverage(plan: &plan::GatePlan<'_>, mode: Mode) -> Result<(), Fault> {
+    let used = plan
+        .units
+        .iter()
+        .any(|unit| matches!(unit.layer.id.as_str(), "coverage" | "crap"));
+    if used && mode == Mode::Run {
+        crate::steps::clear_coverage(&plan.report).map_err(Fault::env)?;
+    }
+    Ok(())
 }
 
 /// The config could not be loaded or failed `check`: exit 2. The report is

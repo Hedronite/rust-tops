@@ -251,6 +251,21 @@ pub(crate) fn coverage_steps(dir: &Path) -> Vec<Step> {
     ]
 }
 
+/// Removes [`LCOV`], [`SUMMARY`] and [`CRAP`] under `dir`, so that no layer,
+/// floor or law reads a coverage file its own run did not write. One that is
+/// not there is already removed.
+pub(crate) fn clear_coverage(dir: &Path) -> anyhow::Result<()> {
+    [LCOV, SUMMARY, CRAP].iter().try_for_each(|name| {
+        let path = dir.join(name);
+        match fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(anyhow::Error::new(err).context(format!("remove {}", path.display())))
+            }
+            _ => Ok(()),
+        }
+    })
+}
+
 /// `test -s` is true when the path exists and its size is greater than zero.
 /// An empty artifact is [`Outcome::Failed`], not [`Outcome::Vacuous`].
 #[must_use]

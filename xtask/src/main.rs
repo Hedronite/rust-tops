@@ -203,14 +203,14 @@ fn sync(root: &Path, check: bool) -> Result<bool> {
     for pair in &pairs {
         let source = read_source(&root.join(&pair.source))?;
         let dest = root.join(&pair.dest);
-        if let Some(dir) = linked_dir(root, &pair.dest) {
+        if let Some(dir) = linked_dir(root, &pair.dest)? {
             problems.push(format!(
                 "{} is under {dir}, which is a symlink; copies sit in real directories, so remove the link {dir}",
                 pair.dest
             ));
             continue;
         }
-        let problem = match state(&dest, &source)? {
+        let problem = match state(&pair.dest, &dest, &source)? {
             State::Same => continue,
             State::Symlink => "is a symlink; copies are regular files, so remove the link",
             State::NotAFile => "is not a regular file",
@@ -346,26 +346,57 @@ fn read_source(path: &Path) -> Result<Source> {
 
 /// The first directory above `rel`, under `root`, that is a symlink. One
 /// that is not there yet, or cannot be read, is not a link: `write` makes
-/// it, or `state` reports why the copy cannot be read.
-fn linked_dir(root: &Path, rel: &str) -> Option<String> {
+/// it, or `state` reports why the copy cannot be read. A `stat` that met a
+/// link as it was swapped is refused ([`mid_swap`]).
+fn linked_dir(root: &Path, rel: &str) -> Result<Option<String>> {
     let mut dir = PathBuf::new();
     let parents = Path::new(rel).parent().map(Path::components);
     for part in parents.into_iter().flatten() {
         dir.push(part);
         match fs::symlink_metadata(root.join(&dir)) {
-            Ok(meta) if meta.file_type().is_symlink() => return Some(dir.display().to_string()),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Ok(Some(dir.display().to_string()));
+            }
             Ok(_) => {}
-            Err(_) => break,
+            Err(err) => {
+                refuse_mid_swap(&err, rel, &root.join(&dir))?;
+                break;
+            }
         }
     }
-    None
+    Ok(None)
 }
 
-fn state(dest: &Path, source: &Source) -> Result<State> {
+/// macOS answers `EINVAL` to a path walk that meets a link as it is swapped,
+/// where a link that was already there answers `ELOOP` or `ENOTDIR`.
+fn mid_swap(err: &std::io::Error) -> bool {
+    // `EINVAL` from the system: the kind alone also covers errors that never
+    // reached it, such as a name holding a NUL.
+    err.raw_os_error().is_some() && err.kind() == std::io::ErrorKind::InvalidInput
+}
+
+/// The refusal when a `stat` of the directory `dir` above `rel` met a link as
+/// it was swapped. Any other error is left to `write` or `state`.
+fn refuse_mid_swap(err: &std::io::Error, rel: &str, dir: &Path) -> Result<()> {
+    if mid_swap(err) {
+        return Err(refused(rel, dir));
+    }
+    Ok(())
+}
+
+/// Why the `stat` or `open` (`doing`) of `dest`, the copy `rel`, failed.
+fn walk_failed(err: std::io::Error, rel: &str, dest: &Path, doing: &str) -> anyhow::Error {
+    if mid_swap(&err) {
+        return refused(rel, dest.parent().unwrap_or(dest));
+    }
+    anyhow::Error::new(err).context(format!("{doing} {}", dest.display()))
+}
+
+fn state(rel: &str, dest: &Path, source: &Source) -> Result<State> {
     let meta = match fs::symlink_metadata(dest) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(State::Missing),
-        Err(err) => return Err(err).with_context(|| format!("stat {}", dest.display())),
+        Err(err) => return Err(walk_failed(err, rel, dest, "stat")),
     };
     if meta.file_type().is_symlink() {
         return Ok(State::Symlink);
@@ -373,7 +404,7 @@ fn state(dest: &Path, source: &Source) -> Result<State> {
     if !meta.is_file() {
         return Ok(State::NotAFile);
     }
-    let bytes = fs::read(dest).with_context(|| format!("read {}", dest.display()))?;
+    let bytes = fs::read(dest).map_err(|err| walk_failed(err, rel, dest, "read"))?;
     Ok(if bytes != source.bytes {
         State::Differs
     } else if executable(&meta) != source.executable {
@@ -420,6 +451,18 @@ fn refused(rel: &str, dir: &Path) -> anyhow::Error {
         "{rel}: {} is a symlink or not a directory; sync does not follow it",
         dir.display()
     )
+}
+
+/// Why the held walk could not open the directory `dir` above `rel`. A link,
+/// something that is not a directory, a name that is gone, and `EINVAL` from
+/// a link swapped mid-open are one refusal.
+#[cfg(unix)]
+fn open_failed(err: rustix::io::Errno, rel: &str, dir: &Path) -> anyhow::Error {
+    use rustix::io::Errno;
+    match err {
+        Errno::LOOP | Errno::NOTDIR | Errno::NOENT | Errno::INVAL => refused(rel, dir),
+        err => anyhow::Error::new(err).context(format!("open {}", dir.display())),
+    }
 }
 
 /// The directory a copy is written into, held open.
@@ -470,11 +513,8 @@ impl Parent {
                 Ok(()) | Err(Errno::EXIST) => {}
                 Err(err) => return Err(err).with_context(|| format!("create {}", dir.display())),
             }
-            fd = match openat(&fd, name, flags.union(OFlags::NOFOLLOW), Mode::empty()) {
-                Ok(next) => next,
-                Err(Errno::LOOP | Errno::NOTDIR | Errno::NOENT) => return Err(refused(rel, &dir)),
-                Err(err) => return Err(err).with_context(|| format!("open {}", dir.display())),
-            };
+            fd = openat(&fd, name, flags.union(OFlags::NOFOLLOW), Mode::empty())
+                .map_err(|err| open_failed(err, rel, &dir))?;
         }
         Ok(Self { dir, fd })
     }
@@ -718,6 +758,43 @@ mod tests {
             reason = "already in this crate when the strict table was turned on"
         )]
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `EINVAL`, as a path walk that met a link mid-swap answers it, is the
+    /// refusal at every `stat` and `open`. Any other error is itself.
+    #[test]
+    fn einval_from_a_path_walk_is_the_refusal_and_another_error_is_not() {
+        use rustix::io::Errno;
+        let rel = "config/AGENTS.md";
+        let dir = Path::new("/repo/config");
+        let dest = dir.join("AGENTS.md");
+        let want = "config/AGENTS.md: /repo/config is a symlink or not a directory; \
+                    sync does not follow it";
+        let einval = || std::io::Error::from_raw_os_error(Errno::INVAL.raw_os_error());
+        assert!(mid_swap(&einval()));
+        for errno in [Errno::LOOP, Errno::NOTDIR, Errno::NOENT, Errno::INVAL] {
+            assert_eq!(open_failed(errno, rel, dir).to_string(), want, "{errno:?}");
+        }
+        for doing in ["stat", "read"] {
+            assert_eq!(walk_failed(einval(), rel, &dest, doing).to_string(), want);
+        }
+        let denied = std::io::Error::from_raw_os_error(Errno::ACCESS.raw_os_error());
+        assert!(!mid_swap(&denied));
+        assert_eq!(
+            walk_failed(denied, rel, &dest, "stat").to_string(),
+            "stat /repo/config/AGENTS.md"
+        );
+        assert_eq!(
+            open_failed(Errno::ACCESS, rel, dir).to_string(),
+            "open /repo/config"
+        );
+        // A name with a NUL never reaches the system, so it is no swap.
+        let walked = refuse_mid_swap(&einval(), rel, dir).expect_err("refused");
+        assert_eq!(walked.to_string(), want);
+        let gone = std::io::Error::from_raw_os_error(Errno::NOENT.raw_os_error());
+        assert!(refuse_mid_swap(&gone, rel, dir).is_ok());
+        let nul = fs::symlink_metadata("a\0b").expect_err("NUL");
+        assert!(!mid_swap(&nul), "{nul:?}");
     }
 
     /// The path walk `write` takes off Unix, run here: it makes the missing
