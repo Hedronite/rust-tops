@@ -1,0 +1,772 @@
+//! `cargo tops doctor`, against shims on `PATH` and a real git repository.
+//!
+//! Each test makes its own scratch directory under the system temp dir and
+//! removes only that. The shim directory is first on `PATH`; the system
+//! directories after it supply `sh` and `git`.
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{json, Value};
+
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).ok();
+    }
+}
+
+const CARGO_SHIM: &str = "#!/bin/sh
+if [ \"$1\" = --version ]; then echo 'cargo 1.99.1 (shim)'; exit 0; fi
+sub=\"$1\"; shift
+[ -x \"${0%/*}/cargo-$sub\" ] || exit 101
+exec \"${0%/*}/cargo-$sub\" \"$@\"
+";
+
+impl Scratch {
+    /// A repo `doctor` has nothing to say against.
+    fn clean(name: &str) -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "cargo-tops-doctor-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("bin")).expect("mkdir bin");
+        fs::create_dir_all(root.join("repo")).expect("mkdir repo");
+        let scratch = Scratch { root };
+        scratch.script("cargo", CARGO_SHIM);
+        scratch.tool("rustc", "rustc 1.99.1 (shim)");
+        scratch.tool("cargo-nextest", "cargo-nextest 0.9.145");
+        scratch.tool("cargo-llvm-cov", "cargo-llvm-cov 0.9.1");
+        scratch.tool("cargo-crap", "cargo-crap 0.9.0");
+        scratch.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
+        scratch.lock("rustc = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\nproptest = \"1\"\n");
+        scratch.write("AGENTS.md", "See [the notes](docs/notes.md).\n");
+        scratch.write("docs/notes.md", "notes\n");
+        scratch.instance("");
+        scratch.git(&["init", "-q", "-b", "main"]);
+        scratch.git(&["add", "-A"]);
+        scratch.git(&["commit", "-q", "-m", "one"]);
+        scratch.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        scratch.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        scratch
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        let path = self.root.join("bin").join(name);
+        fs::write(&path, body).expect("write shim");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    }
+
+    fn tool(&self, name: &str, line: &str) {
+        self.script(name, &format!("#!/bin/sh\nprintf '%s\\n' '{line}'\n"));
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.repo().join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+
+    /// `rust-tops.yaml` for a `library-core` crate in `rel`, as `init` writes it.
+    fn instance(&self, rel: &str) -> String {
+        let made = self.root.join("init");
+        fs::remove_dir_all(&made).ok();
+        fs::create_dir_all(&made).expect("mkdir");
+        let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .args([
+                "tops",
+                "init",
+                "--class",
+                "library-core",
+                "--name",
+                "x",
+                "--path",
+            ])
+            .arg(&made)
+            .env("HOME", &self.root)
+            .output()
+            .expect("spawn init");
+        assert!(init.status.success(), "{init:?}");
+        let yaml = fs::read_to_string(made.join("rust-tops.yaml")).expect("yaml");
+        self.write(&format!("{rel}rust-tops.yaml"), &yaml);
+        yaml
+    }
+
+    /// Shims for the tools a `library-core` gate runs up to tier 1.
+    fn gate_tools(&self) {
+        self.tool("cargo-clippy", "clippy 0.1.99");
+        self.tool("cargo-fmt", "rustfmt 1.10.0-stable");
+        self.tool("cargo-deny", "cargo-deny 0.18.9");
+        self.tool("cargo-mutants", "cargo-mutants 27.1.0");
+    }
+
+    /// A `cargo metadata` that names `root` and the manifests under it.
+    fn metadata(&self, root: &Path, members: &[&str]) {
+        let root = root.canonicalize().expect("canonical");
+        let packages: Vec<Value> = members
+            .iter()
+            .map(|member| json!({ "manifest_path": root.join(member).join("Cargo.toml") }))
+            .collect();
+        let doc = json!({ "workspace_root": root, "packages": packages });
+        self.tool("cargo-metadata", &doc.to_string());
+    }
+
+    fn lock(&self, pins: &str) {
+        self.write("rust-tops.lock", &format!("[tools]\n{pins}"));
+    }
+
+    fn remove(&self, rel: &str) {
+        fs::remove_file(self.repo().join(rel)).expect("remove");
+    }
+
+    fn git(&self, args: &[&str]) {
+        git_in(&self.repo(), &self.root, args);
+    }
+
+    fn run_at(&self, path: &Path, args: &[&str]) -> Output {
+        let search = std::env::join_paths([
+            self.root.join("bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
+        Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .args(["tops", "doctor", "--path"])
+            .arg(path)
+            .args(args)
+            .env("PATH", search)
+            .env("HOME", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .output()
+            .expect("spawn cargo-tops doctor")
+    }
+
+    /// The exit code and the `--json` object.
+    fn json(&self, args: &[&str]) -> (i32, Value) {
+        let mut all = args.to_vec();
+        all.push("--json");
+        let out = self.run_at(&self.repo(), &all);
+        let doc: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+        let code = out.status.code().expect("an exit code");
+        assert_eq!(at(&doc, "/exit_code"), code, "{doc}");
+        assert_eq!(at(&doc, "/schema"), 1, "{doc}");
+        (code, doc)
+    }
+
+    /// Every file under the repo, `.git` included, with its bytes.
+    fn tree(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        let mut open = vec![self.repo()];
+        while let Some(dir) = open.pop() {
+            for entry in fs::read_dir(dir).expect("read dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    let bytes = fs::read(&path).expect("read");
+                    found.insert(path, bytes);
+                }
+            }
+        }
+        found
+    }
+}
+
+fn git_in(dir: &Path, home: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .output()
+        .expect("spawn git");
+    assert!(out.status.success(), "{args:?}: {out:?}");
+}
+
+/// The value at `pointer`, or null.
+fn at(doc: &Value, pointer: &str) -> Value {
+    doc.pointer(pointer).cloned().unwrap_or_default()
+}
+
+/// The string at `pointer`.
+fn text_at(doc: &Value, pointer: &str) -> String {
+    at(doc, pointer).as_str().expect("a string").to_string()
+}
+
+fn rows(doc: &Value, pointer: &str) -> Vec<Value> {
+    at(doc, pointer).as_array().expect("an array").clone()
+}
+
+fn first(doc: &Value) -> String {
+    findings(doc).into_iter().next().expect("a finding")
+}
+
+/// Each `info` line as `check detail`.
+fn info(doc: &Value) -> Vec<String> {
+    rows(doc, "/info")
+        .iter()
+        .map(|row| format!("{} {}", text_at(row, "/check"), text_at(row, "/detail")))
+        .collect()
+}
+
+/// Each finding as `check status detail`.
+fn findings(doc: &Value) -> Vec<String> {
+    rows(doc, "/findings")
+        .iter()
+        .map(|finding| {
+            let field = |name: &str| text_at(finding, name);
+            assert!(!field("/fix").is_empty(), "{finding}");
+            let (check, status) = (field("/check"), field("/status"));
+            format!("{check} {status} {}", field("/detail"))
+        })
+        .collect()
+}
+
+/// The fix of the finding whose detail holds `part`.
+fn fix_of(doc: &Value, part: &str) -> String {
+    let all = rows(doc, "/findings");
+    let found = all
+        .iter()
+        .find(|finding| text_at(finding, "/detail").contains(part))
+        .expect("a finding with that detail");
+    text_at(found, "/fix")
+}
+
+#[test]
+fn a_clean_repo_exits_0_lists_each_check_and_writes_nothing() {
+    let repo = Scratch::clean("clean");
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(at(&doc, "/findings"), json!([]));
+    let passed: Vec<String> = rows(&doc, "/ok")
+        .iter()
+        .map(|row| format!("{} {}", text_at(row, "/check"), text_at(row, "/detail")))
+        .collect();
+    assert_eq!(
+        passed,
+        [
+            "instance rust-tops.yaml loads",
+            "toolchain rustc 1.99.1 matches rust-toolchain 1.99.1",
+            "toolchain cargo 1.99.1 matches rust-toolchain 1.99.1",
+            "tool-pin rustc 1.99.1 matches rust-tops.lock 1.99.1",
+            "tool-pin cargo-nextest 0.9.145 matches rust-tops.lock 0.9.145",
+            "base-ref origin/main (from origin/HEAD)",
+            "link AGENTS.md: 1 relative link(s) resolve",
+        ]
+    );
+    assert_eq!(
+        info(&doc),
+        [
+            "tool-pin clippy: no pin in rust-tops.lock",
+            "tool-pin rustfmt: no pin in rust-tops.lock",
+            "tool-pin cargo-llvm-cov: no pin in rust-tops.lock",
+            "tool-pin cargo-mutants: no pin in rust-tops.lock",
+            "tool-pin cargo-crap: no pin in rust-tops.lock",
+            "tool-pin cargo-deny: no pin in rust-tops.lock",
+            "tool-pin proptest: a library or name, not a tool on PATH",
+        ]
+    );
+    assert_eq!(repo.tree(), before);
+}
+
+#[test]
+fn the_json_object_has_the_same_keys_with_and_without_findings() {
+    let repo = Scratch::clean("keys");
+    let keys = |value: &Value| {
+        let object = value.as_object().expect("object");
+        object.keys().cloned().collect::<Vec<_>>()
+    };
+    let (_, clean) = repo.json(&[]);
+    assert_eq!(
+        keys(&clean),
+        ["exit_code", "findings", "info", "ok", "schema"]
+    );
+    assert_eq!(keys(&at(&clean, "/info/0")), ["check", "detail"]);
+    repo.remove("docs/notes.md");
+    let (_, dirty) = repo.json(&[]);
+    assert_eq!(keys(&dirty), keys(&clean));
+    assert_eq!(
+        keys(&at(&dirty, "/findings/0")),
+        ["check", "detail", "fix", "status"]
+    );
+    assert_eq!(keys(&at(&dirty, "/ok/0")), ["check", "detail"]);
+}
+
+#[test]
+fn the_text_report_lists_passes_then_findings_with_their_fixes() {
+    let repo = Scratch::clean("text");
+    repo.remove("docs/notes.md");
+    let out = repo.run_at(&repo.repo(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with(
+            "ok       instance: rust-tops.yaml loads\nok       toolchain: rustc 1.99.1"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\ninfo     tool-pin: proptest: a library or name, not a tool on PATH\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "finding  link: [repo] AGENTS.md:1: docs/notes.md is not there\n         \
+             fix: link to a file in the repo, or to a pinned URL\n\
+             doctor: 1 finding(s), exit 1\n"
+        ),
+        "{text}"
+    );
+}
+
+/// No toolchain file, an instance that no longer loads, and a lock with a pin
+/// that is not a version beside pins the tools do not match.
+fn leave_as_an_older_kit_did(repo: &Scratch) {
+    repo.remove("rust-toolchain.toml");
+    repo.write("rust-tops.yaml", "protocol: 3\n");
+    repo.lock(
+        "rustc = \"1.98.0\"\ncargo = \"1.98.0\"\ncargo-llvm-cov = \"cargo-llvm-cov\"\n\
+         cargo-crap = \"0.5.0\"\ncargo-fuzz = \"0.13.2\"\nmsrv = \"1.89.0\"\n",
+    );
+}
+
+/// The shape of a repo adopted by an older kit: a pin that is not a version,
+/// pins behind and ahead of the tools, a tool that is not installed, and no
+/// toolchain file. Its instance no longer loads, so every pin is judged.
+#[test]
+fn one_bad_pin_hides_no_other() {
+    let repo = Scratch::clean("old-lock");
+    leave_as_an_older_kit_did(&repo);
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(first(&doc).starts_with("instance config "), "{doc}");
+    assert_eq!(
+        findings(&doc).split_off(1),
+        [
+            "tool-pin repo [tools] cargo-llvm-cov = \"cargo-llvm-cov\": a pin is dot-separated digits such as \"0.9.0\" or \"0.9\"",
+            "toolchain repo no rust-toolchain.toml or rust-toolchain applies",
+            "tool-pin environment rustc: rust-tops.lock says 1.98.0, found 1.99.1",
+            "tool-pin environment cargo-crap: rust-tops.lock says 0.5.0, found 0.9.0",
+            "tool-pin environment cargo-fuzz: rust-tops.lock says 0.13.2, `cargo fuzz --version` exited 101",
+            "tool-pin environment cargo: rust-tops.lock says 1.98.0, found 1.99.1",
+        ]
+    );
+    assert_eq!(
+        info(&doc),
+        ["tool-pin msrv: not a tool rust-tops knows, not checked"]
+    );
+    for (part, fix) in [
+        (
+            "cargo-llvm-cov",
+            "write cargo-llvm-cov = \"0.9.1\", the version installed here",
+        ),
+        (
+            "cargo-crap",
+            "run `cargo install --locked cargo-crap --version 0.5.0`, or change the pin",
+        ),
+        (
+            "cargo-fuzz",
+            "run `cargo install --locked cargo-fuzz --version 0.13.2`",
+        ),
+    ] {
+        assert_eq!(fix_of(&doc, part), fix);
+    }
+    assert_eq!(repo.tree(), before);
+}
+
+#[test]
+fn a_pin_that_is_not_a_version_is_a_repo_finding_with_a_fix() {
+    let repo = Scratch::clean("bad-absent");
+    repo.lock("cargo-fuzz = \"latest\"\ncargo-deny = 3\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        fix_of(&doc, "cargo-fuzz"),
+        "write cargo-fuzz as a version such as \"0.9.0\""
+    );
+    assert!(findings(&doc)
+        .iter()
+        .any(|line| line.starts_with("tool-pin repo ") && line.contains("a pin is a string")));
+}
+
+#[test]
+fn only_the_tools_the_layers_up_to_max_tier_need_are_judged() {
+    let repo = Scratch::clean("tiers");
+    repo.gate_tools();
+    repo.instance("");
+    repo.lock(
+        "rustc = \"1.99.1\"\nclippy = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\n\
+         cargo-mutants = \"1.0.0\"\ncargo-fuzz = \"0.12\"\nkani-verifier = \"0.68.0\"\n",
+    );
+    let (code, doc) = repo.json(&["--max-tier", "0"]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(
+        info(&doc),
+        [
+            "tool-pin rustfmt: no pin in rust-tops.lock",
+            "tool-pin cargo-llvm-cov: no pin in rust-tops.lock",
+            "tool-pin cargo-crap: no pin in rust-tops.lock",
+            "tool-pin cargo-deny: no pin in rust-tops.lock",
+            "tool-pin cargo-fuzz 0.12: not needed at tier 0",
+            "tool-pin cargo-mutants 1.0.0: not needed at tier 0",
+            "tool-pin kani-verifier 0.68.0: not needed at tier 0",
+        ]
+    );
+    // The default is tier 1, which runs mutation.
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["tool-pin environment cargo-mutants: rust-tops.lock says 1.0.0, found 27.1.0"]
+    );
+    let (_, doc) = repo.json(&["--max-tier", "4"]);
+    let all = findings(&doc);
+    for key in ["cargo-fuzz", "kani-verifier"] {
+        assert!(
+            all.iter().any(|line| line.contains(key)),
+            "{key} at tier 4: {doc}"
+        );
+    }
+}
+
+#[test]
+fn the_cargo_pin_is_judged_whenever_rustc_is() {
+    let repo = Scratch::clean("cargo");
+    repo.gate_tools();
+    let yaml = repo.instance("");
+    repo.lock("cargo = \"1.0.0\"\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    // The disagreement with the toolchain file stands whatever the tier needs.
+    let named = "toolchain repo rust-tops.lock pins cargo 1.0.0, and rust-toolchain says 1.99.1";
+    assert_eq!(
+        findings(&doc),
+        [
+            named,
+            "tool-pin environment cargo: rust-tops.lock says 1.0.0, found 1.99.1"
+        ]
+    );
+    assert!(
+        !info(&doc)
+            .iter()
+            .any(|line| line.starts_with("tool-pin cargo:")),
+        "{doc}"
+    );
+    // Neither layer that needs `rustc` is on.
+    let off = ["static-lint", "doc"].iter().fold(yaml, |text, id| {
+        text.replacen(
+            &format!("enabled: true\n    id: \"{id}\""),
+            &format!("enabled: false\n    id: \"{id}\""),
+            1,
+        )
+    });
+    repo.write("rust-tops.yaml", &off);
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(findings(&doc), [named]);
+    assert!(
+        info(&doc).contains(&"tool-pin cargo 1.0.0: not needed at tier 1".into()),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_workspace_root_with_no_instance_is_read_through_its_members() {
+    let repo = Scratch::clean("members");
+    repo.gate_tools();
+    repo.remove("rust-tops.yaml");
+    repo.instance("crates/a/");
+    repo.write("crates/b/Cargo.toml", "");
+    repo.lock("rustc = \"1.99.1\"\ncargo-fuzz = \"0.12\"\n");
+    repo.metadata(&repo.repo(), &["crates/b", "crates/a"]);
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    assert!(
+        at(&doc, "/ok")
+            .to_string()
+            .contains("crates/a/rust-tops.yaml loads"),
+        "{doc}"
+    );
+    assert!(info(&doc).contains(&"tool-pin cargo-fuzz 0.12: not needed at tier 1".into()));
+    assert_eq!(repo.tree(), before);
+    // A member whose instance does not load, and no other: every pin is judged.
+    repo.write("crates/a/rust-tops.yaml", "protocol: 3\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(first(&doc).starts_with("instance config "), "{doc}");
+    assert_eq!(
+        fix_of(&doc, "rust-tops.yaml"),
+        "correct crates/a/rust-tops.yaml until `cargo tops check` passes"
+    );
+    assert!(
+        findings(&doc)
+            .iter()
+            .any(|line| line.contains("cargo-fuzz")),
+        "{doc}"
+    );
+}
+
+#[test]
+fn the_instance_here_and_every_members_are_judged_together() {
+    let repo = Scratch::clean("union");
+    repo.gate_tools();
+    let yaml = repo.instance("crates/a/");
+    let on = "    enabled: true\n    id: \"mutation\"";
+    assert!(yaml.contains(on), "{yaml}");
+    // The root runs no mutation; the member does.
+    repo.write(
+        "rust-tops.yaml",
+        &yaml.replacen(on, "    enabled: false\n    id: \"mutation\"", 1),
+    );
+    repo.lock("cargo-mutants = \"1.0.0\"\n");
+    repo.metadata(&repo.repo(), &[""]);
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    assert!(info(&doc).contains(&"tool-pin cargo-mutants 1.0.0: not needed at tier 1".into()));
+    repo.metadata(&repo.repo(), &["", "crates/a"]);
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    let loads: Vec<String> = rows(&doc, "/ok")
+        .iter()
+        .filter(|row| text_at(row, "/check") == "instance")
+        .map(|row| text_at(row, "/detail"))
+        .collect();
+    assert_eq!(
+        loads,
+        ["rust-tops.yaml loads", "crates/a/rust-tops.yaml loads"]
+    );
+}
+
+#[test]
+fn no_instance_anywhere_is_config_with_a_hint_and_judges_no_tool() {
+    let repo = Scratch::clean("none");
+    repo.remove("rust-tops.yaml");
+    repo.write("crates/a/Cargo.toml", "");
+    // Neither pin would match its tool.
+    repo.lock("cargo-crap = \"0.0.1\"\ncargo-fuzz = \"0.12\"\n");
+    let said = "instance config no rust-tops.yaml here or in a member of a workspace rooted here";
+    // No workspace, one with no instance, and another directory's workspace.
+    for metadata in [None, Some(("repo", "crates/a")), Some(("", "repo"))] {
+        if let Some((root, member)) = metadata {
+            repo.metadata(&repo.root.join(root), &[member]);
+        }
+        let (code, doc) = repo.json(&[]);
+        assert_eq!(code, 2, "{doc}");
+        assert_eq!(findings(&doc), [said], "{metadata:?}");
+        assert_eq!(
+            fix_of(&doc, "rust-tops.yaml"),
+            "run `cargo tops adopt` at the workspace root, or `cargo tops init` in the crate"
+        );
+        assert_eq!(
+            info(&doc),
+            [
+                "tool-pin cargo-crap 0.0.1: no instance to judge it by",
+                "tool-pin cargo-fuzz 0.12: no instance to judge it by",
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_toolchain_pin_is_held_to_the_tools_and_to_the_lock() {
+    let repo = Scratch::clean("toolchain");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.98\"\n");
+    repo.lock("rustc = \"1.99.1\"\nclippy = \"1.98.0\"\nrustfmt = \"1\"\n");
+    // `clippy` and `rustfmt` are longer and shorter forms of the channel.
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    let all = findings(&doc);
+    assert_eq!(
+        all.iter()
+            .filter(|line| line.starts_with("toolchain"))
+            .collect::<Vec<_>>(),
+        [
+            "toolchain environment rustc: rust-toolchain says 1.98, found 1.99.1",
+            "toolchain environment cargo: rust-toolchain says 1.98, found 1.99.1",
+            "toolchain repo rust-tops.lock pins rustc 1.99.1, and rust-toolchain says 1.98",
+        ]
+    );
+}
+
+#[test]
+fn a_channel_that_is_not_a_version_or_not_there_is_named() {
+    let repo = Scratch::clean("channel");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"stable\"\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert!(first(&doc).ends_with("channel stable is not a version"));
+    repo.write("rust-toolchain.toml", "[toolchain]\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(first(&doc).ends_with("rust-toolchain.toml names no channel"));
+}
+
+#[test]
+fn a_lock_that_is_absent_unreadable_or_unusable_is_named() {
+    let repo = Scratch::clean("lock");
+    repo.remove("rust-tops.lock");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(
+        (code, findings(&doc)),
+        (1, vec!["lock repo no rust-tops.lock".into()])
+    );
+    for (text, said) in [
+        ("[tool]\nrustc = \"1\"\n", "has no [tools] table"),
+        ("[tools\n", "rust-tops.lock: parse"),
+        ("tools = 3\n", "[tools] must be a table"),
+    ] {
+        repo.write("rust-tops.lock", text);
+        let (code, doc) = repo.json(&[]);
+        assert_eq!(code, 2, "{doc}");
+        assert!(first(&doc).contains(said), "{said}: {doc}");
+    }
+    repo.remove("rust-tops.lock");
+    fs::create_dir(repo.repo().join("rust-tops.lock")).expect("mkdir");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(first(&doc).starts_with("lock config read rust-tops.lock: "));
+}
+
+#[test]
+fn the_base_ref_comes_from_the_flag_then_the_instance_then_origin_head() {
+    let repo = Scratch::clean("base");
+    let (code, doc) = repo.json(&["--base", "no-such-ref"]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["base-ref repo --base names no-such-ref, which is not a commit"]
+    );
+    repo.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert!(first(&doc).starts_with("base-ref repo no base ref: --base: not given; "));
+    let (code, doc) = repo.json(&["--base", "main"]);
+    assert_eq!(code, 0, "{doc}");
+    assert!(at(&doc, "/ok").to_string().contains("main (from --base)"));
+}
+
+#[test]
+fn a_loading_instance_supplies_gates_base_ref_and_a_broken_one_is_config() {
+    let repo = Scratch::clean("instance");
+    repo.gate_tools();
+    let yaml = repo.instance("");
+    assert!(yaml.contains("\ngates:\n"), "{yaml}");
+    repo.write(
+        "rust-tops.yaml",
+        &yaml.replacen("\ngates:\n", "\ngates:\n  base_ref: gone\n", 1),
+    );
+    repo.lock("rustc = \"1.99.1\"\n");
+    let (_, doc) = repo.json(&[]);
+    assert!(
+        at(&doc, "/ok").to_string().contains("rust-tops.yaml loads"),
+        "{doc}"
+    );
+    assert!(findings(&doc)
+        .contains(&"base-ref repo gates.base_ref names gone, which is not a commit".into()));
+    repo.write("rust-tops.yaml", "protocol: 3\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(first(&doc).starts_with("instance config "), "{doc}");
+    assert_eq!(
+        fix_of(&doc, "rust-tops.yaml"),
+        "correct rust-tops.yaml until `cargo tops check` passes"
+    );
+}
+
+#[test]
+fn a_shallow_clone_is_named() {
+    let repo = Scratch::clean("shallow");
+    repo.write("more.md", "two\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "two"]);
+    let full = repo.root.join("full");
+    fs::rename(repo.repo(), &full).expect("move");
+    let url = format!("file://{}", full.display());
+    git_in(
+        &repo.root,
+        &repo.root,
+        &["clone", "-q", "--depth", "1", &url, "repo"],
+    );
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["base-ref repo the clone is shallow, so a merge base may not be found"]
+    );
+}
+
+#[test]
+fn every_agent_file_is_read_and_only_dangling_relative_links_are_findings() {
+    let repo = Scratch::clean("links");
+    repo.write(
+        "AGENTS.md",
+        "[u](https://x.test/PROTOCOL.md) [a](#top) `[c](code.md)`\n[p](PROTOCOL.md)\n[root](/docs/notes.md) [gone](/nope.md)\n",
+    );
+    repo.write("CLAUDE.md", "[n](docs/notes.md#x)\n[p](./POLICIES.md)\n");
+    repo.write("RUST-TOPS.md", "[r]: docs/REVIEW.md\n[s]: spec.md\n");
+    repo.write("docs/REVIEW.md", "[n](notes.md)\n\n[p](../PROTOCOL.md)\n");
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        [
+            "link repo AGENTS.md:2: PROTOCOL.md is not there",
+            "link repo AGENTS.md:3: /nope.md is not there",
+            "link repo CLAUDE.md:2: ./POLICIES.md is not there",
+            "link repo RUST-TOPS.md:2: spec.md is not there",
+            "link repo docs/REVIEW.md:3: ../PROTOCOL.md is not there",
+        ]
+    );
+    assert_eq!(repo.tree(), before);
+}
+
+#[test]
+fn an_agent_file_that_cannot_be_read_is_config() {
+    let repo = Scratch::clean("unreadable");
+    fs::create_dir(repo.repo().join("CLAUDE.md")).expect("mkdir");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(
+        first(&doc).starts_with("link config read CLAUDE.md: "),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_path_that_is_not_a_directory_exits_2_with_the_same_object() {
+    let repo = Scratch::clean("nodir");
+    let gone = repo.root.join("gone");
+    let out = repo.run_at(&gone, &["--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(
+        findings(&doc),
+        [format!("path config {} is not a directory", gone.display())]
+    );
+}

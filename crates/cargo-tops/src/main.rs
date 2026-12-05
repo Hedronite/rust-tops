@@ -25,6 +25,7 @@ mod config;
 mod coverage_floor;
 mod crap_ratchet;
 mod credit;
+mod doctor;
 mod evidence;
 mod exemptions;
 mod facts;
@@ -113,6 +114,41 @@ impl LockArgs {
     }
 }
 
+/// The flags of `doctor`.
+#[derive(clap::Args)]
+struct DoctorArgs {
+    /// Ref the base-ref check resolves, over `gates.base_ref` and the remote's
+    /// default branch (`origin/HEAD`)
+    #[arg(long, value_name = "REF")]
+    base: Option<String>,
+    /// Print one JSON object: `schema`, `exit_code`, `findings`, `info`, `ok`
+    #[arg(long)]
+    json: bool,
+    /// Judge only the tools the enabled layers at or below this tier need
+    #[arg(long, default_value_t = 1)]
+    max_tier: u8,
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+}
+
+impl DoctorArgs {
+    fn request(&self) -> doctor::Request<'_> {
+        doctor::Request {
+            dir: &self.path,
+            base: self.base.as_deref(),
+            max_tier: self.max_tier,
+        }
+    }
+
+    fn format(&self) -> doctor::Format {
+        if self.json {
+            doctor::Format::Json
+        } else {
+            doctor::Format::Text
+        }
+    }
+}
+
 /// The commands that take a `--path` to a project that is already set up, and
 /// read its `rust-tops.yaml` or `rust-tops.lock`. `init` writes them, and
 /// `version` reads the lock of the working directory.
@@ -156,6 +192,14 @@ Where more than one applies, 2 wins over 3, and 3 over 1.")]
 3  a pinned tool is missing or prints another version than its pin"
     )]
     Lock(LockArgs),
+    /// Report the toolchain, tool pins, base ref and agent-file links, writing nothing
+    #[command(
+        after_help = "Exit codes:\n  0  no finding\n  1  a repo finding, a pin that is not a version among them\n  \
+2  a config or usage finding\n  3  an environment finding: a tool a layer in range needs is missing \
+or at another version\n\
+Where more than one applies, 2 wins over 3, and 3 over 1."
+    )]
+    Doctor(DoctorArgs),
     /// Initialize, refresh, or check the Baseline v2 debt ledger (rust-tops-baseline.json)
     #[command(
         after_help = "Exit codes:\n  0  baseline written or checked\n  1  refused under advisory, score rose, coverage dropped, unexcused regression, or invalid ledger\n  2  config invalid, missing gate report, or usage error"
@@ -299,6 +343,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
             base.as_deref(),
         )),
         ProjectCommand::Lock(args) => lock::command(&args.path, &args.action()),
+        ProjectCommand::Doctor(args) => Ok(doctor::command(args.request(), args.format())),
         ProjectCommand::Baseline(args) => baseline_cmd(&args),
         ProjectCommand::CrapBaseline { path } => crap_baseline_cmd(&path),
         ProjectCommand::GateArtifacts { path } => gate_artifacts(&path),

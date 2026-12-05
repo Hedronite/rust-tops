@@ -662,7 +662,7 @@ fn versioned(channel: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn toolchain_channel(raw: &str) -> Option<String> {
+pub(crate) fn toolchain_channel(raw: &str) -> Option<String> {
     if let Ok(table) = raw.parse::<toml::Table>() {
         return table
             .get("toolchain")?

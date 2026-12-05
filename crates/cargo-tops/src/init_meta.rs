@@ -710,21 +710,27 @@ fn lint_level(manifest: &Path) -> Option<String> {
 /// fences the walk only when it is above `dir`: a standalone package is its
 /// own workspace root and fences nothing. A dangling link counts: it is something at that name.
 fn has_toolchain_pin(dir: &Path, root: Option<&Path>) -> bool {
+    toolchain_file(dir, root).is_some()
+}
+
+/// The toolchain pin [`has_toolchain_pin`] finds, for `doctor` to read.
+pub(crate) fn toolchain_file(dir: &Path, root: Option<&Path>) -> Option<PathBuf> {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let workspace = root.filter(|root| dir.starts_with(root) && dir != *root);
     for ancestor in dir.ancestors() {
         let pinned = TOOLCHAIN_FILES
             .iter()
-            .any(|file| std::fs::symlink_metadata(ancestor.join(file)).is_ok());
-        if pinned {
-            return true;
+            .map(|file| ancestor.join(file))
+            .find(|file| std::fs::symlink_metadata(file).is_ok());
+        if pinned.is_some() {
+            return pinned;
         }
         let git_root = std::fs::symlink_metadata(ancestor.join(".git")).is_ok();
         if git_root || workspace == Some(ancestor) {
-            return false;
+            return None;
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
