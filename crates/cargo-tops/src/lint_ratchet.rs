@@ -75,11 +75,15 @@ pub(crate) fn use_cap_lints_warn(cfg: &TopsConfig, dir: &Path) -> bool {
 }
 
 /// Count lint diagnostics in `clippy.jsonl`, and non-lint compile errors in it.
-pub(crate) fn counts_from_stream(raw: &str, scope: &Scope) -> Result<CountLedger, String> {
+pub(crate) fn counts_from_stream(
+    raw: &str,
+    scope: &Scope,
+    base: &Path,
+) -> Result<CountLedger, String> {
     let mut map: BTreeMap<String, u64> = BTreeMap::new();
     let mut compile_errors = 0usize;
     for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        if count_line(line, scope, &mut map) {
+        if count_line(line, scope, base, &mut map) {
             compile_errors += 1;
         }
     }
@@ -101,7 +105,7 @@ fn compiler_message(line: &str) -> Option<Value> {
 
 /// The file and lint code one compiler message counts under. An error is a
 /// compile failure whatever code it carries; the primary span names the file.
-fn diagnostic_key(message: &Value, scope: &Scope) -> Result<Option<String>, ()> {
+fn diagnostic_key(message: &Value, scope: &Scope, base: &Path) -> Result<Option<String>, ()> {
     if message.get("level").and_then(Value::as_str) == Some("error") {
         return Err(());
     }
@@ -109,8 +113,15 @@ fn diagnostic_key(message: &Value, scope: &Scope) -> Result<Option<String>, ()> 
         return Ok(None);
     };
     Ok(primary_file(message)
-        .and_then(|file| scope.path(file))
+        .and_then(|file| scope.path(base.join(file).to_str()?))
         .map(|rel| format!("{rel}::{lint}")))
+}
+
+/// Where `cargo` names a diagnostic's file from: the workspace root of `dir`,
+/// or `dir` itself when it has none.
+fn diagnostic_base(dir: &Path) -> std::path::PathBuf {
+    let base = crate::laws::workspace_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    base.canonicalize().unwrap_or(base)
 }
 
 fn primary_file(message: &Value) -> Option<&str> {
@@ -122,11 +133,11 @@ fn primary_file(message: &Value) -> Option<&str> {
     primary.get("file_name").and_then(Value::as_str)
 }
 
-fn count_line(line: &str, scope: &Scope, map: &mut BTreeMap<String, u64>) -> bool {
+fn count_line(line: &str, scope: &Scope, base: &Path, map: &mut BTreeMap<String, u64>) -> bool {
     let Some(value) = compiler_message(line) else {
         return false;
     };
-    match diagnostic_key(&value, scope) {
+    match diagnostic_key(&value, scope, base) {
         Ok(Some(key)) => {
             *map.entry(key).or_insert(0) += 1;
             false
@@ -319,7 +330,7 @@ pub(crate) fn build_artifacts(
             if stream_is_blank(&raw) {
                 CountLedger::default()
             } else {
-                counts_from_stream(&raw, &scope)?
+                counts_from_stream(&raw, &scope, &diagnostic_base(dir))?
             }
         }
     };
@@ -422,7 +433,7 @@ mod tests {
             r#"{{"reason":"compiler-message","message":{{"level":"error","message":"x","spans":[{{"file_name":"{}/src/lib.rs"}}]}}}}"#,
             dir.display()
         );
-        let err = super::counts_from_stream(&raw, &scope).unwrap_err();
+        let err = super::counts_from_stream(&raw, &scope, &dir).unwrap_err();
         fs::remove_dir_all(&dir).ok();
         assert!(err.contains("compile error"), "{err}");
     }
@@ -503,7 +514,7 @@ mod tests {
         );
         let note = r#"{"reason":"compiler-message","message":{"level":"warning","message":"no code","spans":[]}}"#;
         let raw = format!("{line}\n{line}\n{rustc}\n{note}");
-        let ledger = super::counts_from_stream(&raw, &scope).expect("parse");
+        let ledger = super::counts_from_stream(&raw, &scope, &dir).expect("parse");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
             ledger.map.get("src/lib.rs::clippy::todo"),
@@ -831,6 +842,56 @@ mod tests {
             Some(&serde_json::json!(0))
         );
         assert_eq!(json.get("lint_problems"), Some(&serde_json::json!(3)));
+    }
+
+    /// A workspace of two members, `demo` in `a` and `other` in `b`, tracked.
+    fn two_members(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n",
+        );
+        for (dir, package) in [("a", "demo"), ("b", "other")] {
+            let manifest = format!("[package]\nname = \"{package}\"\nversion = \"0.0.0\"\n");
+            write(&format!("{dir}/Cargo.toml"), &manifest);
+            write(&format!("{dir}/src/lib.rs"), "pub fn ok() {}\n");
+        }
+        for args in [["init", "-q"], ["add", "."]] {
+            let mut git = std::process::Command::new("git");
+            git.args(args).current_dir(&root).status().expect("git");
+        }
+        root
+    }
+
+    #[test]
+    fn a_member_counts_its_own_files_under_their_own_names() {
+        // `cargo` names each file from the workspace root.
+        let root = two_members("lr-member");
+        let report = root.join("report");
+        std::fs::create_dir_all(&report).expect("report");
+        let stream: String = ["a/src/lib.rs", "b/src/lib.rs"]
+            .iter()
+            .map(|file| {
+                format!(
+                    "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"warning\",\
+                     \"code\":{{\"code\":\"clippy::todo\"}},\"spans\":[{{\"file_name\":\"{file}\"}}]}}}}\n"
+                )
+            })
+            .collect();
+        std::fs::write(report.join(super::CLIPPY_STREAM), stream).expect("stream");
+        super::build_artifacts(&root.join("a"), &ratchet_cfg(), &report).expect("built");
+        let lints = super::read_ledger(&report.join(super::LINTS)).expect("lints");
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(
+            lints.map,
+            std::collections::BTreeMap::from([("src/lib.rs::clippy::todo".to_string(), 1)])
+        );
     }
 
     #[test]
@@ -1183,7 +1244,7 @@ mod tests {
             ),
         ]
         .join("\n");
-        let ledger = super::counts_from_stream(&raw, &scope).expect("count");
+        let ledger = super::counts_from_stream(&raw, &scope, &dir).expect("count");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
             ledger.map.get("tests/t.rs::clippy::unwrap_used"),
@@ -1220,7 +1281,7 @@ mod tests {
             dir.display(),
             dir.display()
         );
-        let ledger = super::counts_from_stream(&raw, &scope).expect("count");
+        let ledger = super::counts_from_stream(&raw, &scope, &dir).expect("count");
         fs::remove_dir_all(&dir).ok();
         assert_eq!(
             ledger.map.get("src/lib.rs::clippy::todo"),
@@ -1250,7 +1311,7 @@ mod tests {
             "error",
             true,
         );
-        let err = super::counts_from_stream(&raw, &scope).unwrap_err();
+        let err = super::counts_from_stream(&raw, &scope, &dir).unwrap_err();
         fs::remove_dir_all(&dir).ok();
         assert!(err.contains("compile error"), "{err}");
     }

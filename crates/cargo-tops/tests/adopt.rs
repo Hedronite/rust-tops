@@ -767,3 +767,22 @@ fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
         "{out}"
     );
 }
+
+#[test]
+fn a_workflow_that_is_there_stops_the_run_unless_forced() {
+    let fixture = Fixture::new("workflow");
+    fixture.write(".github/workflows/rust-tops.yml", "old\n");
+    let before = fixture.tree();
+    for args in [&["--yes"][..], &["--plan"]] {
+        let (code, _, err) = fixture.adopt(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("nothing was written. Workflow: .github/workflows/rust-tops.yml. Pass"),
+            "{err}"
+        );
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+    fixture.written(&["--yes", "--force"]);
+    let workflow = fixture.read(".github/workflows/rust-tops.yml");
+    assert!(workflow.contains("tops-gate:"), "{workflow}");
+}

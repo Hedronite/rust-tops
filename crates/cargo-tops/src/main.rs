@@ -124,7 +124,7 @@ struct AdoptArgs {
     /// The day the exemptions written expire (default: 90 days from today)
     #[arg(long, value_name = "YYYY-MM-DD")]
     expires: Option<String>,
-    /// Replace instances that are already there
+    /// Replace instances, and the rust-tops workflow, that are already there
     #[arg(long)]
     force: bool,
     /// Who answers for each exemption written; needed when one is
@@ -336,7 +336,7 @@ the member gets a test_filter from its tests, or a dated exemption that needs --
 takes two steps: adopt writes and stops; you commit what it lists; `adopt --resume` gates each \
 member, writes its baseline and gates again.\nExit codes:\n  0  --resume with every gate green, \
 or --plan\n  1  written and waiting to be committed; or, under --resume, a gate failed and no \
-baseline is left\n  2  a usage or config error, an instance already there without --force, \
+baseline is left\n  2  a usage or config error, an instance or the rust-tops workflow already there without --force, \
 unconfirmed classes, a missing --owner or an unmet --resume condition; nothing was written\n  3  \
 the toolchain rust-toolchain.toml would name is not installed (nothing was written), or a gate \
 could not run"

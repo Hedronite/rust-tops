@@ -202,8 +202,21 @@ fn class_flag(workspace: &Workspace, flag: &str) -> Result<(String, String)> {
     Ok((name.to_string(), class.to_string()))
 }
 
-/// Instances that are there stop the run before anything is written.
+/// What an earlier adoption left stops the run before anything is written.
 fn refuse_existing(workspace: &Workspace, request: &Request<'_>) -> Result<()> {
+    let found = existing(workspace);
+    if found.is_empty() || request.force {
+        return Ok(());
+    }
+    bail!(
+        "already adopted; nothing was written. {} Pass --force to replace them, or --resume to \
+         gate them once they are committed",
+        found.join(" ")
+    )
+}
+
+/// The instances that are there, and the workflow: a sentence for each kind.
+fn existing(workspace: &Workspace) -> Vec<String> {
     let mut at: Vec<String> = workspace
         .members
         .iter()
@@ -214,14 +227,14 @@ fn refuse_existing(workspace: &Workspace, request: &Request<'_>) -> Result<()> {
     if virtual_root && crate::config_path(&workspace.root).exists() {
         at.push("rust-tops.yaml".to_string());
     }
-    if at.is_empty() || request.force {
-        return Ok(());
+    let mut found = Vec::new();
+    if !at.is_empty() {
+        found.push(format!("Instances: {}.", at.join(", ")));
     }
-    bail!(
-        "already adopted; nothing was written. Instances: {}. Pass --force to replace them, or \
-         --resume to gate them once they are committed",
-        at.join(", ")
-    )
+    if std::fs::symlink_metadata(workspace.root.join(files::WORKFLOW)).is_ok() {
+        found.push(format!("Workflow: {}.", files::WORKFLOW));
+    }
+    found
 }
 
 fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {

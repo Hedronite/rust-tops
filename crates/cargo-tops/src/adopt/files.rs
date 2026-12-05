@@ -38,6 +38,10 @@ pub(super) struct Writes {
 /// A member with the class chosen for it.
 pub(super) type Chosen<'a> = (&'a Member, Guess);
 
+/// The workflow an adoption writes. One that is there already stops `adopt`
+/// as an instance does, and `--force` replaces it with them.
+pub(super) const WORKFLOW: &str = ".github/workflows/rust-tops.yml";
+
 /// Other names a tool reads a root file from.
 const ALSO_READ: [(&str, &[&str]); 3] = [
     ("clippy.toml", &[".clippy.toml"]),
@@ -80,7 +84,7 @@ pub(super) fn plan(
     let (lock, unready) = lock_from_path(&workspace.root, channel)?;
     writes.unready = unready;
     for (rel, contents) in root_files(chosen, &records, (lock, channel))? {
-        root_file(&workspace.root, rel, contents, &mut writes);
+        root_file(&workspace.root, (rel, contents), force, &mut writes);
     }
     writes.files.extend(manifests(workspace, chosen)?);
     Ok(writes)
@@ -137,10 +141,7 @@ fn root_files(
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
         (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
         (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
-        (
-            ".github/workflows/rust-tops.yml",
-            profiles::workflow_for(&classes),
-        ),
+        (WORKFLOW, profiles::workflow_for(&classes)),
     ];
     if let Some(channel) = channel {
         let text = profiles::rust_toolchain_toml(channel);
@@ -160,7 +161,8 @@ fn shared_class<'a>(classes: &[&'a str]) -> &'a str {
         .unwrap_or("library-core")
 }
 
-fn root_file(root: &Path, rel: &str, contents: String, writes: &mut Writes) {
+fn root_file(root: &Path, (rel, contents): (&str, String), force: Force, writes: &mut Writes) {
+    let replace = rel == WORKFLOW && force == Force::Instances;
     let also = ALSO_READ
         .iter()
         .find(|(name, _)| *name == rel)
@@ -168,12 +170,12 @@ fn root_file(root: &Path, rel: &str, contents: String, writes: &mut Writes) {
     let there = std::iter::once(rel)
         .chain(also.iter().copied())
         .find(|name| std::fs::symlink_metadata(root.join(name)).is_ok());
-    match there {
+    match there.filter(|_| !replace) {
         Some(name) => writes.kept.push(name.to_string()),
         None => writes.files.push(Planned {
             rel: rel.to_string(),
             contents,
-            replace: false,
+            replace,
         }),
     }
 }
