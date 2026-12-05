@@ -7,9 +7,10 @@
 //! fails CI (§19). A coverage exemption is per file; its `symbol`, if any,
 //! is not read.
 //!
-//! A `property` or `acceptance` record (1.6.0) is about a test that is not
-//! there, so it names the whole crate: its `path` is `.` or `**` and it has no
-//! `symbol`. See [`Excuse`].
+//! In an instance that declares protocol 1.6.0, a `property` or `acceptance`
+//! record is about a test that is not there, so it names the whole crate: its
+//! `path` is `.` or `**` and it has no `symbol`. See [`Excuse`] and
+//! [`presence_records`].
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,6 +90,19 @@ pub(crate) fn for_layer(exemptions: Option<&Value>, layer: &str) -> Vec<Exemptio
 /// The layers that pass on a test their filter selects. A record for one
 /// excuses the absence of such a test, and nothing else.
 pub(crate) const PRESENCE_LAYERS: [&str; 2] = ["property", "acceptance"];
+
+/// The protocol whose instances read presence records as the rules above say.
+const PRESENCE_PROTOCOL: &str = "1.6.0";
+
+/// `exemptions` as [`excuses`] and [`presence_problems`] may read them for an
+/// instance that declares `protocol`: all of them for 1.6.0, none for any
+/// other, whose records are read as they were before 1.6.0.
+pub(crate) fn presence_records<'a>(
+    protocol: &str,
+    exemptions: Option<&'a Value>,
+) -> Option<&'a Value> {
+    exemptions.filter(|_| protocol == PRESENCE_PROTOCOL)
+}
 
 /// A live record that excuses a presence layer its missing test.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,7 +207,8 @@ pub(crate) fn civil_date(days: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        civil_date, epoch_day, excuses, for_layer, presence_problems, today, Excuse, Exemption,
+        civil_date, epoch_day, excuses, for_layer, presence_problems, presence_records, today,
+        Excuse, Exemption,
     };
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
@@ -260,6 +275,16 @@ mod tests {
 
     fn presence(layer: &str, path: &str, expires: &str) -> serde_json::Value {
         json!({"path": path, "layer": layer, "reason": "no test yet", "owner": "o", "expires": expires})
+    }
+
+    #[test]
+    fn only_a_1_6_0_instance_has_presence_records() {
+        let records = json!([presence("property", "src/**", "2030-01-01")]);
+        assert_eq!(presence_records("1.6.0", Some(&records)), Some(&records));
+        for earlier in ["1.5.0", "1.0.0"] {
+            assert_eq!(presence_records(earlier, Some(&records)), None, "{earlier}");
+        }
+        assert_eq!(presence_records("1.6.0", None), None);
     }
 
     #[test]

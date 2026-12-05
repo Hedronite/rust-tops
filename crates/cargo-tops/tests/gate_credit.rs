@@ -556,6 +556,49 @@ fn a_presence_record_for_part_of_the_crate_is_a_config_error() {
     }
 }
 
+/// Sets the protocol version the instance declares.
+fn declare(fixture: &Fixture, version: &str) {
+    edit(fixture, |doc| {
+        let slot = doc.pointer_mut("/protocol/version").expect("a version");
+        *slot = json!(version);
+    });
+}
+
+/// Gives the record at `index` a `symbol`.
+fn name_symbol(fixture: &Fixture, index: usize) {
+    edit(fixture, |doc| {
+        let record = doc
+            .pointer_mut(&format!("/exemptions/{index}"))
+            .and_then(Value::as_object_mut)
+            .expect("a record");
+        record.insert("symbol".into(), json!("run"));
+    });
+}
+
+#[test]
+fn a_1_5_0_instance_reads_a_presence_record_as_before_1_6_0() {
+    let fixture = fixture("excused-1-5-0", &[], Some(&junit(&[("plain", true)])));
+    declare(&fixture, "1.5.0");
+    let (code, _, verdict, detail) = gate(&fixture, "property");
+    let before = (code, verdict, detail, problems(&fixture));
+    let (check_code, _) = run_tops(&fixture, "check");
+    // A file, the whole crate, and a file with a symbol.
+    excuse(&fixture, "property", "src/lib.rs", "2099-01-01");
+    excuse(&fixture, "property", "**", "2099-01-01");
+    excuse(&fixture, "acceptance", "tests/a.rs", "2099-01-01");
+    name_symbol(&fixture, 2);
+    let (code, text, verdict, detail) = gate(&fixture, "property");
+    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
+    assert_eq!(
+        (code, verdict, detail, problems(&fixture)),
+        before,
+        "{text}"
+    );
+    let (code, text) = run_tops(&fixture, "check");
+    assert_eq!(code, check_code, "{text}");
+    assert!(!text.contains("such a record"), "{text}");
+}
+
 /// `check` or `gate` on the fixture: the exit code and what it printed.
 fn run_tops(fixture: &Fixture, command: &str) -> (Option<i32>, String) {
     lints::write_strict_table(&fixture.repo);

@@ -538,7 +538,10 @@ pub(crate) fn build<'a>(
         filters,
         pins,
         pin_warnings,
-        excuses: exemptions::excuses(cfg.exemptions.as_ref(), &exemptions::today()),
+        excuses: exemptions::excuses(
+            exemptions::presence_records(&cfg.protocol.version, cfg.exemptions.as_ref()),
+            &exemptions::today(),
+        ),
     })
 }
 

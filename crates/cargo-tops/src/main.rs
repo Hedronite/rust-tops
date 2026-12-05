@@ -572,7 +572,8 @@ fn check(cfg: &TopsConfig) -> Result<()> {
         return Err(anyhow!("gates.crap.threshold_agent must be >= 1"));
     }
     cfg.check_advisory().map_err(|msg| anyhow!(msg))?;
-    let problems = exemptions::presence_problems(cfg.exemptions.as_ref());
+    let records = exemptions::presence_records(&cfg.protocol.version, cfg.exemptions.as_ref());
+    let problems = exemptions::presence_problems(records);
     if !problems.is_empty() {
         return Err(anyhow!(problems.join("\n")));
     }
