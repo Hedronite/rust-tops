@@ -1516,14 +1516,14 @@ fn a_failed_coverage_run_reads_no_file_an_earlier_gate_wrote() {
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert_eq!(coverage_files_left(&fixture), [""; 0], "{text}");
     let cases = cases_json(&fixture);
-    for name in ["record_only_artifacts_are_nonempty", "crap_wires_coverage"] {
+    for (name, case) in [
+        ("record_only_artifacts_are_nonempty", "RecordEmpty"),
+        ("crap_wires_coverage", "CrapUnwired"),
+    ] {
         let entry = law(&cases, name);
-        assert_eq!(entry["status"], "not-evaluated", "{name}: {entry}");
-        assert_eq!(entry["reason_code"], "run_dependent", "{name}: {entry}");
-        assert!(
-            entry.to_string().contains("was not written by this gate"),
-            "{name}: {entry}"
-        );
+        assert_eq!(entry["status"], "checked", "{name}: {entry}");
+        assert_eq!(entry["verdict"], "Refuse", "{name}: {entry}");
+        assert_eq!(entry["case"], case, "{name}: {entry}");
     }
 }
 

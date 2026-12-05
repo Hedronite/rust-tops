@@ -815,14 +815,8 @@ fn baseline_green(ctx: &Ctx) -> Choice {
 /// Each layer's artifact, under [`Ctx::artifacts`].
 const ARTIFACTS: [(&str, &str); 2] = [("coverage", steps::LCOV), ("crap", steps::CRAP)];
 
-/// A file this gate did not write is unknown, never a verdict: the gate
-/// removes an earlier run's coverage files before its own commands.
-fn not_written(path: &str) -> Choice {
-    not_evaluated_owned(format!("{path} was not written by this gate"))
-}
-
 /// H-35. Each artifact a coverage or crap run in this gate records is
-/// present and nonempty. An empty one refuses; a missing one is unknown.
+/// present and nonempty.
 fn record_nonempty(ctx: &Ctx) -> Choice {
     let read: Vec<String> = ARTIFACTS
         .iter()
@@ -832,14 +826,10 @@ fn record_nonempty(ctx: &Ctx) -> Choice {
     if read.is_empty() {
         return not_evaluated_because("neither the coverage nor the crap layer ran in this gate");
     }
-    let size = |path: &String| fs::metadata(ctx.dir.join(path)).ok().map(|meta| meta.len());
-    if read.iter().any(|path| size(path) == Some(0)) {
-        return fact(false, read);
-    }
-    match read.iter().find(|path| size(path).is_none()) {
-        Some(path) => not_written(path),
-        None => fact(true, read),
-    }
+    let met = read
+        .iter()
+        .all(|path| fs::metadata(ctx.dir.join(path)).is_ok_and(|meta| meta.len() > 0));
+    fact(met, read)
 }
 
 /// H-37. Every tool a command in this gate needed was on `PATH`. Vacuous
@@ -853,8 +843,7 @@ fn tool_present(ctx: &Ctx) -> Choice {
     fact(met, vec!["gate: tool lookup".into()])
 }
 
-/// H-43. The crap run read an LCOV that this gate's coverage run wrote. A
-/// missing LCOV is unknown; the mtime still refuses one from before this run.
+/// H-43. The crap run read an LCOV that this gate's coverage run wrote.
 fn crap_wires_coverage(ctx: &Ctx) -> Choice {
     if !layer_ran(ctx, "crap") {
         return not_evaluated_because("the crap layer did not run in this gate");
@@ -865,10 +854,9 @@ fn crap_wires_coverage(ctx: &Ctx) -> Choice {
         .started
         .checked_sub(Duration::from_secs(2))
         .unwrap_or(ctx.started);
-    let Ok(meta) = fs::metadata(ctx.dir.join(&lcov)) else {
-        return not_written(&lcov.display().to_string());
-    };
-    let fresh = meta.modified().is_ok_and(|modified| modified >= since);
+    let fresh = fs::metadata(ctx.dir.join(&lcov))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified >= since);
     let covered = ctx
         .runs
         .iter()
@@ -2246,26 +2234,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// These two laws are about the file itself. The gate removes an earlier
+    /// run's files first, so one that is absent was not written: they refuse.
     #[test]
-    fn a_missing_lcov_is_unknown_to_the_wiring_law_not_unwired() {
-        let cfg = cfg();
-        let runs = [run("crap", "cargo crap", Outcome::Failed)];
-        let ctx = Ctx {
-            artifacts: Path::new("no-such-report-dir"),
-            ..ctx_with(&cfg, &runs)
-        };
-        let Choice::NotEvaluated { reason, code } = crap_wires_coverage(&ctx) else {
-            panic!("a missing LCOV is not a verdict");
-        };
-        assert_eq!(code, RUN_DEPENDENT);
-        assert!(
-            reason.ends_with("lcov.info was not written by this gate"),
-            "{reason}"
-        );
-    }
-
-    #[test]
-    fn a_missing_artifact_is_unknown_and_an_empty_one_refuses() {
+    fn an_absent_or_empty_artifact_refuses_the_laws_about_it() {
         let cfg = cfg();
         let dir = std::env::temp_dir().join(format!("cargo-tops-record-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
@@ -2274,30 +2246,19 @@ mod tests {
             run("coverage", "cargo llvm-cov nextest", Outcome::Failed),
             run("crap", "cargo crap", Outcome::Failed),
         ];
-        let judged = || {
-            record_nonempty(&Ctx {
-                artifacts: &dir,
-                ..ctx_with(&cfg, &runs)
-            })
+        let ctx = Ctx {
+            artifacts: &dir,
+            ..ctx_with(&cfg, &runs)
         };
-        let missing = |name: &str| {
-            let Choice::NotEvaluated { reason, code } = judged() else {
-                panic!("a missing {name} is not a verdict");
-            };
-            assert_eq!(code, RUN_DEPENDENT);
-            let end = format!("{name} was not written by this gate");
-            assert!(reason.ends_with(&end), "{reason}");
-        };
-        missing(steps::LCOV);
+        let refused = |choice: Choice| matches!(choice, Choice::Fact { met: false, .. });
+        assert!(refused(record_nonempty(&ctx)));
+        assert!(refused(crap_wires_coverage(&ctx)));
         fs::write(dir.join(steps::LCOV), "lcov\n").expect("write lcov");
-        missing(steps::CRAP);
-        fs::write(dir.join(steps::CRAP), "{}").expect("write crap");
-        assert!(matches!(judged(), Choice::Fact { met: true, .. }));
-        // An empty file refuses, with the other one missing or not.
+        assert!(refused(record_nonempty(&ctx)));
         fs::write(dir.join(steps::CRAP), "").expect("empty crap");
-        assert!(matches!(judged(), Choice::Fact { met: false, .. }));
-        fs::remove_file(dir.join(steps::LCOV)).expect("remove lcov");
-        assert!(matches!(judged(), Choice::Fact { met: false, .. }));
+        assert!(refused(record_nonempty(&ctx)));
+        fs::write(dir.join(steps::CRAP), "{}").expect("write crap");
+        assert!(!refused(record_nonempty(&ctx)));
         fs::remove_dir_all(&dir).ok();
     }
 
