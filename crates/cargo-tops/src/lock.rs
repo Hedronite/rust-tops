@@ -261,18 +261,55 @@ impl Line {
 /// `tools` that is not a table, a value that is not a string, and a pin of a
 /// tool that is not dotted digits are errors naming the key.
 pub(crate) fn read_lock(text: &str) -> Result<Option<BTreeMap<String, String>>> {
-    let lock: toml::Table = toml::from_str(text).context("parse rust-tops.lock")?;
-    let Some(tools) = lock.get("tools") else {
+    let Some(tools) = tools_table(text)? else {
         return Ok(None);
     };
-    let tools = tools
-        .as_table()
-        .ok_or_else(|| anyhow!("[tools] must be a table, found {}", tools.type_str()))?;
     tools
         .iter()
         .map(|(key, value)| Ok((key.clone(), pin_of(key, value)?)))
         .collect::<Result<_>>()
         .map(Some)
+}
+
+/// `[tools]` read key by key.
+pub(crate) struct EachPin {
+    pub(crate) good: BTreeMap<String, String>,
+    /// The keys whose value is no pin, each with why.
+    pub(crate) bad: Vec<(String, String)>,
+}
+
+/// As [`read_lock`], but a value that is no pin does not stop the read:
+/// `doctor` names every one beside the pins it can check.
+pub(crate) fn read_each(text: &str) -> Result<Option<EachPin>> {
+    let Some(tools) = tools_table(text)? else {
+        return Ok(None);
+    };
+    let mut each = EachPin {
+        good: BTreeMap::new(),
+        bad: Vec::new(),
+    };
+    for (key, value) in &tools {
+        match pin_of(key, value) {
+            Ok(pin) => {
+                each.good.insert(key.clone(), pin);
+            }
+            Err(why) => each.bad.push((key.clone(), why.to_string())),
+        }
+    }
+    Ok(Some(each))
+}
+
+/// The `[tools]` table of a lock text, when it has one.
+fn tools_table(text: &str) -> Result<Option<toml::Table>> {
+    let mut lock: toml::Table = toml::from_str(text).context("parse rust-tops.lock")?;
+    match lock.remove("tools") {
+        None => Ok(None),
+        Some(toml::Value::Table(tools)) => Ok(Some(tools)),
+        Some(other) => Err(anyhow!(
+            "[tools] must be a table, found {}",
+            other.type_str()
+        )),
+    }
 }
 
 /// The pin `value` is for `key`.
@@ -349,7 +386,7 @@ pub(crate) fn pin_warnings(pins: &BTreeMap<String, String>, needed: &[&str]) -> 
 }
 
 /// What a probe returns: the stdout of the command, or why it did not answer.
-type Probe<'a> = dyn FnMut(&[&str]) -> Result<String, String> + 'a;
+pub(crate) type Probe<'a> = dyn FnMut(&[&str]) -> Result<String, String> + 'a;
 
 /// The row for a lock key.
 pub(crate) fn row(key: &str) -> Option<&'static Row> {
@@ -516,15 +553,21 @@ pub(crate) fn command(dir: &Path, action: &Action) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// The ids of the enabled layers at or below `tier`: what `--max-tier` selects.
+pub(crate) fn layers_in_range(
+    cfg: &crate::config::TopsConfig,
+    tier: u8,
+) -> impl Iterator<Item = &str> {
+    cfg.layers
+        .iter()
+        .filter(move |layer| layer.enabled && crate::tiers::tier_for(layer) <= tier)
+        .map(|layer| layer.id.as_str())
+}
+
 /// The tools the enabled layers at or below `tier` need, from the config.
 fn tools_in_range(dir: &Path, tier: u8) -> anyhow::Result<Vec<&'static str>> {
     let cfg = crate::load_config(dir)?;
-    Ok(tools_for(
-        cfg.layers
-            .iter()
-            .filter(|layer| layer.enabled && crate::tiers::tier_for(layer) <= tier)
-            .map(|layer| layer.id.as_str()),
-    ))
+    Ok(tools_for(layers_in_range(&cfg, tier)))
 }
 
 fn verify_command(

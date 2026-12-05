@@ -13,6 +13,11 @@ pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(10);
 /// How often a running ask is looked at.
 const POLL: Duration = Duration::from_millis(5);
 
+/// Set on every [`probe_in`] ask. `rustup` installs a toolchain the host lacks
+/// when a proxy is run, and the limit would kill that install partway, leaving
+/// a broken toolchain behind. With this the proxy says it is not installed.
+const NO_INSTALL: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
+
 #[cfg(unix)]
 mod signal_forward {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,9 +109,10 @@ impl Drop for ProbeGuard<'_> {
     }
 }
 
-/// A probe that runs each argv in `dir` with the [`PROBE_LIMIT`].
+/// A probe that runs each argv in `dir` with the [`PROBE_LIMIT`], and installs
+/// nothing: see [`NO_INSTALL`].
 pub(crate) fn probe_in(dir: &Path) -> impl FnMut(&[&str]) -> Result<String, String> + '_ {
-    move |argv| run_probe(dir, argv, PROBE_LIMIT)
+    move |argv| run_probe_set(dir, argv, PROBE_LIMIT, &[NO_INSTALL])
 }
 
 /// What `argv` printed on stdout when it exited 0 within `limit`; otherwise
@@ -115,14 +121,25 @@ pub(crate) fn probe_in(dir: &Path) -> impl FnMut(&[&str]) -> Result<String, Stri
 /// output included. The command runs in a group of its own, and a command that
 /// runs past the limit is killed with everything it started.
 pub(crate) fn run_probe(dir: &Path, argv: &[&str], limit: Duration) -> Result<String, String> {
+    run_probe_set(dir, argv, limit, &[])
+}
+
+/// [`run_probe`] with the variables in `set` added to the command's
+/// environment.
+fn run_probe_set(
+    dir: &Path,
+    argv: &[&str],
+    limit: Duration,
+    set: &[(&str, &str)],
+) -> Result<String, String> {
     signal_forward::ensure_handler();
-    run_probe_with(dir, argv, limit, &signal_forward::INTERRUPTED)
+    run_probe_with(dir, argv, (limit, set), &signal_forward::INTERRUPTED)
 }
 
 fn run_probe_with(
     dir: &Path,
     argv: &[&str],
-    limit: Duration,
+    (limit, set): (Duration, &[(&str, &str)]),
     interrupted: &AtomicBool,
 ) -> Result<String, String> {
     let (program, args) = argv.split_first().ok_or("no command")?;
@@ -130,6 +147,7 @@ fn run_probe_with(
     command
         .args(args)
         .current_dir(dir)
+        .envs(set.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -312,6 +330,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_probe_in_a_directory_turns_toolchain_installs_off() {
+        let script = &["sh", "-c", "echo \"${RUSTUP_AUTO_INSTALL-unset}\""];
+        let dir = here();
+        assert_eq!(probe_in(&dir)(script).as_deref(), Ok("0\n"));
+        let inherited = std::env::var("RUSTUP_AUTO_INSTALL").unwrap_or("unset".to_string());
+        assert_eq!(
+            run_probe(&dir, script, PROBE_LIMIT),
+            Ok(format!("{inherited}\n"))
+        );
+    }
+
     /// Whether the process `pid` is still there, waiting up to two seconds for
     /// a killed one to be reaped.
     fn gone(pid: &str) -> bool {
@@ -406,7 +436,7 @@ mod tests {
         let out = run_probe_with(
             &here(),
             &["sh", "-c", "sleep 30"],
-            Duration::from_secs(5),
+            (Duration::from_secs(5), &[]),
             &interrupted,
         );
         assert_eq!(out, Err("was stopped by a signal".to_string()));
