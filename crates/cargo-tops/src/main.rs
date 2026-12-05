@@ -121,9 +121,15 @@ struct AdoptArgs {
     /// A member's class in place of the guess; repeat for more members
     #[arg(long = "class", value_name = "PKG=CLASS")]
     classes: Vec<String>,
+    /// The day the exemptions written expire (default: 90 days from today)
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    expires: Option<String>,
     /// Replace instances that are already there
     #[arg(long)]
     force: bool,
+    /// Who answers for each exemption written; needed when one is
+    #[arg(long)]
+    owner: Option<String>,
     /// The workspace root (default: cwd)
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -143,6 +149,8 @@ impl AdoptArgs {
             yes: self.yes,
             plan: self.plan,
             force: self.force,
+            owner: self.owner.as_deref(),
+            expires: self.expires.as_deref(),
         }
     }
 }
@@ -302,9 +310,12 @@ enum Commands {
     /// Adopt a Cargo workspace: one instance per member, the shared files once at the root
     #[command(
         after_help = "A member's class is guessed and printed with its reason. Without a terminal, \
-pass --yes, or --class for every member.\nExit codes:\n  0  written, or --plan\n  \
-2  a usage or config error, an instance already there without --force, or unconfirmed classes; \
-nothing was written"
+pass --yes, or --class for every member.\nWhere no test would pass `property` or `acceptance`, \
+the member gets a test_filter from its tests, or a dated exemption that needs --owner.\nThen each \
+member is gated, given a baseline and gated again.\nExit codes:\n  0  adopted, every gate green; or \
+--plan\n  1  a gate failed: the files are kept and no baseline is written\n  2  a usage or config \
+error, an instance already there without --force, unconfirmed classes or a missing --owner; nothing \
+was written\n  3  a gate could not run"
     )]
     Adopt(AdoptArgs),
     #[command(flatten)]

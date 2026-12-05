@@ -24,7 +24,7 @@ pub(super) fn held(name: &str, dir: &Path) -> Result<String> {
     let cfg = crate::load_config(dir)?;
     let layers: Vec<&str> = lock::layers_in_range(&cfg, 1).collect();
     Ok(format!(
-        "{name}:\n  layers: {}\n  ledger: {}\n  exemptions: {}",
+        "{name}:\n  layers: {}\n  ledger: {}\n  exemptions:{}",
         layers.join(", "),
         ledger(dir, &cfg),
         exemptions(&cfg)
@@ -52,9 +52,27 @@ fn ledger(dir: &Path, cfg: &TopsConfig) -> String {
         .join(", ")
 }
 
-fn exemptions(cfg: &TopsConfig) -> usize {
-    cfg.exemptions
-        .as_ref()
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len)
+/// Each record on its own line, so that none is passed over; `none` otherwise.
+fn exemptions(cfg: &TopsConfig) -> String {
+    let records = cfg.exemptions.as_ref().and_then(Value::as_array);
+    let named: String = records
+        .into_iter()
+        .flatten()
+        .map(|record| {
+            let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or_default();
+            format!(
+                "\n    {} (path {}, owner {}, expires {}): {}",
+                text("layer"),
+                text("path"),
+                text("owner"),
+                text("expires"),
+                text("reason")
+            )
+        })
+        .collect();
+    if named.is_empty() {
+        " none".to_string()
+    } else {
+        named
+    }
 }

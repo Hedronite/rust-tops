@@ -10,6 +10,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 
+use super::presence::{self, Fix, Terms};
 use super::workspace::{Guess, Member, Workspace};
 use crate::init_meta::{self, MemberLints};
 use crate::{lock, profiles, TOOL_LOCK};
@@ -41,14 +42,22 @@ const ALSO_READ: [(&str, &[&str]); 3] = [
     ("rust-toolchain.toml", &["rust-toolchain"]),
 ];
 
-/// Everything to write for `chosen`.
-pub(super) fn plan(workspace: &Workspace, chosen: &[Chosen<'_>], force: Force) -> Result<Writes> {
+/// Everything to write for `chosen`, with each member's presence `fixes`, in
+/// the same order, under `terms`.
+pub(super) fn plan(
+    workspace: &Workspace,
+    chosen: &[Chosen<'_>],
+    force: Force,
+    (fixes, terms): (&[Vec<Fix>], &Terms<'_>),
+) -> Result<Writes> {
     let rustc = template_rustc()?;
     let msrv = workspace.msrv.clone().unwrap_or(rustc.clone());
     let mut writes = Writes::default();
     let mut records = Vec::new();
-    for (member, guess) in chosen {
+    for (at, (member, guess)) in chosen.iter().enumerate() {
         let (rel, yaml) = instance(member, guess, &rustc)?;
+        let gaps = fixes.get(at).map_or(&[][..], Vec::as_slice);
+        let yaml = presence::render(&yaml, gaps, terms)?;
         records.push((
             member.name.clone(),
             rel.clone(),

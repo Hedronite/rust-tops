@@ -1,5 +1,5 @@
-//! What a member can show the `property` and `acceptance` layers, read from
-//! its source, and the `test_filter` its structure suggests.
+//! What a member's source shows the `property` and `acceptance` layers, and
+//! the `test_filter` its structure suggests.
 //!
 //! A layer counts a test when a `::` segment of its name starts with the
 //! filter (PROTOCOL.md §6.5.1, §9). `adopt` renames no test and writes none.
@@ -30,32 +30,30 @@ impl Test {
     }
 }
 
-/// One presence layer of a member that no test can count for.
+/// What a member's own tests look like to one layer.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Gap {
-    pub(super) layer: &'static str,
-    /// A filter the member's own structure supports, when one does.
-    pub(super) proposal: Option<String>,
+pub(super) struct Structure {
+    /// How many are what the layer asks for by their structure.
+    pub(super) tests: usize,
+    /// A prefix only those share, when there is one.
+    pub(super) prefix: Option<String>,
 }
 
 /// Which tests are what a layer asks for by their structure.
 type Wanted = fn(&Test) -> bool;
 
-/// The presence layers of `member` that no test name matches by default.
-pub(super) fn gaps(member: &Member) -> Vec<Gap> {
+/// The tests of `member` that `layer` (`property` or `acceptance`) asks for.
+pub(super) fn structure(member: &Member, layer: &str) -> Structure {
+    let wanted: Wanted = if layer == "property" {
+        |test| test.property
+    } else {
+        |test| test.journey
+    };
     let tests = tests_of(member);
-    let layers: [(&'static str, Wanted); 2] = [
-        ("property", |test| test.property),
-        ("acceptance", |test| test.journey),
-    ];
-    layers
-        .into_iter()
-        .filter(|(layer, _)| !tests.iter().any(|test| test.starts(layer)))
-        .map(|(layer, wanted)| Gap {
-            layer,
-            proposal: proposal(&tests, wanted),
-        })
-        .collect()
+    Structure {
+        tests: tests.iter().filter(|test| wanted(test)).count(),
+        prefix: proposal(&tests, wanted),
+    }
 }
 
 /// The longest prefix the wanted tests' names share, when it matches no other

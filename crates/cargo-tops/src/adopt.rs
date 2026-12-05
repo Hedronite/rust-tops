@@ -2,24 +2,33 @@
 //! with the files every member shares written once at the root.
 //!
 //! It writes nothing before the classes are confirmed, and nothing at all
-//! over an existing instance without `--force`.
+//! over an existing instance without `--force`. Before it asks, it lists the
+//! workspace's tests, which builds them, to say what a gate would not find
+//! ([`presence`]). Then it gates each member ([`flow`]).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod evidence;
 mod files;
+mod flow;
 mod held;
+mod presence;
 mod workspace;
 
 use std::io::{BufRead, IsTerminal, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
 
 use files::{Chosen, Force, Writes};
-use workspace::{Guess, Member, Workspace};
+use presence::{Fix, NewLock, Terms};
+use workspace::{Guess, Workspace};
 
-use crate::profiles;
+use crate::{exemptions, profiles, steps};
+
+/// How long an exemption lasts when `--expires` is not given.
+const DAYS: u64 = 90;
 
 /// The reason recorded for a class given with `--class`.
 const GIVEN: &str = "given with --class";
@@ -32,33 +41,107 @@ pub(crate) struct Request<'a> {
     pub(crate) yes: bool,
     pub(crate) plan: bool,
     pub(crate) force: bool,
+    /// Who owns the exemptions written.
+    pub(crate) owner: Option<&'a str>,
+    /// When they expire.
+    pub(crate) expires: Option<&'a str>,
 }
 
 /// `cargo tops adopt`. Anything that stops it before it writes is an error,
-/// which is exit 2.
+/// which is exit 2. After it writes, a gate that stops it keeps the files and
+/// is exit 1, or the gate's own code.
 pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
+    let terms = terms(request)?;
     let workspace = workspace::discover(request.dir)?;
     let chosen = choose(&workspace, request.classes)?;
     for (member, guess) in &chosen {
         println!("{}: {} ({})", member.name, guess.class, guess.reason);
     }
     refuse_existing(&workspace, request)?;
-    for (member, _) in &chosen {
-        warn_without_evidence(member);
-    }
     let force = if request.force {
         Force::Instances
     } else {
         Force::Nothing
     };
-    let writes = files::plan(&workspace, &chosen, force)?;
     if request.plan {
+        let writes = files::plan(&workspace, &chosen, force, (&[], &terms))?;
         print_plan(&writes, &chosen);
         return Ok(ExitCode::SUCCESS);
     }
+    let lock = NewLock::watch(&workspace.root);
+    let fixes = presence_fixes(&workspace, &chosen, &terms)?;
+    let writes = files::plan(&workspace, &chosen, force, (&fixes, &terms))?;
     confirm(request, &chosen, ask)?;
+    lock.keep();
     write(&workspace.root, &writes)?;
-    report(&chosen)?;
+    prove(&chosen)
+}
+
+/// `--owner` and `--expires`, or 90 days from today.
+fn terms<'a>(request: &Request<'a>) -> Result<Terms<'a>> {
+    let today = exemptions::today();
+    let expires = match request.expires {
+        Some(day) if steps::valid_expiry(day) && day > today.as_str() => day.to_string(),
+        Some(day) => bail!("--expires {day}: give a real day after {today}, as YYYY-MM-DD"),
+        None => days_from_today(DAYS),
+    };
+    if request.owner.is_some_and(|owner| owner.trim().is_empty()) {
+        bail!("--owner is empty; name who answers for the exemptions");
+    }
+    Ok(Terms {
+        owner: request.owner,
+        expires,
+    })
+}
+
+/// The UTC date `days` after today.
+fn days_from_today(days: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() / 86_400);
+    exemptions::civil_date(now + days)
+}
+
+/// What each member needs for a layer a gate would find no test for, printed
+/// before anything is asked. An exemption with no owner stops the run.
+fn presence_fixes(
+    workspace: &Workspace,
+    chosen: &[Chosen<'_>],
+    terms: &Terms<'_>,
+) -> Result<Vec<Vec<Fix>>> {
+    println!("listing the workspace's tests (cargo nextest list)");
+    let listed = presence::listed(&workspace.root)?;
+    let fixes: Vec<Vec<Fix>> = chosen
+        .iter()
+        .map(|(member, guess)| presence::fixes(member, &guess.class, &listed))
+        .collect();
+    let mut records = 0;
+    for ((member, _), gaps) in chosen.iter().zip(&fixes) {
+        for gap in gaps {
+            println!("{}", presence::line(&member.name, gap, terms));
+            records += usize::from(matches!(gap, Fix::Record { .. }));
+        }
+    }
+    if records > 0 && terms.owner.is_none() {
+        bail!(
+            "{records} exemption(s) are needed and each needs an owner; pass --owner <who>. \
+             Nothing was written"
+        );
+    }
+    Ok(fixes)
+}
+
+/// The gates and ledgers, then what each member is now held to.
+fn prove(chosen: &[Chosen<'_>]) -> Result<ExitCode> {
+    let members: Vec<_> = chosen.iter().map(|(member, _)| *member).collect();
+    if let Some(stop) = flow::prove(&members)? {
+        println!("\nstopped: {}. The files written are kept.", stop.why);
+        return Ok(ExitCode::from(stop.code));
+    }
+    println!("\nadopted. Each member is held to:");
+    for member in members {
+        println!("{}", held::held(&member.name, &member.dir)?);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -118,21 +201,6 @@ fn refuse_existing(workspace: &Workspace, request: &Request<'_>) -> Result<()> {
     )
 }
 
-fn warn_without_evidence(member: &Member) {
-    for gap in evidence::gaps(member) {
-        let supported = gap.proposal.map_or_else(String::new, |prefix| {
-            format!(
-                "; its tests would support gates.{}.test_filter: {prefix}",
-                gap.layer
-            )
-        });
-        println!(
-            "warning: {} has no test whose name starts with `{}`, so that layer cannot pass{supported}",
-            member.name, gap.layer
-        );
-    }
-}
-
 fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
     for file in &writes.files {
         println!("would write {}", file.rel);
@@ -140,6 +208,7 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
     for name in &writes.kept {
         println!("would keep existing {name}");
     }
+    println!("would run cargo nextest list, and write a test_filter or a dated exemption where no test would pass property or acceptance");
     for (member, _) in chosen {
         let at = if member.rel.is_empty() {
             "."
@@ -198,14 +267,6 @@ fn write(root: &Path, writes: &Writes) -> Result<()> {
         })
         .collect();
     crate::write_all_or_nothing(root, &targets, &crate::InitArgs::keeping(root))
-}
-
-fn report(chosen: &[Chosen<'_>]) -> Result<()> {
-    for (member, _) in chosen {
-        println!("{}", held::held(&member.name, &member.dir)?);
-    }
-    println!("next: in each member, cargo tops gate, cargo tops baseline --init, cargo tops gate");
-    Ok(())
 }
 
 #[cfg(test)]

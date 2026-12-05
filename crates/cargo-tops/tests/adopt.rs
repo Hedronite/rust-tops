@@ -1,10 +1,14 @@
 //! `cargo tops adopt` on a fixture workspace: five members, one for each rule
-//! the class guess applies. `cargo metadata` reads it and nothing is built.
+//! the class guess applies. `cargo metadata` is the real one; the listing of
+//! the tests and every tool the gate runs are stubs, so nothing is built.
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{json, Value};
 
 const ROOT: &str = r#"[workspace]
 resolver = "2"
@@ -18,15 +22,53 @@ rust-version = "1.89"
 unsafe_code = "forbid"
 "#;
 
+const LOCK: &str = "[tools]\nrustc = \"1.99.1\"\n";
+
 const DENY: &str = "# ours\n[advisories]\nignore = []\n";
 
+/// `metadata` is `cargo`'s own; `nextest list` prints `listing.json`; the
+/// coverage run writes `junit.xml` and each report is a copy of the file of
+/// its name; every other command passes. The files sit beside the stubs.
+const CARGO_STUB: &str = r#"#!/bin/sh
+here=${0%/bin/cargo}
+if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+if [ "$1 $2" = "llvm-cov nextest" ]; then
+  mkdir -p "$here/ws/target/nextest/ci"
+  cp "$here/junit.xml" "$here/ws/target/nextest/ci/junit.xml"
+fi
+case "$1 $2" in
+  "nextest list") cat "$here/listing.json"; exit $? ;;
+  "nextest --version") echo "cargo-nextest 0.9.145 (stub)"; exit 0 ;;
+  "llvm-cov --version") echo "cargo-llvm-cov 0.9.1"; exit 0 ;;
+  "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
+  "crap --version") echo "cargo-crap 0.9.0"; exit 0 ;;
+  "deny --version") echo "cargo-deny 0.18.9"; exit 0 ;;
+  "clippy --version") echo "clippy 0.1.99 (stub)"; exit 0 ;;
+  "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
+esac
+prev=
+for arg in "$@"; do
+  case $prev in
+    --output-path | --output)
+      mkdir -p "$(dirname "$arg")"
+      name=$(basename "$arg")
+      if [ -f "$here/$name" ]; then cp "$here/$name" "$arg"; else printf 'lcov\n' > "$arg"; fi
+      ;;
+  esac
+  prev=$arg
+done
+exit 0
+"#;
+
 struct Fixture {
+    /// Holds the workspace and, beside it, the stubs and the home.
+    base: PathBuf,
     root: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).ok();
+        fs::remove_dir_all(&self.base).ok();
     }
 }
 
@@ -39,18 +81,102 @@ fn manifest(name: &str, rest: &str) -> String {
 impl Fixture {
     fn new(name: &str) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let base = std::env::temp_dir().join(format!(
             "cargo-tops-adopt-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::remove_dir_all(&root).ok();
-        fs::create_dir_all(&root).expect("mkdir");
-        let fixture = Fixture { root };
+        fs::remove_dir_all(&base).ok();
+        let root = base.join("ws");
+        for dir in [&root, &base.join("bin"), &base.join("home")] {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        let fixture = Fixture { base, root };
+        fixture.stubs();
+        fixture.listing(&["property_ok", "acceptance_ok"]);
         fixture.write("Cargo.toml", ROOT);
         fixture.write("deny.toml", DENY);
         fixture.members();
+        fixture.write(".gitignore", "/target\n");
+        fixture.write("Cargo.lock", "version = 4\n");
+        fixture.write("rust-tops.lock", LOCK);
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        ] {
+            fixture.git(args);
+        }
         fixture
+    }
+
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", self.base.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .expect("spawn git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    fn report(&self, name: &str, text: &str) {
+        fs::write(self.base.join(name), text).expect("write report");
+    }
+
+    fn stub(&self, name: &str, body: &str) {
+        let path = self.base.join("bin").join(name);
+        fs::write(&path, body).expect("write stub");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    }
+
+    fn stubs(&self) {
+        self.stub("cargo", CARGO_STUB);
+        self.stub("rustc", "#!/bin/sh\necho 'rustc 1.99.1 (stub)'\n");
+        for plugin in [
+            "cargo-nextest",
+            "cargo-llvm-cov",
+            "cargo-crap",
+            "cargo-deny",
+            "cargo-mutants",
+            "cargo-clippy",
+            "cargo-fmt",
+        ] {
+            self.stub(plugin, "#!/bin/sh\nexit 0\n");
+        }
+        let full = json!({"covered": 100, "count": 100});
+        let coverage = json!({"type": "llvm.coverage.json.export", "data": [{"files": [
+            {"filename": "src/lib.rs", "summary": {"lines": full, "regions": full}}]}]});
+        self.report("coverage.json", &coverage.to_string());
+        let crap = json!({"version": "0.9.0", "entries": []});
+        self.report("crap.json", &crap.to_string());
+    }
+
+    /// What `cargo nextest list` will name, and the coverage run will report as
+    /// passed.
+    fn listing(&self, names: &[&str]) {
+        let cases: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|name| ((*name).to_string(), json!({"ignored": false})))
+            .collect();
+        let doc = json!({"rust-suites": {"fixture": {"testcases": cases}}});
+        self.report("listing.json", &doc.to_string());
+        let cases: String = names
+            .iter()
+            .map(|name| format!("<testcase name=\"{name}\" classname=\"fixture\"/>"))
+            .collect();
+        self.report("junit.xml", &format!("<testsuites>{cases}</testsuites>"));
     }
 
     fn members(&self) {
@@ -90,7 +216,20 @@ impl Fixture {
     }
 
     fn tops(&self, at: &str, args: &[&str]) -> Output {
+        let search = std::env::join_paths([
+            self.base.join("bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
         Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .env("PATH", search)
+            .env("HOME", self.base.join("home"))
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.base)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CI")
             .arg("tops")
             .args(args)
             .arg("--path")
@@ -151,7 +290,7 @@ fn plan_prints_each_guess_and_every_write_and_writes_nothing() {
     assert_eq!(guessed(&out), GUESSES, "{out}");
     for line in [
         "would write crates/core/rust-tops.yaml",
-        "would write rust-tops.lock",
+        "would keep existing rust-tops.lock",
         "would write Cargo.toml",
         "would write crates/os/Cargo.toml",
         "would keep existing deny.toml",
@@ -176,23 +315,151 @@ fn without_a_terminal_or_yes_it_exits_2_with_the_guesses_and_writes_nothing() {
     }
 }
 
+/// The listing of a workspace where `core-x`'s property tests are the only
+/// tests there are.
+const ONLY_CORE: [&str; 3] = ["tests::rp_one", "tests::rp_two", "tests::plain"];
+
 #[test]
-fn missing_evidence_is_warned_with_the_filter_the_structure_supports() {
-    let fixture = Fixture::new("evidence");
-    let (_, out, _) = fixture.adopt(&["--plan"]);
-    let warned: Vec<&str> = out
-        .lines()
-        .filter_map(|line| line.strip_prefix("warning: "))
-        .filter(|line| line.starts_with("core-x") || line.starts_with("cli-x"))
-        .collect();
-    assert_eq!(
-        warned,
-        [
-            "core-x has no test whose name starts with `property`, so that layer cannot pass; its tests would support gates.property.test_filter: rp_",
-            "core-x has no test whose name starts with `acceptance`, so that layer cannot pass",
-        ],
+fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
+    let fixture = Fixture::new("gaps");
+    fixture.listing(&ONLY_CORE);
+    let (code, out, err) = fixture.adopt(&["--yes", "--owner", "me", "--expires", "2099-01-01"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("core-x: no test matches `property`; will write gates.property.test_filter: rp_ (2 test(s) match)"),
         "{out}"
     );
+    let core = fixture.read("crates/core/rust-tops.yaml");
+    assert!(core.contains("test_filter: \"rp_\""), "{core}");
+    assert!(!core.contains("layer: \"property\""), "{core}");
+    assert!(core.contains("layer: \"acceptance\""), "{core}");
+    // A member whose class requires neither still gets both records.
+    let ffi = fixture.read("crates/ffi/rust-tops.yaml");
+    for want in [
+        "layer: \"property\"",
+        "layer: \"acceptance\"",
+        "owner: \"me\"",
+        "expires: \"2099-01-01\"",
+        "class ffi-bridge does not require the property layer",
+    ] {
+        assert!(ffi.contains(want), "{want}: {ffi}");
+    }
+    assert!(fixture
+        .read("crates/cli/rust-tops.yaml")
+        .contains("class binary-cli requires the acceptance layer"),);
+    // The held summary names each record.
+    assert!(
+        out.contains("    acceptance (path **, owner me, expires 2099-01-01): class"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_layer_some_test_in_the_workspace_passes_gets_nothing() {
+    let fixture = Fixture::new("credit");
+    // One member's tests, counted for every member as the gate counts them.
+    fixture.listing(&["property_one", "journeys::acceptance_two"]);
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("no test"), "{out}");
+    assert_eq!(out.matches("  exemptions: none").count(), 5, "{out}");
+}
+
+#[test]
+fn an_exemption_with_no_owner_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-owner");
+    fixture.listing(&ONLY_CORE);
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(
+        out.contains("will write an exemption (owner <--owner>"),
+        "{out}"
+    );
+    assert!(err.contains("each needs an owner"), "{err}");
+    assert_eq!(fixture.tree(), before);
+    for (args, said) in [
+        (&["--owner", " "][..], "--owner is empty"),
+        (&["--expires", "2020-01-01"], "give a real day after"),
+        (&["--expires", "soon"], "give a real day after"),
+    ] {
+        let mut all = vec!["--yes"];
+        all.extend(args);
+        let (code, _, err) = fixture.adopt(&all);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn a_cargo_lock_the_listing_made_is_removed_when_nothing_is_written() {
+    let fixture = Fixture::new("new-lock");
+    fs::remove_file(fixture.root.join("Cargo.lock")).expect("remove");
+    // The stub listing writes the lock as `cargo` would.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("\"nextest list\") ", "\"nextest list\") : > Cargo.lock; "),
+    );
+    let before = fixture.tree();
+    let (code, _, err) = fixture.adopt(&[]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_listing_that_fails_writes_nothing() {
+    let fixture = Fixture::new("no-listing");
+    fs::remove_file(fixture.base.join("listing.json")).expect("remove");
+    let before = fixture.tree();
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`cargo nextest list` failed"), "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+fn ledgers(fixture: &Fixture) -> usize {
+    ["bare", "cli", "core", "ffi", "os"]
+        .iter()
+        .filter(|member| {
+            fixture
+                .root
+                .join(format!("crates/{member}/rust-tops-baseline.json"))
+                .exists()
+        })
+        .count()
+}
+
+#[test]
+fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
+    let fixture = Fixture::new("hard");
+    // The advisory check fails for the third member only, after two ledgers.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "prev=\n",
+            "if [ \"$1\" = deny ]; then case \"$PWD\" in */crates/core) exit 1 ;; esac; fi\nprev=\n",
+        ),
+    );
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.contains("stopped: core-x: security-advisory failed; no baseline is written. The files written are kept."),
+        "{out}"
+    );
+    assert!(fixture.root.join("crates/core/rust-tops.yaml").exists());
+    assert_eq!(ledgers(&fixture), 0, "{out}");
+}
+
+#[test]
+fn a_lock_git_does_not_track_is_refused_by_the_laws() {
+    let fixture = Fixture::new("untracked");
+    fixture.git(&["rm", "-q", "rust-tops.lock"]);
+    fixture.git(&["commit", "-q", "-m", "no lock"]);
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("laws: refused lock_honesty"), "{out}");
+    assert_eq!(ledgers(&fixture), 0, "{out}");
 }
 
 #[test]
@@ -215,6 +482,7 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
     }
     assert_eq!(fixture.read("deny.toml"), DENY);
     assert!(out.contains("kept existing deny.toml"), "{out}");
+    assert_eq!(fixture.read("rust-tops.lock"), LOCK);
     for member in ["bare", "cli", "core", "ffi", "os"] {
         let dir = fixture.root.join("crates").join(member);
         assert!(dir.join("rust-tops.yaml").is_file(), "{member}");
@@ -235,11 +503,8 @@ fn every_instance_loads_with_the_tier_0_and_1_layers_on() {
     assert_eq!(code, 0, "{out}{err}");
     let held = "  layers: static-lint, unit, doc, integration, acceptance, coverage, crap, mutation, property, security-advisory, laws";
     assert_eq!(out.lines().filter(|line| *line == held).count(), 5, "{out}");
-    assert_eq!(
-        out.matches("  ledger: none yet\n  exemptions: 0").count(),
-        5,
-        "{out}"
-    );
+    assert_eq!(ledgers(&fixture), 5, "{out}");
+    assert_eq!(out.matches("  exemptions: none").count(), 5, "{out}");
     for member in ["bare", "cli", "core", "ffi", "os"] {
         let checked = fixture.tops(&format!("crates/{member}"), &["check"]);
         assert!(checked.status.success(), "{member}: {checked:?}");
