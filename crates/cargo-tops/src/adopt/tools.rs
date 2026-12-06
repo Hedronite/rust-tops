@@ -53,8 +53,14 @@ pub(super) fn check(root: &Path, writing: Option<&str>, instances: &[&str]) -> R
     let pins = pins_of(&lock)?;
     let toolchain = toolchain_of(root, writing, &pins);
     let needed = needed(instances)?;
-    let mut unready: Vec<String> = lock::verify(&pins, Some(&needed), probe)
+    let lines = lock::verify(&pins, Some(&needed), probe);
+    // Every other check goes through the toolchain, so each would fail too.
+    let absent = lines
         .iter()
+        .any(|line| line.key == "rustc" && matches!(line.verdict, Verdict::Missing { .. }));
+    let mut unready: Vec<String> = lines
+        .iter()
+        .filter(|line| !absent || line.key == "rustc")
         .filter_map(complaint)
         .collect();
     unready.extend(components(&needed, toolchain.as_deref(), probe));
@@ -98,6 +104,17 @@ fn components(needed: &[&str], toolchain: Option<&str>, probe: &mut Probe<'_>) -
 
 fn pins_of(text: &str) -> Result<BTreeMap<String, String>> {
     lock::read_lock(text)?.ok_or_else(|| anyhow!("the lock template has no [tools]"))
+}
+
+/// A line when the toolchain file that applies to `dir` names a toolchain the
+/// host lacks, which no `cargo` run there could say without installing it.
+pub(super) fn kept_toolchain(dir: &Path) -> Option<String> {
+    let channel = file_channel(dir)?;
+    let why = lock::probe_in(dir)(&["rustc", "--version"]).err()?;
+    Some(format!(
+        "rustc: the adoption needs {channel}, `rustc --version` {why}; {}",
+        install("rustc", &channel)
+    ))
 }
 
 /// The channel of the toolchain file that applies to `root`.

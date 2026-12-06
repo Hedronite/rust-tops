@@ -29,7 +29,7 @@ const DENY: &str = "# ours\n[advisories]\nignore = []\n";
 /// its name; every other command passes. The files sit beside the stubs.
 const CARGO_STUB: &str = r#"#!/bin/sh
 here=${0%/bin/cargo}
-if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+if [ "$1" = metadata ]; then echo "${RUSTUP_AUTO_INSTALL:-}" > "$here/metadata-installs"; exec "$REAL_CARGO" "$@"; fi
 if [ "$1" = mutants ] && [ "$2" != --version ]; then echo ' INFO No mutants to filter' >&2; exit 0; fi
 if [ "$1 $2" = "llvm-cov nextest" ]; then
   mkdir -p "$here/ws/target/nextest/ci"
@@ -257,6 +257,7 @@ impl Fixture {
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CI")
             .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove("RUSTUP_AUTO_INSTALL")
             .arg("tops")
             .args(args)
             .arg("--path")
@@ -1171,6 +1172,16 @@ fn running_toolchain() -> Option<(String, PathBuf)> {
     Some((version, PathBuf::from(say(&["--print", "sysroot"])?)))
 }
 
+/// The toolchain, its directory and the real `rustup`, or why a test on real
+/// `rustup` does not run here.
+fn real_rustup() -> Option<(String, PathBuf, PathBuf)> {
+    let found = running_toolchain().zip(rustup_dir());
+    if found.is_none() {
+        eprintln!("not run: it needs `rustup` on PATH and a release toolchain");
+    }
+    found.map(|((version, sysroot), rustup)| (version, sysroot, rustup))
+}
+
 /// A directory of `PATH` that holds the real `rustup`.
 fn rustup_dir() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
@@ -1257,7 +1268,26 @@ impl Real {
         std::os::unix::fs::symlink(&self.sysroot, at).expect("link");
     }
 
+    /// Under the toolchain `cargo` hands down, and with installs off.
     fn adopt(&self, args: &[&str]) -> (i32, String, String) {
+        let mut command = self.command(args);
+        command
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("RUSTUP_TOOLCHAIN", &self.minor);
+        Self::finish(&mut command)
+    }
+
+    /// With no toolchain handed down and no setting for installs: `rustup`
+    /// reads the toolchain file where it finds one, as it does for a person.
+    fn adopt_as_it_comes(&self, args: &[&str]) -> (i32, String, String) {
+        let mut command = self.command(args);
+        command
+            .env_remove("RUSTUP_AUTO_INSTALL")
+            .env_remove("RUSTUP_TOOLCHAIN");
+        Self::finish(&mut command)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let search = std::env::join_paths([
             self.fixture.base.join("bin"),
             self.rustup.clone(),
@@ -1265,12 +1295,11 @@ impl Real {
             PathBuf::from("/bin"),
         ])
         .expect("PATH");
-        let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+        command
             .env("PATH", search)
             .env("HOME", self.fixture.base.join("home"))
             .env("RUSTUP_HOME", self.fixture.base.join("rustup"))
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .env("RUSTUP_TOOLCHAIN", &self.minor)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("CARGO_TARGET_DIR")
             .arg("tops")
@@ -1278,9 +1307,12 @@ impl Real {
             .args(args)
             .arg("--path")
             .arg(&self.fixture.root)
-            .stdin(Stdio::null())
-            .output()
-            .expect("spawn cargo-tops");
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn finish(command: &mut Command) -> (i32, String, String) {
+        let out = command.output().expect("spawn cargo-tops");
         (
             out.status.code().expect("a code"),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1291,7 +1323,7 @@ impl Real {
 
 #[test]
 fn a_toolchain_installed_only_by_its_channel_name_is_not_the_exact_one() {
-    let (Some((version, sysroot)), Some(rustup)) = (running_toolchain(), rustup_dir()) else {
+    let Some((version, sysroot, rustup)) = real_rustup() else {
         return;
     };
     let real = Real::new(&version, sysroot, rustup);
@@ -1312,6 +1344,8 @@ fn a_toolchain_installed_only_by_its_channel_name_is_not_the_exact_one() {
          install {version} --component clippy,rustfmt,llvm-tools-preview`"
     );
     assert!(err.contains(&said), "{err}");
+    // Every other check goes through the missing toolchain: they say nothing.
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
     assert!(!out.contains("listing the workspace's tests"), "{out}");
     let after = real.fixture.tree();
     assert_eq!(differences(&before, &after), Vec::<String>::new());
@@ -1321,5 +1355,76 @@ fn a_toolchain_installed_only_by_its_channel_name_is_not_the_exact_one() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(!out.contains("would stop: rustc:"), "{out}");
     assert!(!out.contains("toolchain install"), "{out}");
+    assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 2);
+}
+
+#[test]
+fn nothing_adopt_runs_before_the_files_are_written_may_install() {
+    let fixture = Fixture::new("no-installs");
+    for args in [&["--plan"][..], &["--yes"]] {
+        fs::remove_file(fixture.base.join("metadata-installs")).ok();
+        fixture.adopt(args);
+        let said = fs::read_to_string(fixture.base.join("metadata-installs")).expect("metadata");
+        assert_eq!(said, "0\n", "{args:?}");
+        fixture.git(&["checkout", "-q", "--", "."]);
+        fixture.git(&["clean", "-qfd", "--", "."]);
+    }
+}
+
+#[test]
+fn a_kept_toolchain_the_host_lacks_is_exit_3_before_anything_runs() {
+    let fixture = Fixture::new("kept-absent");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fs::write(fixture.base.join("home/missing"), "1.95.0\n").expect("write");
+    let before = fixture.tree();
+    let line = "rustc: the adoption needs 1.95.0, `rustc --version` exited 1; run `rustup \
+                toolchain install 1.95.0 --component clippy,rustfmt,llvm-tools-preview`";
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains(line), "{err}");
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&format!("would stop: {line}")), "{out}");
+    assert!(
+        !fixture.base.join("metadata-installs").exists(),
+        "no cargo ran"
+    );
+    assert_eq!(differences(&before, &fixture.tree()), Vec::<String>::new());
+}
+
+#[test]
+fn a_kept_file_naming_an_absent_toolchain_installs_nothing() {
+    let Some((version, sysroot, rustup)) = real_rustup() else {
+        return;
+    };
+    let real = Real::new(&version, sysroot, rustup);
+    // The toolchain is there under its channel name only; the file names the exact one.
+    real.fixture.write(
+        "rust-toolchain.toml",
+        &format!("[toolchain]\nchannel = \"{version}\"\n"),
+    );
+    let before = real.fixture.tree();
+    let line = format!(
+        "rustc: the adoption needs {version}, `rustc --version` exited 1; run `rustup toolchain \
+         install {version} --component clippy,rustfmt,llvm-tools-preview`"
+    );
+    // `rustup` is left to its own settings: it would install a toolchain for the file.
+    let (code, out, err) = real.adopt_as_it_comes(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains(&format!("would stop: {line}")), "{out}");
+    let (code, out, err) = real.adopt_as_it_comes(&["--yes", "--owner", "me"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains(&line), "{err}");
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+    assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 1);
+    assert_eq!(
+        differences(&before, &real.fixture.tree()),
+        Vec::<String>::new()
+    );
+    // Following the line leaves the toolchain the file names, and the next run asks for no more.
+    real.link(&version);
+    let (code, out, err) = real.adopt_as_it_comes(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("would stop: rustc:"), "{out}");
     assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 2);
 }
