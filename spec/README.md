@@ -8,7 +8,7 @@ An adopter's gate runs no Lean.
 | --- | --- |
 | [`TopsCore.lean`](TopsCore.lean) | the run, row and expiry types, `runs_verdict`, `layer_verdict`, `live`, the aggregator `laws_layer`, and theorems C1 to C5 and LA1 to LA5 |
 | [`Laws.lean`](Laws.lean) | the 53 laws as data (name, verdict function, hard or soft, every case with its verdict) and the catalog theorems |
-| [`Gen.lean`](Gen.lean) | writes `tops_core.json` and `laws.json`; enumerators and printers only |
+| [`Gen.lean`](Gen.lean) | writes `tops_core.json` and `laws.json`: enumerators, printers, and the lemmas `outcomes_are_all` and `lawResults_are_all`, which prove that `outcomes` and `lawResults` list every constructor |
 | [`lean-toolchain`](lean-toolchain) | `leanprover/lean4:v4.34.0` |
 | [`lean.lock`](lean.lock) | the sha256-pinned Linux archive of that release, which CI installs with [`../scripts/fetch-lean.sh`](../scripts/fetch-lean.sh) |
 

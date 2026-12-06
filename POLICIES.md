@@ -92,11 +92,11 @@ threshold. A refresh that lets a score rise is a loosened gate.
 ## This repository's checks
 
 These are this repository's own and are not part of the drop-in floor. A pull
-request runs 16 checks. Branch protection requires six of them:
+request runs 17 checks. Branch protection requires six of them:
 `fmt-clippy-deny`, `msrv`, `tops-gate`, `nextest-macos`, `publish-dry-run` and
-`workflow-lint`. The other ten are `nextest`, `coverage-crap`, the four
-`feature-matrix` legs, `lean-spec`, `law-diff`, `gate (x86_64-linux, sandbox)`
-and `gate (Determinate Nix)`.
+`workflow-lint`. The other eleven are `nextest`, `coverage-crap`, the four
+`feature-matrix` legs, `lean-spec`, `law-diff`, `upstream-drift`,
+`gate (x86_64-linux, sandbox)` and `gate (Determinate Nix)`.
 
 The laws and the core verdict rules are specified in [`spec/`](spec/), which
 writes the two corpora under [`conformance/`](conformance/): `tops_core.json`

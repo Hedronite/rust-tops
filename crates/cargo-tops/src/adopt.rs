@@ -68,6 +68,11 @@ pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
     if request.mode == Mode::Resume {
         return resume::command(request.dir);
     }
+    without_installs();
+    // Asked before `cargo metadata` runs: `rustup` would read the file there.
+    if let Some(why) = tools::kept_toolchain(request.dir) {
+        return Ok(stop(request.mode, &[why]));
+    }
     let terms = terms(request)?;
     let workspace = workspace::discover(request.dir)?;
     let chosen = choose(&workspace, request.classes)?;
@@ -85,7 +90,31 @@ pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
     if !draft.unready.is_empty() {
         return Ok(stop_unready(&draft.unready));
     }
-    adopt(request, &workspace, &chosen, &terms)
+    adopt(
+        request,
+        &workspace,
+        &chosen,
+        (&terms, draft.toolchain.as_deref()),
+    )
+}
+
+/// Nothing `adopt` or `--plan` runs before the files are written may install
+/// a toolchain: `rustup` does it for a toolchain file's channel, silently, in
+/// whatever `cargo` or `rustc` is run there. Every process they start
+/// inherits this.
+fn without_installs() {
+    std::env::set_var("RUSTUP_AUTO_INSTALL", "0");
+}
+
+/// What a run that finds the host lacking a toolchain does: say so.
+fn stop(mode: Mode, unready: &[String]) -> ExitCode {
+    if mode != Mode::Plan {
+        return stop_unready(unready);
+    }
+    for why in unready {
+        println!("would stop: {why}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// Say what the host lacks. Nothing has been built or written.
@@ -110,10 +139,10 @@ fn adopt(
     request: &Request<'_>,
     workspace: &Workspace,
     chosen: &[Chosen<'_>],
-    terms: &Terms<'_>,
+    (terms, toolchain): (&Terms<'_>, Option<&str>),
 ) -> Result<ExitCode> {
     let lock = NewLock::watch(&workspace.root);
-    let fixes = presence_fixes(workspace, chosen, terms)?;
+    let fixes = presence_fixes(workspace, chosen, terms, toolchain)?;
     let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
     confirm(request, chosen, || {
         // A terminal to ask at is one at both ends.
@@ -166,9 +195,10 @@ fn presence_fixes(
     workspace: &Workspace,
     chosen: &[Chosen<'_>],
     terms: &Terms<'_>,
+    toolchain: Option<&str>,
 ) -> Result<Vec<Vec<Fix>>> {
     println!("listing the workspace's tests (cargo nextest list)");
-    let listed = presence::listed(&workspace.root)?;
+    let listed = presence::listed(&workspace.root, toolchain)?;
     let fixes: Vec<Vec<Fix>> = chosen
         .iter()
         .map(|(member, guess)| presence::fixes(member, &guess.class, &listed))

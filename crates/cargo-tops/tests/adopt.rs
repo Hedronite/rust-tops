@@ -29,7 +29,7 @@ const DENY: &str = "# ours\n[advisories]\nignore = []\n";
 /// its name; every other command passes. The files sit beside the stubs.
 const CARGO_STUB: &str = r#"#!/bin/sh
 here=${0%/bin/cargo}
-if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+if [ "$1" = metadata ]; then echo "${RUSTUP_AUTO_INSTALL:-}" > "$here/metadata-installs"; exec "$REAL_CARGO" "$@"; fi
 if [ "$1" = mutants ] && [ "$2" != --version ]; then echo ' INFO No mutants to filter' >&2; exit 0; fi
 if [ "$1 $2" = "llvm-cov nextest" ]; then
   mkdir -p "$here/ws/target/nextest/ci"
@@ -37,7 +37,7 @@ if [ "$1 $2" = "llvm-cov nextest" ]; then
 fi
 case "$1 $2" in
   "nextest list")
-    echo "$*" > "$here/list-args"
+    echo "$* [${RUSTUP_TOOLCHAIN:-}] [${RUSTUP_AUTO_INSTALL:-}]" > "$here/list-args"
     [ -f Cargo.lock ] || echo 'version = 4' > Cargo.lock
     cat "$here/listing.json"; exit $? ;;
   "nextest --version") echo "cargo-nextest 0.9.145 (stub)"; exit 0 ;;
@@ -123,6 +123,11 @@ impl Fixture {
         fixture.write("Cargo.lock", "version = 4\n");
         for args in [
             &["init", "-q", "-b", "main"][..],
+            // `git commit` would start a detached maintenance run that holds
+            // `.git/objects/maintenance.lock` for a while: a snapshot of `.git`
+            // would catch it.
+            &["config", "maintenance.auto", "false"],
+            &["config", "gc.auto", "0"],
             &["add", "-A"],
             &["commit", "-q", "-m", "one"],
             &["update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -252,6 +257,7 @@ impl Fixture {
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CI")
             .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove("RUSTUP_AUTO_INSTALL")
             .arg("tops")
             .args(args)
             .arg("--path")
@@ -547,7 +553,11 @@ fn resume_needs_the_adoption_committed_and_no_baseline_yet() {
         let (code, out, err) = fixture.adopt(&["--resume"]);
         assert_eq!(code, 2, "{said}: {out}{err}");
         assert!(err.contains(said), "{said}: {err}");
-        assert_eq!(fixture.tree(), before, "{said}");
+        assert_eq!(
+            differences(&before, &fixture.tree()),
+            Vec::<String>::new(),
+            "{said}"
+        );
     };
     refused("crates/bare/rust-tops.yaml is not there");
     fixture.written(&["--yes"]);
@@ -619,7 +629,7 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
     assert!(!fixture.root.join("rust-tops.yaml").exists());
     assert!(fixture
         .read("rust-toolchain.toml")
-        .contains("channel = \"1.89\""));
+        .contains("channel = \"1.89.0\""));
 }
 
 #[test]
@@ -738,7 +748,7 @@ fn the_lock_holds_the_toolchain_adopt_names() {
     fixture.written(&["--yes"]);
     assert!(fixture
         .read("rust-toolchain.toml")
-        .contains("channel = \"1.89\""));
+        .contains("channel = \"1.89.0\""));
     let lock = fixture.read("rust-tops.lock");
     for tool in ["rustc", "clippy", "rustfmt"] {
         let pin = format!("{tool} = \"1.89.0\"");
@@ -758,13 +768,13 @@ fn a_toolchain_file_that_is_there_is_the_one_locked() {
 #[test]
 fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
     let fixture = Fixture::new("no-toolchain");
-    fs::write(fixture.base.join("home/missing"), "1.89\n").expect("write");
+    fs::write(fixture.base.join("home/missing"), "1.89.0\n").expect("write");
     let before = fixture.tree();
     let (code, out, err) = fixture.adopt(&["--yes"]);
     assert_eq!(code, 3, "{out}{err}");
     for want in [
-        "rustc: the adoption needs 1.89, `rustc --version` exited 1; run `rustup toolchain \
-         install 1.89 --component clippy,rustfmt`",
+        "rustc: the adoption needs 1.89.0, `rustc --version` exited 1; run `rustup toolchain \
+         install 1.89.0 --component clippy,rustfmt,llvm-tools-preview`",
         "Nothing was written",
     ] {
         assert!(err.contains(want), "{want}: {err}");
@@ -773,7 +783,7 @@ fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
     let (code, out, err) = fixture.adopt(&["--plan"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
-        out.contains("would stop: rustc: the adoption needs 1.89,"),
+        out.contains("would stop: rustc: the adoption needs 1.89.0,"),
         "{out}"
     );
 }
@@ -919,7 +929,7 @@ fn a_gate_that_cannot_run_gives_resume_its_exit_code() {
     );
     let (code, out, err) = fixture.adopt(&["--resume"]);
     assert_eq!(code, 3, "{out}{err}");
-    assert!(out.contains("the gate could not run (exit 3)"), "{out}");
+    assert!(out.contains("the gate stopped with exit 3"), "{out}");
 }
 
 #[test]
@@ -977,4 +987,464 @@ fn a_root_file_under_the_other_name_its_tool_reads_is_kept() {
     let out = fixture.written(&["--yes"]);
     assert!(out.contains("kept existing .clippy.toml"), "{out}");
     assert!(!fixture.root.join("clippy.toml").exists());
+}
+
+/// A `rustup` that lists the components installed, minus those named in
+/// `$HOME/missing-component`.
+const RUSTUP_STUB: &str = r#"#!/bin/sh
+[ "$*" = "component list --installed" ] || exit 1
+for c in cargo clippy rustfmt rust-std rustc llvm-tools; do
+  grep -qx "$c" "$HOME/missing-component" 2>/dev/null || echo "$c-aarch64-apple-darwin"
+done
+"#;
+
+#[test]
+fn the_toolchain_written_is_the_exact_one_the_lock_pins_with_its_components() {
+    let fixture = Fixture::new("exact");
+    fixture.written(&["--yes"]);
+    let toolchain = fixture.read("rust-toolchain.toml");
+    assert!(toolchain.contains("channel = \"1.89.0\""), "{toolchain}");
+    let want = "components = [\"clippy\", \"rustfmt\", \"llvm-tools-preview\"]";
+    assert!(toolchain.contains(want), "{toolchain}");
+    assert!(fixture
+        .read("rust-tops.lock")
+        .contains("rustc = \"1.89.0\""));
+}
+
+#[test]
+fn a_missing_llvm_tools_component_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-llvm-tools");
+    fixture.stub("rustup", RUSTUP_STUB);
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("would stop:"),
+        "all components installed: {out}"
+    );
+    let before = fixture.tree();
+    fs::write(fixture.base.join("home/missing-component"), "llvm-tools\n").expect("write");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains(
+            "llvm-tools: the coverage layer needs it; run `rustup component add \
+             llvm-tools-preview --toolchain 1.89.0`"
+        ),
+        "{err}"
+    );
+    assert!(!out.contains("listing the workspace's tests"), "{out}");
+    assert_eq!(fixture.tree(), before);
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("would stop: llvm-tools:"), "{out}");
+}
+
+#[test]
+fn a_missing_clippy_gives_the_component_line() {
+    let fixture = Fixture::new("no-clippy");
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "\"clippy --version\") echo \"clippy 0.1.99 (stub)\"; exit 0 ;;",
+            "\"clippy --version\") exit 1 ;;",
+        ),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let want = "clippy: the adoption needs 1.89.0, `cargo clippy --version` exited 1; \
+                run `rustup component add clippy --toolchain 1.89.0`";
+    assert!(err.contains(want), "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_kept_toolchain_file_is_named_and_listed_with_the_tests_built_under_it() {
+    let fixture = Fixture::new("kept-toolchain");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains("kept existing rust-toolchain.toml"), "{out}");
+    let listed = fs::read_to_string(fixture.base.join("list-args")).expect("listed");
+    assert!(listed.ends_with("[1.95.0] [0]\n"), "{listed}");
+}
+
+#[test]
+fn the_tests_are_listed_under_the_toolchain_adopt_will_write() {
+    let fixture = Fixture::new("listed-under");
+    fixture.written(&["--yes"]);
+    let listed = fs::read_to_string(fixture.base.join("list-args")).expect("listed");
+    assert!(listed.ends_with("[1.89.0] [0]\n"), "{listed}");
+}
+
+#[test]
+fn a_gate_with_an_invalid_config_gives_resume_exit_2() {
+    let fixture = Fixture::new("gate-config");
+    fixture.written(&["--yes"]);
+    // A lock that is not TOML: the gate cannot read the pins it needs.
+    fixture.write("rust-tops.lock", "[tools\n");
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(out.contains("the gate stopped with exit 2"), "{out}");
+}
+
+/// What differs between two snapshots, by path.
+fn differences(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, bytes) in before {
+        match after.get(path) {
+            None => found.push(format!("removed {}", path.display())),
+            Some(now) if now != bytes => found.push(format!("changed {}", path.display())),
+            Some(_) => {}
+        }
+    }
+    found.extend(
+        after
+            .keys()
+            .filter(|path| !before.contains_key(*path))
+            .map(|path| format!("added {}", path.display())),
+    );
+    found
+}
+
+impl Fixture {
+    /// Makes every tracked file look touched, so that a command which
+    /// refreshes the index has something to write back.
+    fn touch_tracked(&self) {
+        let out = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&self.root)
+            .output()
+            .expect("git ls-files");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        for rel in String::from_utf8_lossy(&out.stdout).lines() {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .open(self.root.join(rel))
+                .expect("open");
+            file.set_modified(later).expect("touch");
+        }
+    }
+}
+
+#[test]
+fn a_command_that_must_not_write_leaves_git_as_it_found_it() {
+    let fixture = Fixture::new("git-quiet");
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    // A ledger already there stops `--resume` after it has read every file.
+    fixture.write("crates/core/rust-tops-baseline.json", "{}\n");
+    for (args, code) in [
+        (&["--resume"][..], 2),
+        (&["--plan"][..], 2),
+        (&["--yes"][..], 2),
+    ] {
+        fixture.touch_tracked();
+        let before = fixture.tree();
+        let (got, out, err) = fixture.adopt(args);
+        assert_eq!(got, code, "{args:?}: {out}{err}");
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+    fixture.touch_tracked();
+    let before = fixture.tree();
+    fixture.tops("", &["doctor"]);
+    assert_eq!(fixture.tree(), before, "doctor");
+}
+
+/// The version and directory of the toolchain these tests run under, when it
+/// is a plain release.
+fn running_toolchain() -> Option<(String, PathBuf)> {
+    let say = |args: &[&str]| {
+        let out = Command::new("rustc").args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let version = say(&["--version"])?.split_whitespace().nth(1)?.to_string();
+    let parts: Vec<&str> = version.split('.').collect();
+    let release = parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok());
+    if !release {
+        return None;
+    }
+    Some((version, PathBuf::from(say(&["--print", "sysroot"])?)))
+}
+
+/// The toolchain, its directory and the real `rustup`, or why a test on real
+/// `rustup` does not run here.
+fn real_rustup() -> Option<(String, PathBuf, PathBuf)> {
+    let found = running_toolchain().zip(rustup_dir());
+    if found.is_none() {
+        eprintln!("not run: it needs `rustup` on PATH and a release toolchain");
+    }
+    found.map(|((version, sysroot), rustup)| (version, sysroot, rustup))
+}
+
+/// A directory of `PATH` that holds the real `rustup`.
+fn rustup_dir() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find(|dir| dir.join("rustup").is_file())
+}
+
+/// A fixture on real `rustup`: no stand-in for `cargo`, `rustc` or `rustup`, a
+/// `RUSTUP_HOME` of our own, and the toolchain at hand linked in under its
+/// channel name only.
+struct Real {
+    fixture: Fixture,
+    minor: String,
+    triple: String,
+    sysroot: PathBuf,
+    rustup: PathBuf,
+}
+
+impl Real {
+    fn new(version: &str, sysroot: PathBuf, rustup: PathBuf) -> Self {
+        let fixture = Fixture::new("real-rustup");
+        let minor = version
+            .rsplit_once('.')
+            .map(|(minor, _)| minor)
+            .expect("a minor");
+        let triple = sysroot
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('-'))
+            .map(|(_, triple)| triple.to_string())
+            .expect("a toolchain directory");
+        let real = Self {
+            minor: minor.to_string(),
+            fixture,
+            triple,
+            sysroot,
+            rustup,
+        };
+        real.plugins();
+        real.rust_version("1.89", &real.minor);
+        fs::create_dir_all(real.toolchains()).expect("mkdir");
+        real.link(&real.minor);
+        real
+    }
+
+    /// The workspace's `rust-version`, from `from` to `to`.
+    fn rust_version(&self, from: &str, to: &str) {
+        let root = self.fixture.read("Cargo.toml").replace(
+            &format!("rust-version = \"{from}\""),
+            &format!("rust-version = \"{to}\""),
+        );
+        self.fixture.write("Cargo.toml", &root);
+        self.fixture.git(&["commit", "-qam", "msrv"]);
+    }
+
+    /// The cargo plugins answer their versions, and `list` the listing.
+    fn plugins(&self) {
+        let bin = self.fixture.base.join("bin");
+        for stub in ["cargo", "rustc"] {
+            fs::remove_file(bin.join(stub)).expect("remove stub");
+        }
+        let listing = self.fixture.base.join("listing.json");
+        for (plugin, line) in [
+            ("cargo-nextest", "cargo-nextest 0.9.145 (stub)"),
+            ("cargo-llvm-cov", "cargo-llvm-cov 0.9.1"),
+            ("cargo-mutants", "cargo-mutants 27.1.0"),
+            ("cargo-crap", "cargo-crap 0.9.0"),
+            ("cargo-deny", "cargo-deny 0.18.9"),
+        ] {
+            let script = format!(
+                "#!/bin/sh\ncase \"$2\" in\n  --version) echo '{line}'; exit 0 ;;\n  list) cat '{}'; exit 0 ;;\nesac\nexit 0\n",
+                listing.display()
+            );
+            self.fixture.stub(plugin, &script);
+        }
+    }
+
+    fn toolchains(&self) -> PathBuf {
+        self.fixture.base.join("rustup/toolchains")
+    }
+
+    /// What `rustup toolchain install <name>` would leave: one more toolchain.
+    fn link(&self, name: &str) {
+        let at = self.toolchains().join(format!("{name}-{}", self.triple));
+        std::os::unix::fs::symlink(&self.sysroot, at).expect("link");
+    }
+
+    /// Under the toolchain `cargo` hands down, and with installs off.
+    fn adopt(&self, args: &[&str]) -> (i32, String, String) {
+        let mut command = self.command(args);
+        command
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("RUSTUP_TOOLCHAIN", &self.minor);
+        Self::finish(&mut command)
+    }
+
+    /// With no toolchain handed down and no setting for installs: `rustup`
+    /// reads the toolchain file where it finds one, as it does for a person.
+    fn adopt_as_it_comes(&self, args: &[&str]) -> (i32, String, String) {
+        let mut command = self.command(args);
+        command
+            .env_remove("RUSTUP_AUTO_INSTALL")
+            .env_remove("RUSTUP_TOOLCHAIN");
+        Self::finish(&mut command)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let search = std::env::join_paths([
+            self.fixture.base.join("bin"),
+            self.rustup.clone(),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+        command
+            .env("PATH", search)
+            .env("HOME", self.fixture.base.join("home"))
+            .env("RUSTUP_HOME", self.fixture.base.join("rustup"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("CARGO_TARGET_DIR")
+            .arg("tops")
+            .arg("adopt")
+            .args(args)
+            .arg("--path")
+            .arg(&self.fixture.root)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn finish(command: &mut Command) -> (i32, String, String) {
+        let out = command.output().expect("spawn cargo-tops");
+        (
+            out.status.code().expect("a code"),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+#[test]
+fn a_toolchain_installed_only_by_its_channel_name_is_not_the_exact_one() {
+    let Some((version, sysroot, rustup)) = real_rustup() else {
+        return;
+    };
+    let real = Real::new(&version, sysroot, rustup);
+    let minor = real.minor.clone();
+    // A `rust-version` of `x.y` asks for `x.y.0`, which is not the toolchain
+    // installed as `x.y`.
+    let (code, out, err) = real.adopt(&["--yes", "--owner", "me"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let said = format!("rustc: the adoption needs {minor}.0, `rustc --version` exited 1; run `rustup toolchain install {minor}.0 --component");
+    assert!(err.contains(&said), "{err}");
+    real.rust_version(&minor, &version);
+    // The same with an exact `rust-version`, and only the channel name there.
+    let before = real.fixture.tree();
+    let (code, out, err) = real.adopt(&["--yes", "--owner", "me"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let said = format!(
+        "rustc: the adoption needs {version}, `rustc --version` exited 1; run `rustup toolchain \
+         install {version} --component clippy,rustfmt,llvm-tools-preview`"
+    );
+    assert!(err.contains(&said), "{err}");
+    // Every other check goes through the missing toolchain: they say nothing.
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+    assert!(!out.contains("listing the workspace's tests"), "{out}");
+    let after = real.fixture.tree();
+    assert_eq!(differences(&before, &after), Vec::<String>::new());
+    // Following that line leaves the exact toolchain, and the next run asks for no second one.
+    real.link(&version);
+    let (code, out, err) = real.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("would stop: rustc:"), "{out}");
+    assert!(!out.contains("toolchain install"), "{out}");
+    assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 2);
+}
+
+#[test]
+fn a_kept_toolchain_that_lacks_clippy_is_asked_for_it_by_name() {
+    let fixture = Fixture::new("kept-no-clippy");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "\"clippy --version\") echo \"clippy 0.1.99 (stub)\"; exit 0 ;;",
+            "\"clippy --version\") exit 1 ;;",
+        ),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let want = "clippy: the adoption needs 1.95.0, `cargo clippy --version` exited 1; \
+                run `rustup component add clippy --toolchain 1.95.0`";
+    assert!(err.contains(want), "{err}");
+    assert_eq!(differences(&before, &fixture.tree()), Vec::<String>::new());
+}
+
+#[test]
+fn nothing_adopt_runs_before_the_files_are_written_may_install() {
+    let fixture = Fixture::new("no-installs");
+    for args in [&["--plan"][..], &["--yes"]] {
+        fs::remove_file(fixture.base.join("metadata-installs")).ok();
+        fixture.adopt(args);
+        let said = fs::read_to_string(fixture.base.join("metadata-installs")).expect("metadata");
+        assert_eq!(said, "0\n", "{args:?}");
+        fixture.git(&["checkout", "-q", "--", "."]);
+        fixture.git(&["clean", "-qfd", "--", "."]);
+    }
+}
+
+#[test]
+fn a_kept_toolchain_the_host_lacks_is_exit_3_before_anything_runs() {
+    let fixture = Fixture::new("kept-absent");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fs::write(fixture.base.join("home/missing"), "1.95.0\n").expect("write");
+    let before = fixture.tree();
+    let line = "rustc: the adoption needs 1.95.0, `rustc --version` exited 1; run `rustup \
+                toolchain install 1.95.0 --component clippy,rustfmt,llvm-tools-preview`";
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains(line), "{err}");
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&format!("would stop: {line}")), "{out}");
+    assert!(
+        !fixture.base.join("metadata-installs").exists(),
+        "no cargo ran"
+    );
+    assert_eq!(differences(&before, &fixture.tree()), Vec::<String>::new());
+}
+
+#[test]
+fn a_kept_file_naming_an_absent_toolchain_installs_nothing() {
+    let Some((version, sysroot, rustup)) = real_rustup() else {
+        return;
+    };
+    let real = Real::new(&version, sysroot, rustup);
+    // The toolchain is there under its channel name only; the file names the exact one.
+    real.fixture.write(
+        "rust-toolchain.toml",
+        &format!("[toolchain]\nchannel = \"{version}\"\n"),
+    );
+    let before = real.fixture.tree();
+    let line = format!(
+        "rustc: the adoption needs {version}, `rustc --version` exited 1; run `rustup toolchain \
+         install {version} --component clippy,rustfmt,llvm-tools-preview`"
+    );
+    // `rustup` is left to its own settings: it would install a toolchain for the file.
+    let (code, out, err) = real.adopt_as_it_comes(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains(&format!("would stop: {line}")), "{out}");
+    let (code, out, err) = real.adopt_as_it_comes(&["--yes", "--owner", "me"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains(&line), "{err}");
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+    assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 1);
+    assert_eq!(
+        differences(&before, &real.fixture.tree()),
+        Vec::<String>::new()
+    );
+    // Following the line leaves the toolchain the file names, and the next run asks for no more.
+    real.link(&version);
+    let (code, out, err) = real.adopt_as_it_comes(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!out.contains("would stop: rustc:"), "{out}");
+    assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 2);
 }

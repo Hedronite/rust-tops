@@ -768,7 +768,7 @@ fn weigh(report: &mut Report, check: &'static str, source: &str, line: Line) {
 }
 
 /// The command that installs `key` at `version`.
-pub(crate) fn install(key: &str, version: &str) -> String {
+fn install(key: &str, version: &str) -> String {
     match key {
         "rustc" | "cargo" | "clippy" | "rustfmt" => {
             format!("run `rustup toolchain install {version} --component clippy,rustfmt`")

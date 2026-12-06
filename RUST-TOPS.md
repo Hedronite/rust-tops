@@ -27,13 +27,32 @@ two `examples/` fixtures are outside that crate.
 
 ```sh
 cargo install --path crates/cargo-tops --locked
+cargo tops doctor
 cargo tops check
 cargo tops gate --max-tier 1
 cargo tops baseline --check --base origin/main
 ```
 
 CI runs the same gate in the `tops-gate` job. It is one of six required
-checks of the 16 a pull request runs ([`POLICIES.md`](POLICIES.md)).
+checks of the 17 a pull request runs ([`POLICIES.md`](POLICIES.md)).
+
+`doctor` reads the toolchain, the tool pins, the base ref and the agent-file
+links, and writes nothing. Here it lists `cargo-fuzz`, `kani-verifier` and
+`nushell` as info: no layer at tier 1 needs them.
+
+The tree implements protocol 1.6.0; the instance above declares 1.5.0, which
+1.6.0 loads unchanged.
+
+## Adopting another workspace
+
+`cargo tops adopt` is for a workspace with no instance. Here it exits 2 and
+writes nothing, because instances exist. Elsewhere it takes two steps: it
+writes and stops, you commit what it lists, and `cargo tops adopt --resume`
+gates each member, writes its baseline and gates again. `--plan` builds
+nothing, so it does not verify which members would get a `test_filter` or an
+exemption. Interrupted during its test build or at its question, it can leave
+a new `Cargo.lock` behind. The [README](README.md#adopt-a-workspace) has the
+rest.
 
 ## The laws
 
