@@ -51,7 +51,7 @@ fn one(tops: &Path, member: &Member, written: &mut Vec<PathBuf>) -> Result<Optio
     let name = &member.name;
     let code = gate(tops, &member.dir)?;
     if code > 1 {
-        let why = format!("{name}: the gate could not run (exit {code}); no baseline is written");
+        let why = format!("{name}: the gate stopped with exit {code}; no baseline is written");
         return Ok(Stop::at(code, why));
     }
     let hard = hard_failures(&member.dir)?;

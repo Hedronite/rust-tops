@@ -208,6 +208,18 @@ pub(crate) fn adoption_record_for(members: &[(String, String, String, String)]) 
 }
 
 /// `rust-toolchain.toml` pinned to the instance's `crate.msrv`.
+/// The toolchain file `adopt` writes: the exact toolchain its lock pins, and the
+/// components the enabled layers run.
+pub(crate) fn adopted_toolchain_toml(toolchain: &str) -> String {
+    format!(
+        "# Written by `cargo tops adopt`: the toolchain rust-tops.lock pins, and the\n\
+         # components the enabled layers run (law clippy_toolchain_pinned).\n\
+         [toolchain]\n\
+         channel = \"{toolchain}\"\n\
+         components = [\"clippy\", \"rustfmt\", \"llvm-tools-preview\"]\n"
+    )
+}
+
 pub(crate) fn rust_toolchain_toml(msrv: &str) -> String {
     format!(
         "# Written by `cargo tops init` from rust-tops.yaml crate.msrv. Local builds\n\
@@ -387,6 +399,21 @@ mod tests {
         // fmt-clippy-deny, nextest, msrv, feature-matrix, coverage-crap,
         // tops-gate, kani, callgrind-hot
         assert_eq!(pinned_jobs, 8);
+    }
+
+    #[test]
+    fn the_adopted_toolchain_file_is_exact_and_lists_what_the_layers_run() {
+        let table: toml::Table = super::adopted_toolchain_toml("1.89.0")
+            .parse()
+            .expect("toml");
+        let toolchain = table.get("toolchain").and_then(toml::Value::as_table);
+        let channel = toolchain.and_then(|t| t.get("channel")?.as_str());
+        assert_eq!(channel, Some("1.89.0"));
+        let components: Vec<&str> = toolchain
+            .and_then(|t| t.get("components")?.as_array())
+            .map(|list| list.iter().filter_map(toml::Value::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(components, ["clippy", "rustfmt", "llvm-tools-preview"]);
     }
 
     #[test]

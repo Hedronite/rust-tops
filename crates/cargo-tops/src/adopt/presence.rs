@@ -72,8 +72,13 @@ impl Drop for NewLock {
 
 /// The name of every test the gate's run of the workspace at `root` would
 /// count. This builds the tests.
-pub(super) fn listed(root: &Path) -> Result<Vec<String>> {
+pub(super) fn listed(root: &Path, toolchain: Option<&str>) -> Result<Vec<String>> {
     let mut command = Command::new("cargo");
+    // `cargo` handed down the toolchain it was started with, which beats a
+    // toolchain file: the tests are built with the one adopt checked.
+    if let Some(toolchain) = toolchain {
+        command.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
     command.args(["nextest", "list", "--workspace", "--all-features"]);
     if has_ci_profile(root) {
         command.args(["--profile", "ci"]);

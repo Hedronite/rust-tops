@@ -37,7 +37,7 @@ if [ "$1 $2" = "llvm-cov nextest" ]; then
 fi
 case "$1 $2" in
   "nextest list")
-    echo "$*" > "$here/list-args"
+    echo "$* [${RUSTUP_TOOLCHAIN:-}]" > "$here/list-args"
     [ -f Cargo.lock ] || echo 'version = 4' > Cargo.lock
     cat "$here/listing.json"; exit $? ;;
   "nextest --version") echo "cargo-nextest 0.9.145 (stub)"; exit 0 ;;
@@ -302,7 +302,10 @@ impl Fixture {
             for entry in fs::read_dir(dir).expect("read dir") {
                 let path = entry.expect("entry").path();
                 if path.is_dir() {
-                    open.push(path);
+                    // `git diff` may refresh the index of a repository it reads.
+                    if path.file_name() != Some(std::ffi::OsStr::new(".git")) {
+                        open.push(path);
+                    }
                 } else {
                     let bytes = fs::read(&path).expect("read");
                     found.insert(path, bytes);
@@ -619,7 +622,7 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
     assert!(!fixture.root.join("rust-tops.yaml").exists());
     assert!(fixture
         .read("rust-toolchain.toml")
-        .contains("channel = \"1.89\""));
+        .contains("channel = \"1.89.0\""));
 }
 
 #[test]
@@ -738,7 +741,7 @@ fn the_lock_holds_the_toolchain_adopt_names() {
     fixture.written(&["--yes"]);
     assert!(fixture
         .read("rust-toolchain.toml")
-        .contains("channel = \"1.89\""));
+        .contains("channel = \"1.89.0\""));
     let lock = fixture.read("rust-tops.lock");
     for tool in ["rustc", "clippy", "rustfmt"] {
         let pin = format!("{tool} = \"1.89.0\"");
@@ -764,7 +767,7 @@ fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
     assert_eq!(code, 3, "{out}{err}");
     for want in [
         "rustc: the adoption needs 1.89, `rustc --version` exited 1; run `rustup toolchain \
-         install 1.89 --component clippy,rustfmt`",
+         install 1.89 --component clippy,rustfmt,llvm-tools-preview`",
         "Nothing was written",
     ] {
         assert!(err.contains(want), "{want}: {err}");
@@ -919,7 +922,7 @@ fn a_gate_that_cannot_run_gives_resume_its_exit_code() {
     );
     let (code, out, err) = fixture.adopt(&["--resume"]);
     assert_eq!(code, 3, "{out}{err}");
-    assert!(out.contains("the gate could not run (exit 3)"), "{out}");
+    assert!(out.contains("the gate stopped with exit 3"), "{out}");
 }
 
 #[test]
@@ -977,4 +980,103 @@ fn a_root_file_under_the_other_name_its_tool_reads_is_kept() {
     let out = fixture.written(&["--yes"]);
     assert!(out.contains("kept existing .clippy.toml"), "{out}");
     assert!(!fixture.root.join("clippy.toml").exists());
+}
+
+/// A `rustup` that lists the components installed, minus those named in
+/// `$HOME/missing-component`.
+const RUSTUP_STUB: &str = r#"#!/bin/sh
+[ "$*" = "component list --installed" ] || exit 1
+for c in cargo clippy rustfmt rust-std rustc llvm-tools; do
+  grep -qx "$c" "$HOME/missing-component" 2>/dev/null || echo "$c-aarch64-apple-darwin"
+done
+"#;
+
+#[test]
+fn the_toolchain_written_is_the_exact_one_the_lock_pins_with_its_components() {
+    let fixture = Fixture::new("exact");
+    fixture.written(&["--yes"]);
+    let toolchain = fixture.read("rust-toolchain.toml");
+    assert!(toolchain.contains("channel = \"1.89.0\""), "{toolchain}");
+    let want = "components = [\"clippy\", \"rustfmt\", \"llvm-tools-preview\"]";
+    assert!(toolchain.contains(want), "{toolchain}");
+    assert!(fixture
+        .read("rust-tops.lock")
+        .contains("rustc = \"1.89.0\""));
+}
+
+#[test]
+fn a_missing_llvm_tools_component_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-llvm-tools");
+    fixture.stub("rustup", RUSTUP_STUB);
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("would stop:"),
+        "all components installed: {out}"
+    );
+    let before = fixture.tree();
+    fs::write(fixture.base.join("home/missing-component"), "llvm-tools\n").expect("write");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains(
+            "llvm-tools: the coverage layer needs it; run `rustup component add \
+             llvm-tools-preview --toolchain 1.89.0`"
+        ),
+        "{err}"
+    );
+    assert!(!out.contains("listing the workspace's tests"), "{out}");
+    assert_eq!(fixture.tree(), before);
+    let (code, out, _) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("would stop: llvm-tools:"), "{out}");
+}
+
+#[test]
+fn a_missing_clippy_gives_the_component_line() {
+    let fixture = Fixture::new("no-clippy");
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "\"clippy --version\") echo \"clippy 0.1.99 (stub)\"; exit 0 ;;",
+            "\"clippy --version\") exit 1 ;;",
+        ),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let want = "clippy: the adoption needs 1.89.0, `cargo clippy --version` exited 1; \
+                run `rustup component add clippy --toolchain 1.89.0`";
+    assert!(err.contains(want), "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_kept_toolchain_file_is_named_and_listed_with_the_tests_built_under_it() {
+    let fixture = Fixture::new("kept-toolchain");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains("kept existing rust-toolchain.toml"), "{out}");
+    let listed = fs::read_to_string(fixture.base.join("list-args")).expect("listed");
+    assert!(listed.ends_with("[1.95.0]\n"), "{listed}");
+}
+
+#[test]
+fn the_tests_are_listed_under_the_toolchain_adopt_will_write() {
+    let fixture = Fixture::new("listed-under");
+    fixture.written(&["--yes"]);
+    let listed = fs::read_to_string(fixture.base.join("list-args")).expect("listed");
+    assert!(listed.ends_with("[1.89.0]\n"), "{listed}");
+}
+
+#[test]
+fn a_gate_with_an_invalid_config_gives_resume_exit_2() {
+    let fixture = Fixture::new("gate-config");
+    fixture.written(&["--yes"]);
+    // A lock that is not TOML: the gate cannot read the pins it needs.
+    fixture.write("rust-tops.lock", "[tools\n");
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(out.contains("the gate stopped with exit 2"), "{out}");
 }

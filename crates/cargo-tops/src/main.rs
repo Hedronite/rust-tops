@@ -337,9 +337,10 @@ takes two steps: adopt writes and stops; you commit what it lists; `adopt --resu
 member, writes its baseline and gates again.\nExit codes:\n  0  --resume with every gate green, \
 or --plan\n  1  written and waiting to be committed; or, under --resume, a gate failed and no \
 baseline is left\n  2  a usage or config error, an instance or the rust-tops workflow already there without --force, \
-unconfirmed classes, a missing --owner or an unmet --resume condition; nothing was written\n  3  \
-a tool the adoption needs is missing or at another version (nothing was written), or a gate \
-could not run"
+unconfirmed classes, a missing --owner or an unmet --resume condition (nothing was written); or, \
+under --resume, a gate's config is invalid and no baseline is left\n  3  a tool or component the \
+adoption needs is missing or at another version (nothing was written); or, under --resume, a gate's \
+environment is wrong and no baseline is left"
     )]
     Adopt(AdoptArgs),
     #[command(flatten)]

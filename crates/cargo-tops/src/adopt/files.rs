@@ -14,6 +14,7 @@ use super::presence::{self, Fix, Terms};
 use super::tools;
 use super::workspace::{Guess, Member, Workspace};
 use crate::init_meta::{self, MemberLints};
+use crate::lock::nearest;
 use crate::{profiles, TOOL_LOCK};
 
 /// One file to write: its path from the root, and its bytes.
@@ -31,8 +32,11 @@ pub(super) struct Writes {
     pub(super) files: Vec<Planned>,
     /// Root files that are there already, with the name found.
     pub(super) kept: Vec<String>,
-    /// A line for each needed tool the host lacks or has at another version.
+    /// A line for each needed tool or component the host lacks, or has at
+    /// another version.
     pub(super) unready: Vec<String>,
+    /// The toolchain the runs of `adopt` use, once the file is written or kept.
+    pub(super) toolchain: Option<String>,
 }
 
 /// A member with the class chosen for it.
@@ -77,18 +81,37 @@ pub(super) fn plan(
             replace: force == Force::Instances,
         });
     }
-    // The channel of the toolchain file to write, when none applies yet.
-    let channel = init_meta::toolchain_file(&workspace.root, None)
-        .is_none()
-        .then_some(msrv.as_str());
-    let instances: Vec<&str> = records.iter().map(|record| record.2.as_str()).collect();
-    let tools = tools::check(&workspace.root, channel, &instances)?;
-    writes.unready = tools.unready;
-    for (rel, contents) in root_files(chosen, &records, (tools.lock, channel))? {
+    let (lock, written) = toolchain_step(workspace, &msrv, &records, &mut writes)?;
+    for (rel, contents) in root_files(chosen, &records, (lock, written))? {
         root_file(&workspace.root, (rel, contents), force, &mut writes);
     }
     writes.files.extend(manifests(workspace, chosen)?);
     Ok(writes)
+}
+
+/// What the host has for the instances, and the toolchain file: the lock to
+/// write, and the exact toolchain to write when no file applies yet. A file
+/// that applies is kept, and said so.
+fn toolchain_step(
+    workspace: &Workspace,
+    msrv: &str,
+    records: &[Record],
+    writes: &mut Writes,
+) -> Result<(String, Option<String>)> {
+    let root = workspace
+        .root
+        .canonicalize()
+        .unwrap_or(workspace.root.clone());
+    let file = init_meta::toolchain_file(&root, None);
+    let writing = file.is_none().then_some(msrv);
+    let instances: Vec<&str> = records.iter().map(|record| record.2.as_str()).collect();
+    let tools = tools::check(&root, writing, &instances)?;
+    writes.unready = tools.unready;
+    writes.toolchain = tools.toolchain.clone();
+    if let Some(file) = file {
+        writes.kept.push(nearest::shown(&file, &root));
+    }
+    Ok((tools.lock, writing.and(tools.toolchain)))
 }
 
 /// Whether existing instances may be replaced (`--force`).
@@ -124,7 +147,7 @@ type Record = (String, String, String, String);
 fn root_files(
     chosen: &[Chosen<'_>],
     records: &[Record],
-    (lock, channel): (String, Option<&str>),
+    (lock, toolchain): (String, Option<String>),
 ) -> Result<Vec<(&'static str, String)>> {
     let classes: Vec<&str> = chosen
         .iter()
@@ -144,8 +167,8 @@ fn root_files(
         (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
         (WORKFLOW, profiles::workflow_for(&classes)),
     ];
-    if let Some(channel) = channel {
-        let text = profiles::rust_toolchain_toml(channel);
+    if let Some(toolchain) = toolchain {
+        let text = profiles::adopted_toolchain_toml(&toolchain);
         files.push(("rust-toolchain.toml", text));
     }
     Ok(files)
