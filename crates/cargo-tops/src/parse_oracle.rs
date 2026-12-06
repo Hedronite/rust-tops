@@ -85,7 +85,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         reason = "already in this crate when the strict table was turned on"
     )]
     let tops_idx_86_16 = value["protocol"]["version"].clone();
-    assert_eq!(tops_idx_86_16, "1.5.0");
+    assert_eq!(tops_idx_86_16, "1.6.0");
     #[expect(
         clippy::indexing_slicing,
         reason = "already in this crate when the strict table was turned on"

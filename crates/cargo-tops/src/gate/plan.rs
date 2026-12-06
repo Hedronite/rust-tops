@@ -6,9 +6,10 @@ use anyhow::anyhow;
 
 use super::Fault;
 use crate::config::{self, TopsConfig};
+use crate::exemptions::{self, Excuse};
 use crate::facts::{Outcome, Run};
-use crate::lock::{self, Row};
-use crate::{credit, laws, steps};
+use crate::lock::{self, nearest, Row};
+use crate::{credit, laws, steps, TOOL_LOCK};
 use anyhow::Result;
 use steps::{Base, Kind, MutationPlan, Step};
 
@@ -123,11 +124,14 @@ impl TestCommands {
     }
 }
 
-/// The `[tools]` pins of `dir/rust-tops.lock`. No lock file is no pins. A lock
+/// The `[tools]` pins of the `rust-tops.lock` that applies to `dir`: its own, or
+/// else the nearest one up to the workspace root. No lock file is no pins. A lock
 /// that cannot be read, parsed or read as pins, or has no `[tools]` table, is
 /// an error.
 fn lock_pins(dir: &Path) -> Result<std::collections::BTreeMap<String, String>> {
-    Ok(lock::lock_file_pins(dir)?.unwrap_or_default())
+    let at = nearest::inherited(dir, |at| std::fs::symlink_metadata(at.join(TOOL_LOCK)).ok())
+        .map_or_else(|| dir.to_path_buf(), |(at, _)| at);
+    Ok(lock::lock_file_pins(&at)?.unwrap_or_default())
 }
 
 pub(crate) fn tool(argv: &[&str]) -> Vec<Step> {
@@ -348,6 +352,8 @@ pub(crate) struct GatePlan<'a> {
     pub(crate) pins: LayerPins,
     /// What to say about keys of the lock that nothing will check.
     pub(crate) pin_warnings: Vec<String>,
+    /// The live records that excuse `property` or `acceptance` a missing test.
+    pub(crate) excuses: Vec<Excuse>,
     pub(crate) units: Vec<Unit<'a>>,
 }
 
@@ -532,6 +538,10 @@ pub(crate) fn build<'a>(
         filters,
         pins,
         pin_warnings,
+        excuses: exemptions::excuses(
+            exemptions::presence_records(&cfg.protocol.version, cfg.exemptions.as_ref()),
+            &exemptions::today(),
+        ),
     })
 }
 
@@ -758,6 +768,7 @@ mod tests {
             filters: super::Filters::default(),
             pins: Vec::new(),
             pin_warnings: Vec::new(),
+            excuses: Vec::new(),
             units: Vec::new(),
         };
         assert!(plan.argv_of("static-lint").is_empty());

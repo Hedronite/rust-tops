@@ -95,6 +95,7 @@
               "fail",
               "not-run",
               "vacuous",
+              "exempt",
               "tool-missing",
               "tool-mismatch",
               "not-evaluated"

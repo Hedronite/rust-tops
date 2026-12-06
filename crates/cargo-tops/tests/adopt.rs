@@ -1,0 +1,980 @@
+//! `cargo tops adopt` on a fixture workspace: five members, one for each rule
+//! the class guess applies. `cargo metadata` is the real one; the listing of
+//! the tests and every tool the gate runs are stubs, so nothing is built.
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{json, Value};
+
+const ROOT: &str = r#"[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.89"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+"#;
+
+const DENY: &str = "# ours\n[advisories]\nignore = []\n";
+
+/// `metadata` is `cargo`'s own; `nextest list` prints `listing.json`; the
+/// coverage run writes `junit.xml` and each report is a copy of the file of
+/// its name; every other command passes. The files sit beside the stubs.
+const CARGO_STUB: &str = r#"#!/bin/sh
+here=${0%/bin/cargo}
+if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
+if [ "$1" = mutants ] && [ "$2" != --version ]; then echo ' INFO No mutants to filter' >&2; exit 0; fi
+if [ "$1 $2" = "llvm-cov nextest" ]; then
+  mkdir -p "$here/ws/target/nextest/ci"
+  cp "$here/junit.xml" "$here/ws/target/nextest/ci/junit.xml"
+fi
+case "$1 $2" in
+  "nextest list")
+    echo "$*" > "$here/list-args"
+    [ -f Cargo.lock ] || echo 'version = 4' > Cargo.lock
+    cat "$here/listing.json"; exit $? ;;
+  "nextest --version") echo "cargo-nextest 0.9.145 (stub)"; exit 0 ;;
+  "llvm-cov --version") echo "cargo-llvm-cov 0.9.1"; exit 0 ;;
+  "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
+  "crap --version") echo "cargo-crap 0.9.0"; exit 0 ;;
+  "deny --version") echo "cargo-deny 0.18.9"; exit 0 ;;
+  "clippy --version") echo "clippy 0.1.99 (stub)"; exit 0 ;;
+  "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
+esac
+prev=
+for arg in "$@"; do
+  case $prev in
+    --output-path | --output)
+      mkdir -p "$(dirname "$arg")"
+      name=$(basename "$arg")
+      if [ -f "$here/$name" ]; then cp "$here/$name" "$arg"; else printf 'lcov\n' > "$arg"; fi
+      ;;
+  esac
+  prev=$arg
+done
+exit 0
+"#;
+
+struct Fixture {
+    /// Holds the workspace and, beside it, the stubs and the home.
+    base: PathBuf,
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.base).ok();
+    }
+}
+
+/// `rustc` as the `rustup` proxy answers: the toolchain `RUSTUP_TOOLCHAIN`
+/// names, or else the one a toolchain file here or above names, or else
+/// 1.99.1. One named in `$HOME/missing` is not installed.
+const RUSTC_STUB: &str = r#"#!/bin/sh
+channel=${RUSTUP_TOOLCHAIN:-}
+dir=$PWD
+while [ -z "$channel" ] && [ "$dir" != / ]; do
+  if [ -f "$dir/rust-toolchain.toml" ]; then
+    channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$dir/rust-toolchain.toml")
+  fi
+  dir=$(dirname "$dir")
+done
+channel=${channel:-1.99.1}
+if [ -f "$HOME/missing" ] && grep -qx "$channel" "$HOME/missing"; then exit 1; fi
+case $channel in
+  1.89) echo 'rustc 1.89.0 (stub)' ;;
+  *) echo "rustc $channel (stub)" ;;
+esac
+"#;
+
+fn manifest(name: &str, rest: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition.workspace = true\nrust-version.workspace = true\n{rest}"
+    )
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "cargo-tops-adopt-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::remove_dir_all(&base).ok();
+        let root = base.join("ws");
+        for dir in [&root, &base.join("bin"), &base.join("home")] {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        let fixture = Fixture { base, root };
+        fixture.stubs();
+        fixture.listing(&["property_ok", "acceptance_ok"]);
+        fixture.write("Cargo.toml", ROOT);
+        fixture.write("deny.toml", DENY);
+        fixture.members();
+        fixture.write(".gitignore", "/target\n");
+        fixture.write("Cargo.lock", "version = 4\n");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        ] {
+            fixture.git(args);
+        }
+        fixture
+    }
+
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("HOME", self.base.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()
+            .expect("spawn git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    fn report(&self, name: &str, text: &str) {
+        fs::write(self.base.join(name), text).expect("write report");
+    }
+
+    fn stub(&self, name: &str, body: &str) {
+        let path = self.base.join("bin").join(name);
+        fs::write(&path, body).expect("write stub");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    }
+
+    fn stubs(&self) {
+        self.stub("cargo", CARGO_STUB);
+        self.stub("rustc", RUSTC_STUB);
+        for plugin in [
+            "cargo-nextest",
+            "cargo-llvm-cov",
+            "cargo-crap",
+            "cargo-deny",
+            "cargo-mutants",
+            "cargo-clippy",
+            "cargo-fmt",
+        ] {
+            self.stub(plugin, "#!/bin/sh\nexit 0\n");
+        }
+        let full = json!({"covered": 100, "count": 100});
+        let coverage = json!({"type": "llvm.coverage.json.export", "data": [{"files": [
+            {"filename": "src/lib.rs", "summary": {"lines": full, "regions": full}}]}]});
+        self.report("coverage.json", &coverage.to_string());
+        let crap = json!({"version": "0.9.0", "entries": []});
+        self.report("crap.json", &crap.to_string());
+    }
+
+    /// What `cargo nextest list` will name, and the coverage run will report as
+    /// passed.
+    fn listing(&self, names: &[&str]) {
+        let cases: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|name| ((*name).to_string(), json!({"ignored": false})))
+            .collect();
+        let doc = json!({"rust-suites": {"fixture": {"testcases": cases}}});
+        self.report("listing.json", &doc.to_string());
+        let cases: String = names
+            .iter()
+            .map(|name| format!("<testcase name=\"{name}\" classname=\"fixture\"/>"))
+            .collect();
+        self.report("junit.xml", &format!("<testsuites>{cases}</testsuites>"));
+    }
+
+    fn members(&self) {
+        let inherits = "\n[lints]\nworkspace = true\n";
+        self.write("crates/core/Cargo.toml", &manifest("core-x", inherits));
+        self.write(
+            "crates/core/src/lib.rs",
+            "mod tests {\n    proptest! {\n        #[test]\n        fn rp_one(x in 0..9u8) {}\n        #[test]\n        fn rp_two(x in 0..9u8) {}\n    }\n    #[test]\n    fn plain() {}\n}\n",
+        );
+        self.write("crates/cli/Cargo.toml", &manifest("cli-x", inherits));
+        self.write("crates/cli/src/main.rs", "fn main() {}\n");
+        self.write(
+            "crates/cli/tests/journey.rs",
+            "#[test]\nfn acceptance_runs() {\n    let _ = env!(\"CARGO_BIN_EXE_cli-x\");\n}\n#[test]\nfn property_x() {}\n",
+        );
+        let own = "\n[lints.rust]\nunsafe_code = \"allow\"\n";
+        self.write("crates/os/Cargo.toml", &manifest("os-x", own));
+        self.write(
+            "crates/os/src/lib.rs",
+            "pub fn f() {\n    unsafe { g() }\n}\n",
+        );
+        self.write("crates/bare/Cargo.toml", &manifest("bare-x", inherits));
+        self.write("crates/bare/src/lib.rs", "#![no_std]\n");
+        let shared = "\n[lib]\ncrate-type = [\"cdylib\"]\n";
+        self.write("crates/ffi/Cargo.toml", &manifest("ffi-x", shared));
+        self.write("crates/ffi/src/lib.rs", "\n");
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.root.join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    }
+
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.root.join(rel)).expect("read")
+    }
+
+    fn tops(&self, at: &str, args: &[&str]) -> Output {
+        let search = std::env::join_paths([
+            self.base.join("bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
+        Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .env("PATH", search)
+            .env("HOME", self.base.join("home"))
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.base)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CI")
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .arg("tops")
+            .args(args)
+            .arg("--path")
+            .arg(self.root.join(at))
+            .stdin(Stdio::null())
+            .output()
+            .expect("spawn cargo-tops")
+    }
+
+    fn adopt(&self, args: &[&str]) -> (i32, String, String) {
+        let mut all = vec!["adopt"];
+        all.extend(args);
+        let out = self.tops("", &all);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            out.status.code().expect("a code"),
+            text(&out.stdout),
+            text(&out.stderr),
+        )
+    }
+
+    /// `adopt` that writes: exit 1, waiting to be committed.
+    fn written(&self, args: &[&str]) -> String {
+        let (code, out, err) = self.adopt(args);
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(out.contains("\n  cargo tops adopt --resume"), "{out}{err}");
+        out
+    }
+
+    fn commit(&self) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "adopt"]);
+    }
+
+    /// Write, commit and resume: what `--resume` printed.
+    fn adopted(&self, args: &[&str]) -> String {
+        self.written(args);
+        self.commit();
+        let (code, out, err) = self.adopt(&["--resume"]);
+        assert_eq!(code, 0, "{out}{err}");
+        out
+    }
+
+    fn tree(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        let mut open = vec![self.root.clone()];
+        while let Some(dir) = open.pop() {
+            for entry in fs::read_dir(dir).expect("read dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    open.push(path);
+                } else {
+                    let bytes = fs::read(&path).expect("read");
+                    found.insert(path, bytes);
+                }
+            }
+        }
+        found
+    }
+}
+
+const GUESSES: [&str; 5] = [
+    "bare-x: no-std-embedded (crates/bare/src/lib.rs is no_std)",
+    "cli-x: binary-cli (its only targets are binaries)",
+    "core-x: library-core (it is a library and no other rule holds)",
+    "ffi-x: ffi-bridge (it builds a cdylib)",
+    "os-x: unsafe-kernel (crates/os/src/lib.rs has an unsafe block and unsafe_code is not forbidden)",
+];
+
+fn guessed(stdout: &str) -> Vec<&str> {
+    stdout.lines().take(GUESSES.len()).collect()
+}
+
+#[test]
+fn plan_prints_each_guess_and_every_write_and_writes_nothing() {
+    let fixture = Fixture::new("plan");
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(guessed(&out), GUESSES, "{out}");
+    for line in [
+        "would write crates/core/rust-tops.yaml",
+        "would write rust-tops.lock",
+        "would write Cargo.toml",
+        "would write crates/os/Cargo.toml",
+        "would keep existing deny.toml",
+        "would run cargo tops baseline --init --path crates/cli",
+    ] {
+        assert!(out.lines().any(|found| found == line), "{line}: {out}");
+    }
+    assert!(!out.contains("would write deny.toml"), "{out}");
+    assert!(
+        out.contains("this plan builds nothing, so which layers would get a test_filter or a dated exemption is not verified"),
+        "{out}"
+    );
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn without_a_terminal_or_yes_it_exits_2_with_the_guesses_and_writes_nothing() {
+    let fixture = Fixture::new("unconfirmed");
+    let before = fixture.tree();
+    for args in [&[][..], &["--class", "os-x=library-core"]] {
+        let (code, out, err) = fixture.adopt(args);
+        assert_eq!(code, 2, "{args:?}: {out}{err}");
+        assert!(out.contains("core-x: library-core"), "{out}");
+        assert!(err.contains("the classes are not confirmed"), "{err}");
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+}
+
+/// The listing of a workspace where `core-x`'s property tests are the only
+/// tests there are.
+const ONLY_CORE: [&str; 3] = ["tests::rp_one", "tests::rp_two", "tests::plain"];
+
+#[test]
+fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
+    let fixture = Fixture::new("gaps");
+    fixture.listing(&ONLY_CORE);
+    let out = fixture.written(&["--yes", "--owner", "me", "--expires", "2099-01-01"]);
+    assert!(
+        out.contains("core-x: no test matches `property`; will write gates.property.test_filter: rp_ (2 test(s) match)"),
+        "{out}"
+    );
+    let core = fixture.read("crates/core/rust-tops.yaml");
+    assert!(core.contains("test_filter: \"rp_\""), "{core}");
+    assert!(!core.contains("layer: \"property\""), "{core}");
+    assert!(core.contains("layer: \"acceptance\""), "{core}");
+    // A member whose class requires neither still gets both records.
+    let ffi = fixture.read("crates/ffi/rust-tops.yaml");
+    for want in [
+        "layer: \"property\"",
+        "layer: \"acceptance\"",
+        "owner: \"me\"",
+        "expires: \"2099-01-01\"",
+        "class ffi-bridge does not require the property layer",
+        // A record excuses only in an instance that declares this protocol.
+        "version: \"1.6.0\"",
+    ] {
+        assert!(ffi.contains(want), "{want}: {ffi}");
+    }
+    assert!(fixture
+        .read("crates/cli/rust-tops.yaml")
+        .contains("class binary-cli requires the acceptance layer"),);
+    // The held summary names each record.
+    fixture.commit();
+    let (code, held, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{held}{err}");
+    assert!(
+        held.contains("    acceptance (path **, owner me, expires 2099-01-01): class"),
+        "{held}"
+    );
+}
+
+#[test]
+fn a_layer_some_test_in_the_workspace_passes_gets_nothing() {
+    let fixture = Fixture::new("credit");
+    // One member's tests, counted for every member as the gate counts them.
+    fixture.listing(&["property_one", "journeys::acceptance_two"]);
+    let out = fixture.written(&["--yes"]);
+    assert!(!out.contains("no test"), "{out}");
+    fixture.commit();
+    let (code, held, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{held}{err}");
+    assert_eq!(held.matches("  exemptions: none").count(), 5, "{held}");
+    // Each member's ledger is counted, section by section.
+    let ledger = "  ledger: 0 functions, 0 files under a coverage floor, 0 lint counts, \
+                  0 suppression counts";
+    assert_eq!(held.matches(ledger).count(), 5, "{held}");
+}
+
+#[test]
+fn an_exemption_with_no_owner_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-owner");
+    fixture.listing(&ONLY_CORE);
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(
+        out.contains("will write an exemption (owner <--owner>"),
+        "{out}"
+    );
+    assert!(err.contains("each needs an owner"), "{err}");
+    assert_eq!(fixture.tree(), before);
+    for (args, said) in [
+        (&["--owner", " "][..], "--owner is empty"),
+        (&["--expires", "2020-01-01"], "give a real day after"),
+        (&["--expires", "soon"], "give a real day after"),
+    ] {
+        let mut all = vec!["--yes"];
+        all.extend(args);
+        let (code, _, err) = fixture.adopt(&all);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn a_cargo_lock_the_listing_made_is_removed_when_nothing_is_written() {
+    let fixture = Fixture::new("new-lock");
+    fs::remove_file(fixture.root.join("Cargo.lock")).expect("remove");
+    // The stub listing writes the lock as `cargo` would.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("\"nextest list\") ", "\"nextest list\") : > Cargo.lock; "),
+    );
+    let before = fixture.tree();
+    let (code, _, err) = fixture.adopt(&[]);
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_listing_that_fails_writes_nothing() {
+    let fixture = Fixture::new("no-listing");
+    fs::remove_file(fixture.base.join("listing.json")).expect("remove");
+    let before = fixture.tree();
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`cargo nextest list` failed"), "{err}");
+    assert_eq!(fixture.tree(), before);
+}
+
+fn ledgers(fixture: &Fixture) -> usize {
+    ["bare", "cli", "core", "ffi", "os"]
+        .iter()
+        .filter(|member| {
+            fixture
+                .root
+                .join(format!("crates/{member}/rust-tops-baseline.json"))
+                .exists()
+        })
+        .count()
+}
+
+#[test]
+fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
+    let fixture = Fixture::new("hard");
+    // The advisory check fails for the third member only, after two ledgers.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "prev=\n",
+            "if [ \"$1\" = deny ]; then case \"$PWD\" in */crates/core) exit 1 ;; esac; fi\nprev=\n",
+        ),
+    );
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.contains("stopped: core-x: security-advisory failed; no baseline is written."),
+        "{out}"
+    );
+    assert!(fixture.root.join("crates/core/rust-tops.yaml").exists());
+    assert_eq!(ledgers(&fixture), 0, "{out}");
+}
+
+#[test]
+fn adopt_stops_with_the_paths_to_commit_and_runs_no_gate() {
+    let fixture = Fixture::new("handover");
+    let out = fixture.written(&["--yes"]);
+    assert!(!out.contains("=== cargo tops gate"), "{out}");
+    assert_eq!(ledgers(&fixture), 0);
+    let add = out
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("git add -- "))
+        .expect("the git add line");
+    let paths = add
+        .strip_suffix(" && git commit -m \"Adopt Rust-TOPS\"")
+        .expect("one commit");
+    // Exactly what changed in the tree, so the line commits all of it.
+    let args: Vec<&str> = ["add", "--"].into_iter().chain(paths.split(' ')).collect();
+    fixture.git(&args);
+    fixture.git(&["commit", "-q", "-m", "adopt"]);
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&fixture.root)
+        .output()
+        .expect("git status");
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    for path in paths.split(' ') {
+        assert!(out.contains(&format!("\n  {path}\n")), "{path}: {out}");
+    }
+}
+
+#[test]
+fn resume_needs_the_adoption_committed_and_no_baseline_yet() {
+    let fixture = Fixture::new("resume");
+    let refused = |said: &str| {
+        let before = fixture.tree();
+        let (code, out, err) = fixture.adopt(&["--resume"]);
+        assert_eq!(code, 2, "{said}: {out}{err}");
+        assert!(err.contains(said), "{said}: {err}");
+        assert_eq!(fixture.tree(), before, "{said}");
+    };
+    refused("crates/bare/rust-tops.yaml is not there");
+    fixture.written(&["--yes"]);
+    refused("crates/bare/rust-tops.yaml is not committed at HEAD");
+    fixture.git(&["add", "-A", "--", "crates"]);
+    fixture.git(&["commit", "-q", "-m", "members"]);
+    refused("rust-tops.lock is not committed at HEAD");
+    fixture.commit();
+    let record = fixture.read("RUST-TOPS.md");
+    fixture.write("RUST-TOPS.md", &format!("{record}\nedited\n"));
+    refused("RUST-TOPS.md differs from HEAD");
+    fixture.write("RUST-TOPS.md", &record);
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(ledgers(&fixture), 5);
+    refused("has a baseline already");
+}
+
+#[test]
+fn resume_takes_no_flag_that_would_write_and_adopt_hints_at_it() {
+    let fixture = Fixture::new("flags");
+    for flag in [
+        &["--yes"][..],
+        &["--force"],
+        &["--plan"],
+        &["--owner", "me"],
+    ] {
+        let mut args = vec!["--resume"];
+        args.extend(flag);
+        let (code, _, err) = fixture.adopt(&args);
+        assert_eq!(code, 2, "{flag:?}: {err}");
+        assert!(err.contains("cannot be used with"), "{flag:?}: {err}");
+    }
+    fixture.written(&["--yes"]);
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("--resume to gate them once they are committed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
+    let fixture = Fixture::new("write");
+    let out = fixture.written(&["--yes"]);
+    for rel in [
+        "rust-tops.lock",
+        "RUST-TOPS.md",
+        "AGENTS.md",
+        "clippy.toml",
+        ".config/nextest.toml",
+        ".cargo/mutants.toml",
+        ".cargo-crap.toml",
+        "rust-toolchain.toml",
+        ".github/workflows/rust-tops.yml",
+    ] {
+        assert!(fixture.root.join(rel).is_file(), "{rel}");
+    }
+    assert_eq!(fixture.read("deny.toml"), DENY);
+    assert!(out.contains("kept existing deny.toml"), "{out}");
+    for member in ["bare", "cli", "core", "ffi", "os"] {
+        let dir = fixture.root.join("crates").join(member);
+        assert!(dir.join("rust-tops.yaml").is_file(), "{member}");
+        for shared in ["rust-tops.lock", "deny.toml", "clippy.toml", "AGENTS.md"] {
+            assert!(!dir.join(shared).exists(), "{member}/{shared}");
+        }
+    }
+    assert!(!fixture.root.join("rust-tops.yaml").exists());
+    assert!(fixture
+        .read("rust-toolchain.toml")
+        .contains("channel = \"1.89\""));
+}
+
+#[test]
+fn every_instance_loads_with_the_tier_0_and_1_layers_on() {
+    let fixture = Fixture::new("layers");
+    let out = fixture.adopted(&["--yes"]);
+    let held = "  layers: static-lint, unit, doc, integration, acceptance, coverage, crap, mutation, property, security-advisory, laws";
+    assert_eq!(out.lines().filter(|line| *line == held).count(), 5, "{out}");
+    assert_eq!(ledgers(&fixture), 5, "{out}");
+    assert_eq!(out.matches("  exemptions: none").count(), 5, "{out}");
+    for member in ["bare", "cli", "core", "ffi", "os"] {
+        let checked = fixture.tops(&format!("crates/{member}"), &["check"]);
+        assert!(checked.status.success(), "{member}: {checked:?}");
+        let yaml = fixture.read(&format!("crates/{member}/rust-tops.yaml"));
+        assert!(yaml.contains("enforce: \"ratchet\""), "{member}: {yaml}");
+    }
+}
+
+#[test]
+fn the_strict_rows_go_to_the_workspace_table_and_to_a_members_own() {
+    let fixture = Fixture::new("lints");
+    fixture.written(&["--yes"]);
+    let root = fixture.read("Cargo.toml");
+    assert!(root.contains("[workspace.lints.clippy]"), "{root}");
+    assert!(root.contains("unwrap_used = \"warn\""), "{root}");
+    let own = fixture.read("crates/os/Cargo.toml");
+    assert!(own.contains("unwrap_used = \"warn\""), "{own}");
+    assert!(own.contains("unsafe_code = \"allow\""), "{own}");
+    let inheriting = fixture.read("crates/core/Cargo.toml");
+    assert!(!inheriting.contains("unwrap_used"), "{inheriting}");
+    let deferred = fixture.read("crates/ffi/Cargo.toml");
+    assert!(deferred.contains("workspace = true\n"), "{deferred}");
+}
+
+#[test]
+fn the_record_lists_each_member_with_its_reason_and_links_resolve() {
+    let fixture = Fixture::new("record");
+    fixture.written(&["--yes"]);
+    let record = fixture.read("RUST-TOPS.md");
+    assert!(
+        record.contains("| `os-x` | `unsafe-kernel` | `crates/os/rust-tops.yaml` |"),
+        "{record}"
+    );
+    assert!(
+        record.contains("- `ffi-x`: it builds a cdylib.\n"),
+        "{record}"
+    );
+    let doctor = fixture.tops("", &["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert!(!said.contains("is not there"), "{said}");
+    assert!(said.contains("link: RUST-TOPS.md"), "{said}");
+}
+
+#[test]
+fn an_existing_instance_stops_the_run_unless_forced() {
+    let fixture = Fixture::new("existing");
+    fixture.write("crates/os/rust-tops.yaml", "old\n");
+    let before = fixture.tree();
+    for args in [&["--yes"][..], &["--plan"]] {
+        let (code, _, err) = fixture.adopt(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("nothing was written. Instances: crates/os/rust-tops.yaml."),
+            "{err}"
+        );
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+    fixture.written(&["--yes", "--force"]);
+    assert!(fixture
+        .read("crates/os/rust-tops.yaml")
+        .contains("unsafe-kernel"));
+    assert_eq!(fixture.read("deny.toml"), DENY, "--force keeps root files");
+}
+
+#[test]
+fn a_class_for_every_member_is_consent_and_replaces_the_guess() {
+    let fixture = Fixture::new("classes");
+    let flags: Vec<String> = ["bare-x", "cli-x", "core-x", "ffi-x", "os-x"]
+        .iter()
+        .flat_map(|name| ["--class".to_string(), format!("{name}=library-util")])
+        .collect();
+    let args: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let out = fixture.written(&args);
+    assert!(
+        out.contains("os-x: library-util (given with --class)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_class_flag_or_a_path_that_names_nothing_real_is_exit_2() {
+    let fixture = Fixture::new("bad");
+    let before = fixture.tree();
+    for (flag, said) in [
+        ("os-x", "write <package>=<class>"),
+        ("nope=library-core", "no workspace member is named nope"),
+        ("os-x=kernel", "--class os-x=kernel:"),
+    ] {
+        let (code, _, err) = fixture.adopt(&["--yes", "--class", flag]);
+        assert_eq!(code, 2, "{flag}: {err}");
+        assert!(err.contains(said), "{flag}: {err}");
+    }
+    let member = fixture.tops("crates/core", &["adopt", "--yes"]);
+    let err = String::from_utf8_lossy(&member.stderr);
+    assert_eq!(member.status.code(), Some(2), "{err}");
+    assert!(err.contains("is inside the workspace at"), "{err}");
+    let none = fixture.tops("crates", &["adopt", "--yes"]);
+    assert_eq!(none.status.code(), Some(2));
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn the_lock_holds_the_toolchain_adopt_names() {
+    // The members ask for 1.89; the toolchain at hand is 1.99.1.
+    let fixture = Fixture::new("msrv");
+    fixture.written(&["--yes"]);
+    assert!(fixture
+        .read("rust-toolchain.toml")
+        .contains("channel = \"1.89\""));
+    let lock = fixture.read("rust-tops.lock");
+    for tool in ["rustc", "clippy", "rustfmt"] {
+        let pin = format!("{tool} = \"1.89.0\"");
+        assert!(lock.contains(&pin), "{pin}: {lock}");
+    }
+}
+
+#[test]
+fn a_toolchain_file_that_is_there_is_the_one_locked() {
+    let fixture = Fixture::new("pinned");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fixture.written(&["--yes"]);
+    let lock = fixture.read("rust-tops.lock");
+    assert!(lock.contains("rustc = \"1.95.0\""), "{lock}");
+}
+
+#[test]
+fn a_toolchain_the_host_lacks_stops_before_anything_is_written() {
+    let fixture = Fixture::new("no-toolchain");
+    fs::write(fixture.base.join("home/missing"), "1.89\n").expect("write");
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    for want in [
+        "rustc: the adoption needs 1.89, `rustc --version` exited 1; run `rustup toolchain \
+         install 1.89 --component clippy,rustfmt`",
+        "Nothing was written",
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    assert_eq!(fixture.tree(), before);
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("would stop: rustc: the adoption needs 1.89,"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_workflow_that_is_there_stops_the_run_unless_forced() {
+    let fixture = Fixture::new("workflow");
+    fixture.write(".github/workflows/rust-tops.yml", "old\n");
+    let before = fixture.tree();
+    for args in [&["--yes"][..], &["--plan"]] {
+        let (code, _, err) = fixture.adopt(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(
+            err.contains("nothing was written. Workflow: .github/workflows/rust-tops.yml. Pass"),
+            "{err}"
+        );
+        assert_eq!(fixture.tree(), before, "{args:?}");
+    }
+    fixture.written(&["--yes", "--force"]);
+    let workflow = fixture.read(".github/workflows/rust-tops.yml");
+    assert!(workflow.contains("tops-gate:"), "{workflow}");
+}
+
+#[test]
+fn a_tool_at_another_version_stops_before_anything_is_written() {
+    let fixture = Fixture::new("old-crap");
+    // A `cargo-crap` that cannot read the config `adopt` writes.
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("cargo-crap 0.9.0", "cargo-crap 0.5.0"),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains(
+            "cargo-crap: the adoption needs 0.9.0, found 0.5.0; run `cargo install --locked \
+             cargo-crap@0.9.0`"
+        ),
+        "{err}"
+    );
+    assert!(!out.contains("listing the workspace's tests"), "{out}");
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn a_class_flag_names_one_member_and_no_other() {
+    let fixture = Fixture::new("one-class");
+    let out = fixture.written(&["--yes", "--class", "core-x=library-util"]);
+    assert!(
+        out.contains("core-x: library-util (given with --class)"),
+        "{out}"
+    );
+    assert!(out.contains("os-x: unsafe-kernel ("), "{out}");
+    assert_eq!(out.matches("(given with --class)").count(), 1, "{out}");
+}
+
+#[test]
+fn an_instance_at_a_virtual_root_stops_the_run() {
+    let fixture = Fixture::new("root-instance");
+    fixture.write("rust-tops.yaml", "old\n");
+    let (code, _, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("Instances: rust-tops.yaml."), "{err}");
+}
+
+#[test]
+fn a_filter_no_listed_test_matches_is_not_written() {
+    let fixture = Fixture::new("unlisted-prefix");
+    // `core-x` has property tests by structure, and none of them is listed.
+    fixture.listing(&["plain"]);
+    let out = fixture.written(&["--yes", "--owner", "me"]);
+    assert!(!out.contains("test_filter"), "{out}");
+    let core = fixture.read("crates/core/rust-tops.yaml");
+    assert!(core.contains("layer: \"property\""), "{core}");
+}
+
+#[test]
+fn with_no_rust_version_the_toolchain_is_the_one_the_kit_pins() {
+    let fixture = Fixture::new("no-msrv");
+    let members = ["bare", "cli", "core", "ffi", "os"].map(|name| format!("crates/{name}/"));
+    for dir in std::iter::once(String::new()).chain(members) {
+        let rel = format!("{dir}Cargo.toml");
+        let kept: String = fixture
+            .read(&rel)
+            .lines()
+            .filter(|line| !line.starts_with("rust-version"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fixture.write(&rel, &kept);
+    }
+    fixture.written(&["--yes"]);
+    let toolchain = fixture.read("rust-toolchain.toml");
+    assert!(toolchain.contains("channel = \"1.99.1\""), "{toolchain}");
+}
+
+#[test]
+fn only_tests_that_run_a_crate_s_own_binary_look_like_acceptance_tests() {
+    let fixture = Fixture::new("journeys");
+    fixture.write(
+        "crates/cli/tests/other.rs",
+        "#[test]\nfn other() {\n    cargo_bin(\"cli-x\");\n}\n",
+    );
+    fixture.write("crates/cli/tests/plain.rs", "#[test]\nfn nothing() {}\n");
+    // `ffi-x` builds no binary, whatever its tests say.
+    fixture.write(
+        "crates/ffi/tests/j.rs",
+        "#[test]\nfn j() {\n    cargo_bin(\"x\");\n}\n",
+    );
+    fixture.listing(&["plain"]);
+    fixture.written(&["--yes", "--owner", "me"]);
+    let ffi = fixture.read("crates/ffi/rust-tops.yaml");
+    assert!(!ffi.contains("look like"), "{ffi}");
+    let cli = fixture.read("crates/cli/rust-tops.yaml");
+    let want = "3 of this crate's tests look like acceptance tests";
+    assert!(cli.contains(want), "{cli}");
+}
+
+#[test]
+fn the_tests_are_listed_with_the_ci_profile_when_there_is_one() {
+    let listed_with = |name: &str, config: Option<&str>| {
+        let fixture = Fixture::new(name);
+        if let Some(config) = config {
+            fixture.write(".config/nextest.toml", config);
+        }
+        fixture.written(&["--yes"]);
+        fs::read_to_string(fixture.base.join("list-args")).expect("listed")
+    };
+    let plain = listed_with("no-profile", None);
+    assert!(!plain.contains("--profile"), "{plain}");
+    let ci = listed_with("ci-profile", Some("[profile.ci]\n"));
+    assert!(ci.contains("--profile ci"), "{ci}");
+}
+
+#[test]
+fn a_gate_that_cannot_run_gives_resume_its_exit_code() {
+    let fixture = Fixture::new("no-run");
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace("cargo-nextest 0.9.145", "cargo-nextest 0.9.100"),
+    );
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(out.contains("the gate could not run (exit 3)"), "{out}");
+}
+
+#[test]
+fn a_hand_over_with_nothing_to_warn_of_has_no_note() {
+    let fixture = Fixture::new("no-note");
+    let out = fixture.written(&["--yes"]);
+    assert!(!out.contains("note:"), "{out}");
+    assert!(out.contains("  git add -- "), "{out}");
+    assert!(!out.contains("Cargo.lock"), "{out}");
+}
+
+#[test]
+fn a_cargo_lock_the_run_made_is_handed_over_with_the_rest() {
+    let fixture = Fixture::new("made-lock");
+    fixture.git(&["rm", "-q", "Cargo.lock"]);
+    fixture.git(&["commit", "-q", "-m", "no lock"]);
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains(" Cargo.lock && git commit"), "{out}");
+    assert!(!out.contains("note:"), "{out}");
+}
+
+#[test]
+fn the_hand_over_says_what_the_commit_would_miss() {
+    let fixture = Fixture::new("notes");
+    // A lock that is there and not tracked, an ignored file, an old ledger.
+    fixture.git(&["rm", "-q", "--cached", "Cargo.lock"]);
+    fixture.git(&["commit", "-q", "-m", "untracked lock"]);
+    fixture.write(".gitignore", "/target\nRUST-TOPS.md\n");
+    fixture.write("crates/core/rust-tops-baseline.json", "{}\n");
+    let out = fixture.written(&["--yes"]);
+    for want in [
+        "note: Cargo.lock is not committed, and the lock_honesty law asks for it to be",
+        "note: RUST-TOPS.md is ignored by git",
+        "git add --force -- ",
+        "note: remove crates/core/rust-tops-baseline.json before --resume",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+}
+
+#[test]
+fn a_pinned_toolchain_the_host_lacks_is_the_one_asked_for() {
+    let fixture = Fixture::new("pinned-missing");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fs::write(fixture.base.join("home/missing"), "1.95.0\n").expect("write");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(err.contains("rustc: the adoption needs 1.95.0,"), "{err}");
+}
+
+#[test]
+fn a_root_file_under_the_other_name_its_tool_reads_is_kept() {
+    let fixture = Fixture::new("also-read");
+    fixture.write(".clippy.toml", "# ours\n");
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains("kept existing .clippy.toml"), "{out}");
+    assert!(!fixture.root.join("clippy.toml").exists());
+}

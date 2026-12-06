@@ -258,6 +258,61 @@ pub(crate) fn plan_merge(dir: &Path, class: &str) -> Result<PlannedMerge> {
     })
 }
 
+/// Where a member's manifest keeps its lints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberLints {
+    /// `[lints] workspace = true`.
+    Defers,
+    /// A `[lints]` table of its own.
+    Own,
+    /// No `[lints]` at all.
+    Without,
+}
+
+pub(crate) fn member_lints(manifest: &Path) -> Result<MemberLints> {
+    let document = read_document(manifest)?;
+    let Some(lints) = document
+        .get("lints")
+        .and_then(toml_edit::Item::as_table_like)
+    else {
+        return Ok(MemberLints::Without);
+    };
+    let defers = lints.get("workspace").and_then(toml_edit::Item::as_bool) == Some(true);
+    Ok(if defers {
+        MemberLints::Defers
+    } else {
+        MemberLints::Own
+    })
+}
+
+/// `manifest` with the strict rows of `class` added to its own `[lints]`:
+/// `None` when it holds them all.
+pub(crate) fn merge_own_table(manifest: &Path, class: &str) -> Result<Option<String>> {
+    let rows = strict_lints::table_rows(profiles::TOPS_STRICT, class_of(class));
+    edited(manifest, |document| {
+        merge_into(document, "", &rows).map(|_| ())
+    })
+}
+
+/// `manifest` with `[lints] workspace = true`.
+pub(crate) fn defer_to_workspace(manifest: &Path) -> Result<Option<String>> {
+    edited(manifest, ensure_deferral)
+}
+
+/// `manifest` as `edit` leaves it, checked as [`plan_merge`] checks a merge.
+fn edited(
+    manifest: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+) -> Result<Option<String>> {
+    let text =
+        fs::read_to_string(manifest).with_context(|| format!("read {}", manifest.display()))?;
+    let mut document = parse_manifest(manifest, &text)?;
+    edit(&mut document)?;
+    let merged = keep_bom(&text, keep_line_endings(&text, document.to_string()));
+    refuse_invalid(manifest, &merged)?;
+    Ok((merged != text).then_some(merged))
+}
+
 /// What the floor makes of the manifest on disk, for the merge's notes. A
 /// directory with no manifest carries no table, so the floor has nothing to
 /// read there.
@@ -619,7 +674,7 @@ fn read(dir: &Path) -> Result<CrateFacts> {
     Ok(facts)
 }
 
-fn metadata(manifest: &Path) -> Result<Value> {
+pub(crate) fn metadata(manifest: &Path) -> Result<Value> {
     let output = Command::new("cargo")
         .args([
             "metadata",
@@ -684,7 +739,7 @@ fn from_metadata(json: &Value, manifest: &Path) -> CrateFacts {
     }
 }
 
-fn version_key(version: &str) -> Vec<u64> {
+pub(crate) fn version_key(version: &str) -> Vec<u64> {
     version
         .split('.')
         .filter_map(|part| part.parse().ok())
@@ -697,7 +752,7 @@ fn read_toml(path: &Path) -> Option<toml::Table> {
 
 /// The `unsafe_code` level the manifest sets, or the workspace table that
 /// applies to it: the floor's reader, not a second one.
-fn lint_level(manifest: &Path) -> Option<String> {
+pub(crate) fn lint_level(manifest: &Path) -> Option<String> {
     let own = read_toml(manifest)?;
     let dir = manifest.parent()?;
     let mut read = Vec::new();

@@ -29,6 +29,7 @@ use std::process::ExitCode;
 use serde_json::{json, Value};
 
 use crate::config::TopsConfig;
+use crate::lock::nearest::{declared_root, repository, shown, up_to};
 use crate::lock::{self, Line, Probe, Row, Verdict};
 use crate::steps::{self, Base};
 use crate::{facts, init_meta, TOOL_LOCK};
@@ -286,16 +287,6 @@ fn examine(request: Request<'_>) -> Report {
     report
 }
 
-/// `path` named from `from`: below it, or by as many `..` as reach it.
-fn shown(path: &Path, from: &Path) -> String {
-    let near = from
-        .ancestors()
-        .enumerate()
-        .find_map(|(up, base)| Some((up, path.strip_prefix(base).ok()?)));
-    let (up, rest) = near.unwrap_or((0, path));
-    format!("{}{}", "../".repeat(up), rest.display())
-}
-
 /// The workspace root and member manifests `cargo metadata` names, or why it
 /// named none. With `--no-deps` it resolves nothing and writes no lock file.
 fn metadata(probe: &mut Probe<'_>) -> Result<(PathBuf, Vec<PathBuf>), String> {
@@ -350,31 +341,6 @@ fn unlisted(dir: &Path, why: &str, report: &mut Report) -> Workspace {
         unread: root.as_deref() == Some(dir),
         top: root.unwrap_or_else(|| dir.to_path_buf()),
         members: Vec::new(),
-    }
-}
-
-/// The nearest directory from `dir` upward, not above its repository, whose
-/// manifest declares a workspace.
-fn declared_root(dir: &Path) -> Option<PathBuf> {
-    let repo = repository(dir);
-    dir.ancestors()
-        .take_while(|at| repo.is_none_or(|repo| at.starts_with(repo)))
-        .find(|at| declares_workspace(at))
-        .map(Path::to_path_buf)
-}
-
-fn declares_workspace(dir: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(dir.join("Cargo.toml")) else {
-        return false;
-    };
-    match raw.parse::<toml::Table>() {
-        Ok(manifest) => manifest.contains_key("workspace"),
-        // One that does not parse, which `cargo` cannot list either, is read
-        // for its table headers.
-        Err(_) => raw
-            .lines()
-            .map(str::trim_start)
-            .any(|line| line.starts_with("[workspace]") || line.starts_with("[workspace.")),
     }
 }
 
@@ -448,8 +414,7 @@ fn load(dir: &Path, member: &Path, report: &mut Report) -> Option<TopsConfig> {
 /// The lock `from` reads: its own, or else the first `rust-tops.lock` above it
 /// that is not above `top`.
 fn nearest_lock(from: &Path, top: &Path) -> Option<PathBuf> {
-    from.ancestors()
-        .take_while(|at| *at == from || at.starts_with(top))
+    up_to(from, top)
         .map(|at| at.join(TOOL_LOCK))
         .find(|lock| fs::symlink_metadata(lock).is_ok())
 }
@@ -803,7 +768,7 @@ fn weigh(report: &mut Report, check: &'static str, source: &str, line: Line) {
 }
 
 /// The command that installs `key` at `version`.
-fn install(key: &str, version: &str) -> String {
+pub(crate) fn install(key: &str, version: &str) -> String {
     match key {
         "rustc" | "cargo" | "clippy" | "rustfmt" => {
             format!("run `rustup toolchain install {version} --component clippy,rustfmt`")
@@ -814,11 +779,6 @@ fn install(key: &str, version: &str) -> String {
 }
 
 /// The repository `dir` is in: the nearest directory up from it with `.git`.
-fn repository(dir: &Path) -> Option<&Path> {
-    dir.ancestors()
-        .find(|at| fs::symlink_metadata(at.join(".git")).is_ok())
-}
-
 /// The ref the mutation diff would start from, found as `gate` finds it.
 /// `named` is the `--base` flag and `gates.base_ref`.
 fn base_ref(dir: &Path, named: (Option<&str>, Option<&str>), report: &mut Report) {

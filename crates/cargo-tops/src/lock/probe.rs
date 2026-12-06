@@ -115,6 +115,17 @@ pub(crate) fn probe_in(dir: &Path) -> impl FnMut(&[&str]) -> Result<String, Stri
     move |argv| run_probe_set(dir, argv, PROBE_LIMIT, &[NO_INSTALL])
 }
 
+/// [`probe_in`] under the toolchain `channel`: what the tools print once a
+/// toolchain file names it. `cargo tops` run through `cargo` inherits the
+/// toolchain it was started with, so the channel has to be said.
+pub(crate) fn probe_under<'a>(
+    dir: &'a Path,
+    channel: &'a str,
+) -> impl FnMut(&[&str]) -> Result<String, String> + 'a {
+    let set = [NO_INSTALL, ("RUSTUP_TOOLCHAIN", channel)];
+    move |argv| run_probe_set(dir, argv, PROBE_LIMIT, &set)
+}
+
 /// What `argv` printed on stdout when it exited 0 within `limit`; otherwise
 /// the reason, as `could not run`, `exited N`, `was stopped by a signal` or
 /// `timed out after <limit>`. The limit covers the whole ask, the read of its

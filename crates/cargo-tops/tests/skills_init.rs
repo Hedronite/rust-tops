@@ -134,9 +134,17 @@ fn init_skills_matches_the_golden_layout() {
         fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
         fs::read_to_string(manifest().join("templates/CLAUDE.md")).unwrap()
     );
+    // The template with its one relative link pointed at the kit: no adopter
+    // has `PROTOCOL.md` beside `docs/`.
+    let template = fs::read_to_string(manifest().join("templates/docs/REVIEW.md")).unwrap();
+    let pinned = format!(
+        "](https://github.com/Hedronite/rust-tops/blob/v{}/PROTOCOL.md)",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(template.contains("](../PROTOCOL.md)"), "{template}");
     assert_eq!(
         fs::read_to_string(dir.join("docs/REVIEW.md")).unwrap(),
-        fs::read_to_string(manifest().join("templates/docs/REVIEW.md")).unwrap()
+        template.replace("](../PROTOCOL.md)", &pinned)
     );
     #[expect(
         clippy::let_underscore_must_use,

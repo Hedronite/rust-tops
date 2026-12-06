@@ -47,13 +47,10 @@ fn init(repo: &Path, extra: &[&str]) -> (bool, String) {
     (out.status.success(), text)
 }
 
-fn template(rel: &str) -> String {
-    fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("templates")
-            .join(rel),
-    )
-    .expect("template")
+/// `AGENTS.md` as a plain `init` writes it, links pinned: the golden.
+fn written_agents() -> String {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/init/shared/AGENTS.md");
+    fs::read_to_string(golden).expect("golden AGENTS.md")
 }
 
 #[test]
@@ -143,7 +140,7 @@ fn a_regular_file_is_skipped_or_rewritten_with_force() {
     );
     assert_eq!(
         fs::read_to_string(repo.join("AGENTS.md")).expect("read"),
-        template("AGENTS.md")
+        written_agents()
     );
     // `--laws` turns the layer on in the instance and adds no file.
     let yaml = fs::read_to_string(repo.join("rust-tops.yaml")).expect("read");
@@ -244,7 +241,7 @@ fn a_root_that_is_a_link_is_written_through_as_the_path_named() {
     );
     assert_eq!(
         fs::read_to_string(real.join("AGENTS.md")).expect("read"),
-        template("AGENTS.md")
+        written_agents()
     );
 }
 

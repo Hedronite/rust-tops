@@ -20,6 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod adopt;
 mod baseline;
 mod config;
 mod coverage_floor;
@@ -110,6 +111,81 @@ impl LockArgs {
             }
         } else {
             lock::Action::Write
+        }
+    }
+}
+
+/// The flags of `adopt`.
+#[derive(clap::Args)]
+struct AdoptArgs {
+    /// A member's class in place of the guess; repeat for more members
+    #[arg(long = "class", value_name = "PKG=CLASS")]
+    classes: Vec<String>,
+    /// The day the exemptions written expire (default: 90 days from today)
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    expires: Option<String>,
+    /// Replace instances, and the rust-tops workflow, that are already there
+    #[arg(long)]
+    force: bool,
+    /// Who answers for each exemption written; needed when one is
+    #[arg(long)]
+    owner: Option<String>,
+    /// The workspace root (default: cwd)
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    #[command(flatten)]
+    mode: AdoptMode,
+    /// Take the guessed classes without asking
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(clap::Args)]
+struct AdoptMode {
+    /// Print what would be written and run, and write nothing
+    #[arg(long)]
+    plan: bool,
+    /// Once the adoption is committed: gate each member, write its baseline, gate again
+    #[arg(long, conflicts_with_all = ["classes", "expires", "force", "owner", "plan", "yes"])]
+    resume: bool,
+}
+
+impl AdoptMode {
+    fn chosen(&self) -> adopt::Mode {
+        if self.resume {
+            adopt::Mode::Resume
+        } else if self.plan {
+            adopt::Mode::Plan
+        } else {
+            adopt::Mode::Write
+        }
+    }
+}
+
+impl AdoptArgs {
+    fn request(&self) -> adopt::Request<'_> {
+        adopt::Request {
+            dir: &self.path,
+            classes: &self.classes,
+            yes: self.yes,
+            force: self.force,
+            mode: self.mode.chosen(),
+            owner: self.owner.as_deref(),
+            expires: self.expires.as_deref(),
+        }
+    }
+}
+
+impl InitArgs {
+    /// For a write that keeps every file already there, as `adopt` writes.
+    fn keeping(dir: &Path) -> Self {
+        InitArgs {
+            class: String::new(),
+            path: dir.to_path_buf(),
+            name: None,
+            force: false,
+            skills: false,
+            laws: false,
         }
     }
 }
@@ -252,6 +328,20 @@ impl BaselineArgs {
 enum Commands {
     /// Write rust-tops.yaml, rust-tops.lock, AGENTS.md, RUST-TOPS.md and the drop-in tool configs, read from the crate's Cargo.toml
     Init(InitArgs),
+    /// Adopt a Cargo workspace: one instance per member, the shared files once at the root
+    #[command(
+        after_help = "A member's class is guessed and printed with its reason. Without a terminal, \
+pass --yes, or --class for every member.\nWhere no test would pass `property` or `acceptance`, \
+the member gets a test_filter from its tests, or a dated exemption that needs --owner.\nAdopting \
+takes two steps: adopt writes and stops; you commit what it lists; `adopt --resume` gates each \
+member, writes its baseline and gates again.\nExit codes:\n  0  --resume with every gate green, \
+or --plan\n  1  written and waiting to be committed; or, under --resume, a gate failed and no \
+baseline is left\n  2  a usage or config error, an instance or the rust-tops workflow already there without --force, \
+unconfirmed classes, a missing --owner or an unmet --resume condition; nothing was written\n  3  \
+a tool the adoption needs is missing or at another version (nothing was written), or a gate \
+could not run"
+    )]
+    Adopt(AdoptArgs),
     #[command(flatten)]
     Project(ProjectCommand),
     /// Print the package version, the protocol it implements, and the pins in ./rust-tops.lock
@@ -259,7 +349,7 @@ enum Commands {
 }
 
 /// The protocol version this build implements.
-const PROTOCOL_VERSION: &str = "1.5.0";
+const PROTOCOL_VERSION: &str = "1.6.0";
 
 /// What `cargo tops version` prints: package, protocol, then the `[tools]`
 /// pins of the lock text, or one line saying why there are none.
@@ -320,6 +410,7 @@ fn run() -> Result<ExitCode> {
             init(&args)?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Adopt(args) => adopt::command(&args.request()),
         Commands::Project(command) => run_project(command),
         Commands::Version => {
             print_version();
@@ -482,6 +573,11 @@ fn check(cfg: &TopsConfig) -> Result<()> {
         return Err(anyhow!("gates.crap.threshold_agent must be >= 1"));
     }
     cfg.check_advisory().map_err(|msg| anyhow!(msg))?;
+    let records = exemptions::presence_records(&cfg.protocol.version, cfg.exemptions.as_ref());
+    let problems = exemptions::presence_problems(records);
+    if !problems.is_empty() {
+        return Err(anyhow!(problems.join("\n")));
+    }
     Ok(())
 }
 
@@ -516,7 +612,7 @@ fn init(args: &InitArgs) -> Result<()> {
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
     let merge_notes = merge.report().notes.clone();
-    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan)?
+    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan, &agents_for(args))?
         .into_iter()
         .map(|(rel, contents)| Target::announced(rel, contents))
         .collect();
@@ -524,11 +620,9 @@ fn init(args: &InitArgs) -> Result<()> {
         targets.push(Target::quiet("Cargo.toml", merged));
     }
     if args.skills {
-        targets.extend(
-            skills::plan()
-                .into_iter()
-                .map(|(rel, contents)| Target::announced(&rel, contents)),
-        );
+        targets.extend(skills::plan().into_iter().map(|(rel, contents)| {
+            Target::announced(&rel, profiles::pinned_protocol_links(&contents))
+        }));
     }
     // Every target, the skills tree included, is staged beside itself first
     // and renamed into place after, so a write that fails anywhere leaves the
@@ -567,6 +661,16 @@ fn print_notes(
     }
 }
 
+/// `AGENTS.md` for this run: `--skills` writes `docs/REVIEW.md` beside it.
+fn agents_for(args: &InitArgs) -> String {
+    let also: &[&str] = if args.skills {
+        &["docs/REVIEW.md"]
+    } else {
+        &[]
+    };
+    profiles::agents_md(also)
+}
+
 /// Every file `init` writes, with its contents, computed before the first of
 /// them is: a template that cannot be rendered leaves the directory alone.
 fn init_files(
@@ -574,6 +678,7 @@ fn init_files(
     yaml: &str,
     msrv: &str,
     plan: &init_meta::Plan,
+    agents: &str,
 ) -> Result<Vec<(&'static str, String)>> {
     let mut files: Vec<(&'static str, String)> = vec![
         ("rust-tops.yaml", yaml.to_string()),
@@ -583,7 +688,7 @@ fn init_files(
         files.push(("rust-toolchain.toml", profiles::rust_toolchain_toml(msrv)));
     }
     files.extend([
-        ("AGENTS.md", profiles::AGENTS_MD.to_string()),
+        ("AGENTS.md", agents.to_string()),
         ("RUST-TOPS.md", profiles::adoption_record(yaml)),
         ("clippy.toml", profiles::clippy_toml(class)?),
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
@@ -1804,13 +1909,13 @@ mod tests {
         let pkg = env!("CARGO_PKG_VERSION");
         assert_eq!(
             version_text(None),
-            format!("cargo-tops {pkg}\nprotocol 1.5.0\ntool pins: none (no ./rust-tops.lock)\n")
+            format!("cargo-tops {pkg}\nprotocol 1.6.0\ntool pins: none (no ./rust-tops.lock)\n")
         );
         let lock = "[tools]\nrustc = \"1.99.1\"\n[notes]\nx = \"y\"\n";
         assert_eq!(
             version_text(Some(lock)),
             format!(
-                "cargo-tops {pkg}\nprotocol 1.5.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
+                "cargo-tops {pkg}\nprotocol 1.6.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
             )
         );
         assert!(version_text(Some("[tools\n")).contains("is not valid TOML"));

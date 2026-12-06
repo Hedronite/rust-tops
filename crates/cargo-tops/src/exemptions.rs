@@ -6,6 +6,11 @@
 //! exempts nothing and the judge reports it, because an expired exemption
 //! fails CI (§19). A coverage exemption is per file; its `symbol`, if any,
 //! is not read.
+//!
+//! In an instance that declares protocol 1.6.0, a `property` or `acceptance`
+//! record is about a test that is not there, so it names the whole crate: its
+//! `path` is `.` or `**` and it has no `symbol`. See [`Excuse`] and
+//! [`presence_records`].
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,6 +87,97 @@ pub(crate) fn for_layer(exemptions: Option<&Value>, layer: &str) -> Vec<Exemptio
         .collect()
 }
 
+/// The layers that pass on a test their filter selects. A record for one
+/// excuses the absence of such a test, and nothing else.
+pub(crate) const PRESENCE_LAYERS: [&str; 2] = ["property", "acceptance"];
+
+/// The protocol whose instances read presence records as the rules above say.
+const PRESENCE_PROTOCOL: &str = "1.6.0";
+
+/// `exemptions` as [`excuses`] and [`presence_problems`] may read them for an
+/// instance that declares `protocol`: all of them for 1.6.0, none for any
+/// other, whose records are read as they were before 1.6.0.
+pub(crate) fn presence_records<'a>(
+    protocol: &str,
+    exemptions: Option<&'a Value>,
+) -> Option<&'a Value> {
+    exemptions.filter(|_| protocol == PRESENCE_PROTOCOL)
+}
+
+/// A live record that excuses a presence layer its missing test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Excuse {
+    pub layer: &'static str,
+    path: String,
+    owner: String,
+    expires: String,
+    reason: String,
+}
+
+impl Excuse {
+    /// The record, named for a line that says what it excused.
+    pub(crate) fn named(&self) -> String {
+        format!(
+            "the {} exemption (path {}, owner {}, expires {}): {}",
+            self.layer, self.path, self.owner, self.expires, self.reason
+        )
+    }
+}
+
+fn entries(exemptions: Option<&Value>) -> impl Iterator<Item = &Value> {
+    exemptions.and_then(Value::as_array).into_iter().flatten()
+}
+
+fn text<'a>(entry: &'a Value, key: &str) -> &'a str {
+    entry.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn names_the_crate(entry: &Value) -> bool {
+    matches!(text(entry, "path"), "." | "**") && entry.get("symbol").is_none()
+}
+
+/// The first live record that excuses each presence layer, as of `today`.
+pub(crate) fn excuses(exemptions: Option<&Value>, today: &str) -> Vec<Excuse> {
+    PRESENCE_LAYERS
+        .into_iter()
+        .filter_map(|layer| {
+            let entry = entries(exemptions).find(|entry| {
+                text(entry, "layer") == layer
+                    && names_the_crate(entry)
+                    && record_of(entry).is_some_and(|record| record.live(today))
+            })?;
+            Some(Excuse {
+                layer,
+                path: text(entry, "path").to_string(),
+                owner: text(entry, "owner").to_string(),
+                expires: text(entry, "expires").to_string(),
+                reason: text(entry, "reason").to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A line for each presence record that does not name the whole crate. Such a
+/// record would excuse nothing, so the config is wrong.
+pub(crate) fn presence_problems(exemptions: Option<&Value>) -> Vec<String> {
+    entries(exemptions)
+        .filter(|entry| PRESENCE_LAYERS.contains(&text(entry, "layer")))
+        .filter(|entry| !names_the_crate(entry))
+        .map(|entry| {
+            let symbol = entry
+                .get("symbol")
+                .map(|symbol| format!(", symbol {symbol}"))
+                .unwrap_or_default();
+            format!(
+                "exemptions: the {} record for path {:?}{symbol}: such a record is for the whole \
+                 crate, so its path is \".\" or \"**\" and it has no symbol (PROTOCOL.md §19)",
+                text(entry, "layer"),
+                text(entry, "path"),
+            )
+        })
+        .collect()
+}
+
 /// Today's UTC date as `YYYY-MM-DD`.
 pub(crate) fn today() -> String {
     civil_date(epoch_day(SystemTime::now()))
@@ -110,7 +206,10 @@ pub(crate) fn civil_date(days: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_date, epoch_day, for_layer, today, Exemption};
+    use super::{
+        civil_date, epoch_day, excuses, for_layer, presence_problems, presence_records, today,
+        Excuse, Exemption,
+    };
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -172,6 +271,72 @@ mod tests {
         assert_eq!(for_layer(Some(&records), "mutation"), []);
         assert_eq!(for_layer(None, "crap"), []);
         assert_eq!(for_layer(Some(&json!({})), "crap"), []);
+    }
+
+    fn presence(layer: &str, path: &str, expires: &str) -> serde_json::Value {
+        json!({"path": path, "layer": layer, "reason": "no test yet", "owner": "o", "expires": expires})
+    }
+
+    #[test]
+    fn only_a_1_6_0_instance_has_presence_records() {
+        let records = json!([presence("property", "src/**", "2030-01-01")]);
+        assert_eq!(presence_records("1.6.0", Some(&records)), Some(&records));
+        for earlier in ["1.5.0", "1.0.0"] {
+            assert_eq!(presence_records(earlier, Some(&records)), None, "{earlier}");
+        }
+        assert_eq!(presence_records("1.6.0", None), None);
+    }
+
+    #[test]
+    fn a_live_whole_crate_record_excuses_its_presence_layer() {
+        let records = json!([
+            presence("property", "**", "2027-01-01"),
+            presence("property", ".", "2029-01-01"),
+            presence("acceptance", ".", "2030-01-01"),
+            presence("unit", "**", "2030-01-01"),
+        ]);
+        let found = excuses(Some(&records), "2026-12-31");
+        assert_eq!(
+            found.iter().map(Excuse::named).collect::<Vec<_>>(),
+            [
+                "the property exemption (path **, owner o, expires 2027-01-01): no test yet",
+                "the acceptance exemption (path ., owner o, expires 2030-01-01): no test yet",
+            ]
+        );
+        // On its expiry day a record excuses nothing, and the next live one does.
+        let later = excuses(Some(&records), "2027-01-01");
+        assert_eq!(
+            later.first().map(Excuse::named).as_deref(),
+            Some("the property exemption (path ., owner o, expires 2029-01-01): no test yet")
+        );
+        assert_eq!(excuses(Some(&records), "2030-01-01"), []);
+        assert_eq!(excuses(None, "2026-01-01"), []);
+    }
+
+    #[test]
+    fn a_presence_record_that_is_not_for_the_whole_crate_is_named_and_excuses_nothing() {
+        let mut symbol = presence("acceptance", "**", "2030-01-01");
+        symbol
+            .as_object_mut()
+            .expect("an object")
+            .insert("symbol".into(), json!("run"));
+        let records = json!([
+            presence("property", "src/**", "2030-01-01"),
+            symbol,
+            presence("property", "**", "2030-01-01"),
+            presence("acceptance", ".", "2030-01-01"),
+            presence("crap", "src/**", "2030-01-01"),
+        ]);
+        assert_eq!(
+            presence_problems(Some(&records)),
+            [
+                "exemptions: the property record for path \"src/**\": such a record is for the whole crate, so its path is \".\" or \"**\" and it has no symbol (PROTOCOL.md §19)",
+                "exemptions: the acceptance record for path \"**\", symbol \"run\": such a record is for the whole crate, so its path is \".\" or \"**\" and it has no symbol (PROTOCOL.md §19)",
+            ]
+        );
+        let only = json!([presence("property", "src/**", "2030-01-01")]);
+        assert_eq!(excuses(Some(&only), "2026-01-01"), []);
+        assert_eq!(presence_problems(None), Vec::<String>::new());
     }
 
     #[test]

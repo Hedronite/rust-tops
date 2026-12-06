@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use crate::config::TopsConfig;
+use crate::lock::nearest;
 use crate::profiles;
 use crate::steps;
 pub(crate) use crate::steps::Outcome;
@@ -298,7 +299,26 @@ pub(crate) fn parse_yaml(raw: &str) -> Result<Value, String> {
     .map_err(|err| err.to_string())
 }
 
+/// The workflows that apply to `dir`: its own, or else the nearest
+/// `.github/workflows` that holds one, up to the workspace root. Each is named
+/// from `dir`.
 pub(crate) fn load_workflows(dir: &Path) -> Workflows {
+    nearest::inherited(dir, |at| {
+        let above = at != dir;
+        let prefix = if above {
+            let here = dir.canonicalize().ok()?;
+            nearest::shown(at, &here)
+        } else {
+            String::new()
+        };
+        let found = workflows_in(at, &prefix);
+        (!matches!(found, Workflows::Absent)).then_some(found)
+    })
+    .map_or(Workflows::Absent, |(_, found)| found)
+}
+
+/// The workflows in `dir/.github/workflows`, each named after `prefix`.
+fn workflows_in(dir: &Path, prefix: &str) -> Workflows {
     let Ok(entries) = fs::read_dir(dir.join(".github/workflows")) else {
         return Workflows::Absent;
     };
@@ -321,7 +341,7 @@ pub(crate) fn load_workflows(dir: &Path) -> Workflows {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let rel = format!(".github/workflows/{name}");
+        let rel = format!("{prefix}.github/workflows/{name}");
         let doc = fs::read_to_string(&path)
             .map_err(|err| err.to_string())
             .and_then(|raw| parse_yaml(&raw));
@@ -603,8 +623,11 @@ fn lock_honesty(ctx: &Ctx) -> Choice {
     let Some(lock) = lock else {
         return fact(false, vec!["Cargo.lock (absent)".into()]);
     };
-    let tools = dir.join(crate::TOOL_LOCK);
-    let read: Vec<String> = [Some(lock), tools.is_file().then_some(tools)]
+    let tools = nearest::inherited(&dir, |at| {
+        Some(at.join(crate::TOOL_LOCK)).filter(|path| path.is_file())
+    })
+    .map(|(_, path)| path);
+    let read: Vec<String> = [Some(lock), tools]
         .into_iter()
         .flatten()
         .map(|path| {
@@ -689,14 +712,28 @@ fn job_pins_toolchain(job: &Value) -> bool {
     })
 }
 
+/// The toolchain file that applies to `dir`, named from it, and its text: the
+/// nearest directory up to the workspace root with a file that reads.
+fn toolchain_text(dir: &Path) -> Option<(String, String)> {
+    let (at, (name, raw)) = nearest::inherited(dir, |at| {
+        ["rust-toolchain.toml", "rust-toolchain"]
+            .into_iter()
+            .find_map(|name| Some((name, fs::read_to_string(at.join(name)).ok()?)))
+    })?;
+    let named = if at == dir {
+        name.to_string()
+    } else {
+        nearest::shown(&at.join(name), &dir.canonicalize().ok()?)
+    };
+    Some((named, raw))
+}
+
 /// H-25. A rust-toolchain file names a version; without one, every workflow
 /// job that runs clippy installs a versioned toolchain.
 fn clippy_toolchain_pinned(ctx: &Ctx) -> Choice {
-    for name in ["rust-toolchain.toml", "rust-toolchain"] {
-        if let Ok(raw) = fs::read_to_string(ctx.dir.join(name)) {
-            let pinned = toolchain_channel(&raw).as_deref().is_some_and(versioned);
-            return fact(pinned, vec![name.to_string()]);
-        }
+    if let Some((name, raw)) = toolchain_text(ctx.dir) {
+        let pinned = toolchain_channel(&raw).as_deref().is_some_and(versioned);
+        return fact(pinned, vec![name]);
     }
     let absent = "rust-toolchain.toml (absent)".to_string();
     match &ctx.workflows {
