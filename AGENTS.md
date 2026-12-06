@@ -18,6 +18,12 @@ BeautifulRust is the style companion. The `rust-tops-style`, `rust-tops-review` 
 
 `cargo tops init --class <class>` adopts the kit. It writes `rust-toolchain.toml` with `channel` set from `crate.msrv`, unless a toolchain file already applies to the crate. It writes the `laws` layer disabled, and `cargo tops init --laws` writes it enabled. Neither writes a law file: the laws are built into `cargo tops`. `cargo tops init --skills` also writes the agent skills, a one-line `CLAUDE.md` that imports this file, and [`docs/REVIEW.md`](docs/REVIEW.md).
 
+`cargo tops doctor` reports the toolchain, tool pins, base ref and agent-file links, and writes nothing. Run it before the first gate, and when a gate stops on the environment (exit 3). It judges the tools the layers up to `--max-tier` (default 1) need, lists the other pins as info, and gives each finding a fix line. A workspace member with no `rust-tops.lock` of its own is held to the nearest one up to the workspace root. A toolchain the host lacks is reported, not installed. It exits 0, 1 (repo), 2 (config or usage) or 3 (environment); `--json` prints the same report as one object.
+
+`cargo tops adopt` adopts a whole Cargo workspace in two steps. It writes one instance per member and the shared files, and stops with exit 1; you commit what it lists; `cargo tops adopt --resume` gates each member, writes its baseline and gates again. It never commits. `--plan` builds nothing and writes nothing, so it does not verify which members would get a `test_filter` or an exemption. Interrupted (Ctrl-C) during its test build or at its question, it can leave a new `Cargo.lock` behind. After `init --laws`, too, commit `rust-tops.lock` and `Cargo.lock` before the first gate: the `lock_honesty` law refuses an untracked lock.
+
+In an instance that declares protocol 1.6.0, a live `property` or `acceptance` exemption (whole crate, with an owner and a date) excuses a matching test that is not there. The layer reports `exempt`, which is evidence of nothing. Write the test and drop the record before it expires.
+
 `cargo tops gate` runs the mapped layers, then `laws` when that layer is enabled. `cargo tops` judges the laws itself: any `Refuse` fails the `laws` layer, and every refusal is named. `Ack` never fails it. `not-evaluated` is never a pass. Read `rust-tops/report.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when set, otherwise `cargo metadata`'s `target_directory`). Ignore a file from an earlier run.
 
 The commands the gate runs, when those layers are enabled:

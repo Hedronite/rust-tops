@@ -236,7 +236,7 @@ enum ProjectCommand {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
-    /// Run enabled Tier 0–1 tools in protocol order, then the laws layer
+    /// Run the enabled layers at or below --max-tier (default 1) in protocol order, then the laws layer
     #[command(after_help = "Writes <target>/rust-tops/report.json on every run.\n\
 Exit codes:\n  0  pass, or a live advisory run (writes report with enforced: false, even with findings)\n  1  the gate ran and failed (a dry run included)\n  \
 2  the config is invalid, or the request cannot be gated: rust-tops.yaml missing, unreadable \

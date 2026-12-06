@@ -6,12 +6,36 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.5.0`) and `schema/` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.6.0`) and `schema/` |
 | Package | `cargo-tops` and git tag | `v0.6.0`, Cargo `0.6.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 is not released.
 
 ## [Unreleased]
+
+Protocol **1.6.0**: a dated `property` or `acceptance` exemption with an `exempt` verdict, for instances that declare 1.6.0 only, and a workspace member that reads the lock, toolchain file and workflows above it.
+
+### Added
+
+- `cargo tops doctor [--path P] [--base REF] [--max-tier N] [--json]` ([#84](https://github.com/Hedronite/rust-tops/pull/84)): reports the toolchain pin, the tool pins, the base ref, a shallow clone and broken relative links in the agent files, each with a fix line, and writes nothing. Exits 0, 1 (repo), 2 (config or usage) or 3 (environment).
+- `cargo tops adopt` ([#85](https://github.com/Hedronite/rust-tops/pull/85)): takes a Cargo workspace to one instance per member under `ratchet`, with the shared files at the root. It guesses each member's class, gives a layer with no matching test a `test_filter` or a dated exemption, writes, and stops for the commit; `cargo tops adopt --resume` gates each member, writes its baseline and gates again. The lock keeps the kit's tool pins, and `adopt` stops with exit 3, writing nothing, when a tool an enabled layer needs is missing or at another version.
+- Protocol 1.6.0 ([#85](https://github.com/Hedronite/rust-tops/pull/85)) (`PROTOCOL.md` §9.5, §19): in an instance that declares 1.6.0, a live `property` or `acceptance` exemption excuses a matching test that is not there. The layer reports `exempt`, which does not fail the gate and counts for no law. The schema adds no key; the gate report schema adds the verdict `exempt`.
+- An `upstream-drift` CI job ([#83](https://github.com/Hedronite/rust-tops/pull/83)), not required, runs the one test that needs the network.
+
+### Changed
+
+- ([#83](https://github.com/Hedronite/rust-tops/pull/83)) A gate with a `coverage` or `crap` layer removes `lcov.info`, `coverage.json` and `crap.json` from the report directory before its first command, so nothing reads a file an earlier run left. After a failed coverage run the two laws about those files refuse, as they did for an absent file. A `crap` layer with `coverage` off now fails for lack of an LCOV. Fix: enable `coverage` with it.
+- ([#83](https://github.com/Hedronite/rust-tops/pull/83)) The `xtask` upstream comparison runs only with `XTASK_NETWORK_TESTS=1`, and the `fmt-clippy-deny` job also checks the format of `scripts/*.rs`.
+- ([#84](https://github.com/Hedronite/rust-tops/pull/84)) `cargo tops lock --verify` and `--write` ask for versions with `RUSTUP_AUTO_INSTALL=0`: a toolchain the host lacks is reported, not installed.
+- ([#85](https://github.com/Hedronite/rust-tops/pull/85)) 1.6.0 only: in an instance that declares protocol 1.6.0, a `property` or `acceptance` exemption must be for the whole crate, `path` `.` or `**` and no `symbol`; any other is a config error and `check` and `gate` exit 2. An instance of an earlier version loads and judges such a record as before. When moving to 1.6.0, write `path: "**"` and drop `symbol`, or remove the record.
+- ([#85](https://github.com/Hedronite/rust-tops/pull/85)) A workspace member with no `rust-tops.lock`, toolchain file or `.github/workflows` of its own now reads the nearest one up to the workspace root, in the gate and the laws, for instances of every protocol version, so a member's verdicts can change. `cases.json` names the file each law read.
+- ([#85](https://github.com/Hedronite/rust-tops/pull/85)) `cargo tops init` writes protocol 1.6.0, and `init` and `adopt` write their `AGENTS.md` links to kit files, and the protocol link of `docs/REVIEW.md`, as URLs at the tag of the `cargo-tops` version. `xtask pins` checks that version.
+- ([#85](https://github.com/Hedronite/rust-tops/pull/85)) `cargo tops gate --help` says which layers run: those at or below `--max-tier`.
+
+### Fixed
+
+- ([#85](https://github.com/Hedronite/rust-tops/pull/85)) In a workspace member, the lint ratchet names clippy's files from the workspace root and counts only the member's own. Before, it counted the other members' diagnostics under keys no file had, and `cargo tops baseline --init` refused.
+- ([#83](https://github.com/Hedronite/rust-tops/pull/83)) `xtask sync` refuses a link swapped in mid-walk on macOS (`EINVAL`) the same way as one that was already there.
 
 ## [0.6.0] - 2026-12-04
 
