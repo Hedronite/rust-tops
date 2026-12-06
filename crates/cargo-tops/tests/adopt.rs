@@ -1359,6 +1359,26 @@ fn a_toolchain_installed_only_by_its_channel_name_is_not_the_exact_one() {
 }
 
 #[test]
+fn a_kept_toolchain_that_lacks_clippy_is_asked_for_it_by_name() {
+    let fixture = Fixture::new("kept-no-clippy");
+    fixture.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n");
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "\"clippy --version\") echo \"clippy 0.1.99 (stub)\"; exit 0 ;;",
+            "\"clippy --version\") exit 1 ;;",
+        ),
+    );
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let want = "clippy: the adoption needs 1.95.0, `cargo clippy --version` exited 1; \
+                run `rustup component add clippy --toolchain 1.95.0`";
+    assert!(err.contains(want), "{err}");
+    assert_eq!(differences(&before, &fixture.tree()), Vec::<String>::new());
+}
+
+#[test]
 fn nothing_adopt_runs_before_the_files_are_written_may_install() {
     let fixture = Fixture::new("no-installs");
     for args in [&["--plan"][..], &["--yes"]] {
