@@ -103,7 +103,8 @@ fn toolchain_step(
         .canonicalize()
         .unwrap_or(workspace.root.clone());
     let file = init_meta::toolchain_file(&root, None);
-    let writing = file.is_none().then_some(msrv);
+    let exact = exact_version(msrv);
+    let writing = file.is_none().then_some(exact.as_str());
     let instances: Vec<&str> = records.iter().map(|record| record.2.as_str()).collect();
     let tools = tools::check(&root, writing, &instances)?;
     writes.unready = tools.unready;
@@ -112,6 +113,18 @@ fn toolchain_step(
         writes.kept.push(nearest::shown(&file, &root));
     }
     Ok((tools.lock, writing.and(tools.toolchain)))
+}
+
+/// The toolchain a `rust-version` asks for, by its exact name: `1.89` is
+/// `1.89.0`, the first release that satisfies it. `rustup` keeps `1.89`,
+/// `1.89.0` and `1.89.1` as separate toolchains, so the one checked, built
+/// under, locked and written has to be one of them.
+fn exact_version(version: &str) -> String {
+    if version.split('.').count() == 2 {
+        format!("{version}.0")
+    } else {
+        version.to_string()
+    }
 }
 
 /// Whether existing instances may be replaced (`--force`).
@@ -271,7 +284,14 @@ fn manifest(rel: &str, contents: String) -> Planned {
 
 #[cfg(test)]
 mod tests {
-    use super::shared_class;
+    use super::{exact_version, shared_class};
+
+    #[test]
+    fn a_rust_version_names_one_exact_toolchain() {
+        assert_eq!(exact_version("1.89"), "1.89.0");
+        assert_eq!(exact_version("1.99.1"), "1.99.1");
+        assert_eq!(exact_version("1.100"), "1.100.0");
+    }
 
     #[test]
     fn shared_files_follow_a_library_when_there_is_one() {

@@ -31,6 +31,20 @@ fn git(root: &Path, args: &[&str]) -> Result<Option<i32>> {
     Ok(status.code())
 }
 
+/// Whether `rel` is as `HEAD` has it. `git diff` refreshes the index and
+/// writes it back, so this asks `status`, which with no optional locks does not.
+fn unchanged(root: &Path, rel: &str) -> Result<bool> {
+    let out = Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain", "--", rel])
+        .stderr(Stdio::null())
+        .output()
+        .context("run git")?;
+    Ok(out.status.success() && out.stdout.is_empty())
+}
+
 fn committed(root: &Path, rel: &str) -> Result<bool> {
     Ok(git(root, &["cat-file", "-e", &format!("HEAD:./{rel}")])? == Some(0))
 }
@@ -161,7 +175,7 @@ fn require_committed(root: &Path, rel: &str) -> Result<()> {
     if !committed(root, rel)? {
         bail!("--resume: {rel} is not committed at HEAD");
     }
-    if git(root, &["diff", "--quiet", "HEAD", "--", rel])? != Some(0) {
+    if !unchanged(root, rel)? {
         bail!("--resume: {rel} differs from HEAD; commit it first");
     }
     Ok(())

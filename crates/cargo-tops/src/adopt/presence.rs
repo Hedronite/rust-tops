@@ -79,6 +79,8 @@ pub(super) fn listed(root: &Path, toolchain: Option<&str>) -> Result<Vec<String>
     if let Some(toolchain) = toolchain {
         command.env("RUSTUP_TOOLCHAIN", toolchain);
     }
+    // One that is not there is said, never installed in the middle of a build.
+    command.env("RUSTUP_AUTO_INSTALL", "0");
     command.args(["nextest", "list", "--workspace", "--all-features"]);
     if has_ci_profile(root) {
         command.args(["--profile", "ci"]);
