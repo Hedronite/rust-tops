@@ -44,14 +44,12 @@ It is for Rust library and binary authors, and for the people who own their CI, 
 
 `cargo-tops` 0.6.0 was the first release of protocol 1.5.0. `cargo-tops` 0.7.0 is the first release of protocol 1.6.0, which adds dated `property` and `acceptance` exemptions for 1.6.0 instances and lets a workspace member read the nearest lock, toolchain file and workflows above it ([`PROTOCOL.md`](PROTOCOL.md) §9.5, §19, §14.5). Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1), which checks an adopting crate against the 53 laws in [`laws/NAMES`](laws/NAMES). For each law with a fact reader, `cargo tops` reads one fact from the crate's files or this gate run and picks a case, and judges it itself from the table the Lean spec writes. A `Refuse` fails the layer. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. The judge is part of `cargo-tops`, so the layer installs and fetches nothing.
 
-This tree implements protocol 1.6.0. In an instance that declares it, a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have ([`PROTOCOL.md`](PROTOCOL.md) §9.5, §19). A workspace member reads the lock, toolchain file and workflows above it when it has none (§14.5).
-
 ## Pins
 
 | Plane | Pin | Where |
 | --- | --- | --- |
 | Protocol | 1.6.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.7.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.7.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.7.0) (protocol 1.5.0). Previous tag [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) at commit `f968c0f`. |
+| Package | 0.7.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.7.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.7.0) (protocol 1.6.0). Previous tag [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0) at commit `85cbe1e`. |
 | This package | edition 2021, MSRV 1.99.1 | [`Cargo.toml`](Cargo.toml); the `msrv` job uses Rust 1.99.1. Compiling this package needs Rust 1.99.1, and Cargo stops on an older compiler before the build. |
 | Crate page | 0.7.0 | [crates.io/crates/cargo-tops](https://crates.io/crates/cargo-tops). A binary crate: `cargo install cargo-tops` |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
@@ -61,7 +59,7 @@ The tool lock is the version set used to evaluate gates. It is a different numbe
 
 ## Quick start
 
-`cargo-tops` 0.7.0 ships protocol 1.6.0, and the commands and files below are that protocol's, except where a part says it is not in a release yet: `doctor`, `adopt` and the 1.6.0 exemption. For those, build from this tree with `cargo install --path crates/cargo-tops --locked`. Compiling either needs Rust 1.99.1.
+`cargo-tops` 0.7.0 ships protocol 1.6.0, including `doctor`, `adopt` and the 1.6.0 exemption. Compiling `cargo-tops` needs Rust 1.99.1.
 
 ### Install the orchestrator
 
@@ -76,7 +74,7 @@ cargo tops baseline --init  # records what is over the CRAP cap or under a cover
 cargo tops gate
 ```
 
-`--class` accepts `library-core` (the default), `parser-codec`, `no-std-embedded`, `unsafe-kernel`, `binary-cli`, `library-util`, `ffi-bridge`, or `workspace-root`. `init` reads `cargo metadata` for the package it runs in and writes that package's `crate.name`, `crate.edition` and `crate.msrv` into `rust-tops.yaml` (protocol 1.5.0, `enforce: ratchet`). It also merges the class-filtered strict lint table into `Cargo.toml`: `[lints]` for a standalone crate, `[workspace.lints]` plus `[lints] workspace = true` for a workspace root, and `[lints] workspace = true` for a member of a root that carries the table. A key the manifest already sets is never rewritten; a key below the table is reported. Comments, line endings and a byte-order mark survive, and a manifest that cannot be merged into is refused with nothing written. `msrv` is the package's `rust-version`; with none, it is the `rustc` pin in `rust-tops.lock`, and stdout says so. `hot_paths` is empty. `unsafe_policy` is `forbid`; stdout notes it when the crate's lint table does not set `unsafe_code = "forbid"`. `init` writes `rust-toolchain.toml` (`channel` = `crate.msrv`) only when no `rust-toolchain.toml` or `rust-toolchain` exists in the crate directory or any parent up to the workspace root; an existing file stays byte-identical, with `--force` too. It also writes `rust-tops.lock`, `AGENTS.md`, `RUST-TOPS.md` (the adoption record, filled from the instance), the drop-in configs, and a class workflow at `.github/workflows/rust-tops.yml`. The `laws` layer is written at tier 0, `runner: cargo-tops`, and disabled. `cargo tops init --laws` writes it `enabled: true`; neither form writes a law file. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and warned when the layer is enabled.
+`--class` accepts `library-core` (the default), `parser-codec`, `no-std-embedded`, `unsafe-kernel`, `binary-cli`, `library-util`, `ffi-bridge`, or `workspace-root`. `init` reads `cargo metadata` for the package it runs in and writes that package's `crate.name`, `crate.edition` and `crate.msrv` into `rust-tops.yaml` (protocol 1.6.0, `enforce: ratchet`). It also merges the class-filtered strict lint table into `Cargo.toml`: `[lints]` for a standalone crate, `[workspace.lints]` plus `[lints] workspace = true` for a workspace root, and `[lints] workspace = true` for a member of a root that carries the table. A key the manifest already sets is never rewritten; a key below the table is reported. Comments, line endings and a byte-order mark survive, and a manifest that cannot be merged into is refused with nothing written. `msrv` is the package's `rust-version`; with none, it is the `rustc` pin in `rust-tops.lock`, and stdout says so. `hot_paths` is empty. `unsafe_policy` is `forbid`; stdout notes it when the crate's lint table does not set `unsafe_code = "forbid"`. `init` writes `rust-toolchain.toml` (`channel` = `crate.msrv`) only when no `rust-toolchain.toml` or `rust-toolchain` exists in the crate directory or any parent up to the workspace root; an existing file stays byte-identical, with `--force` too. It also writes `rust-tops.lock`, `AGENTS.md`, `RUST-TOPS.md` (the adoption record, filled from the instance), the drop-in configs, and a class workflow at `.github/workflows/rust-tops.yml`. The `laws` layer is written at tier 0, `runner: cargo-tops`, and disabled. `cargo tops init --laws` writes it `enabled: true`; neither form writes a law file. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and warned when the layer is enabled.
 
 With the `laws` layer on (`init --laws`, or an instance that enables it), commit `rust-tops.lock` and `Cargo.lock` before the first `gate`: the `lock_honesty` law refuses a lock that git does not track at `HEAD`, or that differs from it.
 
@@ -85,8 +83,6 @@ With the `laws` layer on (`init --laws`, or an instance that enables it), commit
 `gate` runs enabled layers at or below `--max-tier` (default 1). `--dry-run` prints the commands and does not run them. A mapped tool missing from `PATH` fails the gate. After the layers run, `gate` judges their reports: the crate's line and region coverage and each production file against the `gates.coverage` floors, and each production function against the CRAP cap (`gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold) as `enforce` says ([`PROTOCOL.md`](PROTOCOL.md) §2.3). The `laws` layer runs last, on the reports the other layers wrote, and `cargo tops` judges it without running another command.
 
 #### Doctor
-
-Not in a release yet.
 
 `cargo tops doctor [--path P] [--base REF] [--max-tier N] [--json]` reads a repo and writes nothing, in the tree or outside it. Its version asks and `cargo metadata` run with `RUSTUP_AUTO_INSTALL=0`, so a toolchain the host lacks is reported, not installed; `lock --verify` and `lock --write` ask the same way. It reports:
 
@@ -108,8 +104,6 @@ The layers come from the instance in `--path` and, when `--path` is a workspace 
 Where more than one applies, 2 wins over 3, and 3 over 1. Each finding has a fix line. `--json` prints one object: `schema`, `exit_code`, `findings` (`check`, `status`, `detail`, `fix`), `info` and `ok` (`check`, `detail`).
 
 #### Adopt a workspace
-
-Not in a release yet.
 
 `cargo tops adopt` takes a Cargo workspace to one `rust-tops.yaml` per member, with the shared files written once at the root. Run it at the workspace root of a git repository. It takes two steps, because the `lock_honesty` law refuses a lock that git does not track at `HEAD`, and `adopt` never commits.
 
@@ -145,7 +139,7 @@ Because the build comes before the confirmation, it fills the target directory a
 
 #### A test layer you cannot meet yet
 
-Protocol 1.6.0, not in a release yet. In an instance that declares `protocol.version: "1.6.0"`, as `init` and `adopt` from this tree write, a live `property` or `acceptance` exemption excuses a crate a matching test it does not have:
+In an instance that declares `protocol.version: "1.6.0"`, as `init` and `adopt` write, a live `property` or `acceptance` exemption excuses a crate a matching test it does not have:
 
 ```yaml
 exemptions:
