@@ -203,10 +203,6 @@ fn cargo_tops_entries(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
-fn inside_a_cargo_tree(path: &Path) -> bool {
-    path.ancestors().any(|at| at.join("Cargo.toml").is_file())
-}
-
 fn gate_under_tmpdir(fixture: &Fixture, tmpdir: &Path, fail: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
     cmd.arg("gate")
@@ -215,6 +211,7 @@ fn gate_under_tmpdir(fixture: &Fixture, tmpdir: &Path, fail: Option<&str>) -> Ou
         .env("PATH", path(fixture))
         .env("CARGO_STUB_LOG", fixture.root.join("cargo.log"))
         .env("TMPDIR", tmpdir)
+        .env_remove("CARGO_TOPS_TEST_TMPDIR")
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CI");
     if let Some(pattern) = fail {
@@ -225,7 +222,7 @@ fn gate_under_tmpdir(fixture: &Fixture, tmpdir: &Path, fail: Option<&str>) -> Ou
     cmd.output().expect("spawn cargo-tops gate")
 }
 
-fn assert_test_tmpdir_removed(seen: &Path, outer: &Path) {
+fn assert_test_tmpdir_removed(seen: &Path, outer: &Path, repo: &Path) {
     let recorded = fs::read_to_string(seen).expect("a step recorded the test tmpdir");
     let parent = Path::new(&recorded);
     assert!(
@@ -243,6 +240,16 @@ fn assert_test_tmpdir_removed(seen: &Path, outer: &Path) {
         0,
         "no fixture in the gate's TMPDIR"
     );
+    let art = repo.join("target/rust-tops");
+    let residue = fs::read_dir(&art)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("tmp-"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(residue, 0, "no per-run gate tmp dir remains");
 }
 
 #[test]
@@ -260,7 +267,6 @@ fn a_killed_test_child_leaves_no_fixture_in_the_test_tmpdir() {
     stub(&fixture.bin, "cargo", &body);
     lints::write_strict_table(&fixture.repo);
 
-    let tmp_before = cargo_tops_entries(Path::new("/tmp"));
     for (fail, want) in [(None, 0), (Some("deny check"), 1)] {
         let out = gate_under_tmpdir(&fixture, &outer, fail);
         let text = format!(
@@ -269,14 +275,7 @@ fn a_killed_test_child_leaves_no_fixture_in_the_test_tmpdir() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(out.status.code(), Some(want), "{text}");
-        assert_test_tmpdir_removed(&seen, &outer);
-    }
-    if !inside_a_cargo_tree(&std::env::temp_dir()) {
-        assert_eq!(
-            cargo_tops_entries(Path::new("/tmp")),
-            tmp_before,
-            "no fixture is left in the OS temp root"
-        );
+        assert_test_tmpdir_removed(&seen, &outer, &fixture.repo);
     }
 }
 
