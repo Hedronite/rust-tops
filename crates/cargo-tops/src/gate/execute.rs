@@ -2,7 +2,7 @@
 //! and runs none.
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::time::{Instant, SystemTime};
 
@@ -123,12 +123,13 @@ fn first_tool(chain: &[Step]) -> Option<&[String]> {
 /// Execute `plan`. Every command prints its `==>` line first, then runs.
 pub(crate) fn run<'a>(dir: &Path, plan: &GatePlan<'a>, mode: Mode) -> Result<Executed<'a>, Fault> {
     let live = mode == Mode::Run;
-    let tmp = if live { per_run_tmp(dir)? } else { None };
+    let guards = live_tmp(dir, mode)?;
     let mut runner = Runner {
         dir,
         plan,
         live,
-        tmp: tmp.as_ref().map(|scratch| scratch.0.clone()),
+        tmp: guards.tmp.as_ref().map(|scratch| scratch.0.clone()),
+        test_tmp: guards.test.as_ref().map(|scratch| scratch.0.clone()),
         done: Executed {
             started: SystemTime::now(),
             runs: Vec::new(),
@@ -169,21 +170,58 @@ fn announce(plan: &GatePlan<'_>) {
 
 /// One temp dir for every step of this run, under the target directory.
 /// Dropping the guard removes it on return, error and panic unwind.
-fn per_run_tmp(dir: &Path) -> Result<Option<Scratch>, Fault> {
+fn per_run_tmp(dir: &Path) -> Result<Option<(Scratch, Scratch)>, Fault> {
     let artifact_dir = std::path::absolute(laws::artifact_dir(dir)).map_err(|err| {
         Fault::env(anyhow::anyhow!(
             "resolve the target dir of {}: {err}",
             dir.display()
         ))
     })?;
-    Scratch::under(&artifact_dir, "tmp")
-        .map(Some)
-        .map_err(|err| {
-            Fault::env(anyhow::anyhow!(
-                "create a run temp dir under {}: {err}",
-                artifact_dir.display()
-            ))
-        })
+    let tmp = Scratch::under(&artifact_dir, "tmp").map_err(|err| {
+        Fault::env(anyhow::anyhow!(
+            "create a run temp dir under {}: {err}",
+            artifact_dir.display()
+        ))
+    })?;
+    let test_tmp = Scratch::under(&test_root(), "cargo-tops-gate-test")
+        .map_err(|err| Fault::env(anyhow::anyhow!("create a test temp dir: {err}")))?;
+    Ok(Some((tmp, test_tmp)))
+}
+
+/// The guards a live run holds for its two temp roots.
+struct RunTmp {
+    tmp: Option<Scratch>,
+    test: Option<Scratch>,
+}
+
+fn live_tmp(dir: &Path, mode: Mode) -> Result<RunTmp, Fault> {
+    if mode != Mode::Run {
+        return Ok(RunTmp {
+            tmp: None,
+            test: None,
+        });
+    }
+    let Some((tmp, test)) = per_run_tmp(dir)? else {
+        return Ok(RunTmp {
+            tmp: None,
+            test: None,
+        });
+    };
+    Ok(RunTmp {
+        tmp: Some(tmp),
+        test: Some(test),
+    })
+}
+
+/// The root a gate's test fixtures grow under: the inherited temp directory,
+/// unless it sits inside a cargo tree (then the OS temp root).
+fn test_root() -> PathBuf {
+    let temp = std::env::temp_dir();
+    #[cfg(unix)]
+    if temp.ancestors().any(|at| at.join("Cargo.toml").is_file()) {
+        return PathBuf::from("/tmp");
+    }
+    temp
 }
 
 /// The state of one execution.
@@ -195,6 +233,9 @@ struct Runner<'p, 'a> {
     done: Executed<'a>,
     /// The per-run `TMPDIR`, passed to every spawned step.
     tmp: Option<std::path::PathBuf>,
+    /// The per-run test root, passed to every spawned step so a killed test
+    /// child's fixtures are still removed.
+    test_tmp: Option<std::path::PathBuf>,
     versions: Answers,
     /// What each pinned tool answered, asked once per gate.
     asked: HashMap<&'static str, Line>,
@@ -305,9 +346,14 @@ impl<'a> Runner<'_, 'a> {
         self.done.listed += 1;
         if self.live {
             let clock = Clock::start();
-            let Mutated { run, found } =
-                run_mutation(self.dir, &layer.id, mutation, self.tmp.as_deref())
-                    .map_err(Fault::env)?;
+            let Mutated { run, found } = run_mutation(
+                self.dir,
+                &layer.id,
+                mutation,
+                self.tmp.as_deref(),
+                self.test_tmp.as_deref(),
+            )
+            .map_err(Fault::env)?;
             self.done.found = found;
             // The tool is asked for its version only when it ran: a vacuous
             // or failed diff runs no `cargo mutants`.
@@ -335,8 +381,14 @@ impl<'a> Runner<'_, 'a> {
             return Ok(());
         }
         let clock = Clock::start();
-        let (mut run, code) =
-            run_chain_code(self.dir, &layer.id, chain, self.tmp.as_deref()).map_err(Fault::env)?;
+        let (mut run, code) = run_chain_code(
+            self.dir,
+            &layer.id,
+            chain,
+            self.tmp.as_deref(),
+            self.test_tmp.as_deref(),
+        )
+        .map_err(Fault::env)?;
         // `cargo nextest` run with `--no-tests=fail` exits 4 when its filter
         // selects no test.
         if run.outcome == Outcome::Failed && code == Some(NO_TESTS_RUN) {
@@ -513,12 +565,13 @@ fn run_chain_code(
     layer: &str,
     chain: &[Step],
     tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
 ) -> Result<(Run, Option<i32>)> {
     let mut ran = Vec::new();
     let mut last = (Outcome::Passed, None);
     for step in chain {
         ran.push(step.display());
-        last = run_step_code(dir, step, tmp)?;
+        last = run_step_code(dir, step, tmp, test_tmp)?;
         if !steps::chain_continues(last.0) {
             break;
         }
@@ -570,6 +623,7 @@ pub(crate) fn run_mutation(
     layer: &str,
     plan: &MutationPlan,
     tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
 ) -> Result<Mutated> {
     if let Err(missing) = steps::check_tool(&plan.mutants.argv) {
         println!("{missing}");
@@ -588,7 +642,7 @@ pub(crate) fn run_mutation(
         )));
     }
     let mut ran = vec![plan.diff.display()];
-    let diff_ok = run_step(dir, &plan.diff, tmp)? == Outcome::Passed;
+    let diff_ok = run_step(dir, &plan.diff, tmp, test_tmp)? == Outcome::Passed;
     let diff = steps::judge_diff(diff_ok, &plan.diff_path);
     let Some(mutants) = plan.after_diff(diff) else {
         return Ok(Mutated::without_outcomes(stopped(
@@ -597,7 +651,7 @@ pub(crate) fn run_mutation(
     };
     ran.push(mutants.display());
     mutation::clear(&plan.output)?;
-    let ended = run_mutants(dir, mutants, tmp)?;
+    let ended = run_mutants(dir, mutants, tmp, test_tmp)?;
     Ok(settled(
         finish(layer, &ran, ended.outcome),
         &ended,
@@ -657,15 +711,25 @@ fn stopped(layer: &str, ran: &[String], base: &Base, diff: Outcome) -> Run {
     }
 }
 
-pub(crate) fn run_step(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<Outcome> {
-    run_step_code(dir, step, tmp).map(|(outcome, _)| outcome)
+pub(crate) fn run_step(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+) -> Result<Outcome> {
+    run_step_code(dir, step, tmp, test_tmp).map(|(outcome, _)| outcome)
 }
 
-fn run_step_code(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<(Outcome, Option<i32>)> {
+fn run_step_code(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+) -> Result<(Outcome, Option<i32>)> {
     if let Some(outcome) = unstarted(dir, step) {
         return Ok((outcome, None));
     }
-    Ok(ended_as(&spawn(dir, step, tmp)?))
+    Ok(ended_as(&spawn(dir, step, tmp, test_tmp)?))
 }
 
 /// What `step` comes to with nothing to run: an artifact check, or a tool
@@ -714,7 +778,12 @@ impl Ended {
 /// out: those and 0 are a finished run, judged by the ledger. Any other exit
 /// is a failed command. What it prints to stderr is shown and kept, because
 /// a run that found nothing to mutate says so there and writes no file.
-fn run_mutants(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<Ended> {
+fn run_mutants(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+) -> Result<Ended> {
     let Some((program, args)) = step.program() else {
         return Ok(Ended::without_output(Outcome::Failed));
     };
@@ -724,9 +793,7 @@ fn run_mutants(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<Ended> {
         .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::piped());
-    if let Some(tmp) = tmp {
-        command.env("TMPDIR", tmp);
-    }
+    step_env(&mut command, tmp, test_tmp);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -750,6 +817,16 @@ fn run_mutants(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<Ended> {
         code,
         stderr,
     })
+}
+
+/// Point a step at this run's temp dirs.
+fn step_env(command: &mut Command, tmp: Option<&Path>, test_tmp: Option<&Path>) {
+    if let Some(tmp) = tmp {
+        command.env("TMPDIR", tmp);
+    }
+    if let Some(test_tmp) = test_tmp {
+        command.env("CARGO_TOPS_TEST_TMPDIR", test_tmp);
+    }
 }
 
 /// The outcome of a finished `cargo mutants`: 0, 2 and 3 are a completed run.
@@ -785,15 +862,13 @@ enum Spawned {
     NoProgram,
 }
 
-fn spawn(dir: &Path, step: &Step, tmp: Option<&Path>) -> Result<Spawned> {
+fn spawn(dir: &Path, step: &Step, tmp: Option<&Path>, test_tmp: Option<&Path>) -> Result<Spawned> {
     let Some((program, args)) = step.program() else {
         return Ok(Spawned::NoProgram);
     };
     let mut command = Command::new(program);
     command.args(args).current_dir(dir).stdin(Stdio::null());
-    if let Some(tmp) = tmp {
-        command.env("TMPDIR", tmp);
-    }
+    step_env(&mut command, tmp, test_tmp);
     match command.status() {
         Ok(status) => Ok(Spawned::Exited(status)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -871,14 +946,15 @@ mod tests {
         let scratch = super::super::tests::Scratch::new("exec");
         let missing = Step::command([scratch.0.join("no-such-program").display().to_string()]);
         assert_eq!(
-            run_step(Path::new("."), &missing, None).expect("a missing program is an outcome"),
+            run_step(Path::new("."), &missing, None, None)
+                .expect("a missing program is an outcome"),
             Outcome::ToolMissing
         );
         // A file with no execute bit exists but cannot be spawned.
         let plain = scratch.0.join("plain");
         fs::write(&plain, "x").expect("write");
         let blocked = Step::command([plain.display().to_string()]);
-        let err = run_step(Path::new("."), &blocked, None).expect_err("not spawnable");
+        let err = run_step(Path::new("."), &blocked, None, None).expect_err("not spawnable");
         assert!(format!("{err:#}").contains("spawn"), "{err:#}");
     }
 
@@ -891,7 +967,7 @@ mod tests {
             "read line || exit 0; exit 9".to_string(),
         ]);
         assert_eq!(
-            run_step(Path::new("."), &step, None).expect("it ran"),
+            run_step(Path::new("."), &step, None, None).expect("it ran"),
             Outcome::Passed,
             "a step that reads stdin reads EOF, not a prompt"
         );
@@ -913,11 +989,11 @@ mod tests {
         ];
         for (code, want) in wants {
             let step = Step::command(["sh".to_string(), "-c".to_string(), format!("exit {code}")]);
-            let got = run_mutants(Path::new("."), &step, None).expect("it ran");
+            let got = run_mutants(Path::new("."), &step, None, None).expect("it ran");
             assert_eq!(got.outcome, want, "exit {code}");
             assert_eq!(got.code, Some(code), "exit {code}");
             // Any other command still fails on every nonzero exit.
-            let plain = run_step(Path::new("."), &step, None).expect("it ran");
+            let plain = run_step(Path::new("."), &step, None, None).expect("it ran");
             let plain_want = if code == 0 {
                 Outcome::Passed
             } else {
@@ -927,7 +1003,7 @@ mod tests {
         }
         let nowhere = Step::command(["/no/such/program/here"]);
         assert_eq!(
-            run_mutants(Path::new("."), &nowhere, None)
+            run_mutants(Path::new("."), &nowhere, None, None)
                 .expect("an outcome")
                 .outcome,
             Outcome::ToolMissing
@@ -940,12 +1016,12 @@ mod tests {
         let plain = scratch.0.join("plain");
         fs::write(&plain, "x").expect("write");
         let blocked = Step::command([plain.display().to_string()]);
-        let err = run_mutants(Path::new("."), &blocked, None)
+        let err = run_mutants(Path::new("."), &blocked, None, None)
             .err()
             .expect("not spawnable");
         assert!(format!("{err:#}").contains("spawn"), "{err:#}");
         let killed = Step::command(["sh".to_string(), "-c".to_string(), "kill -9 $$".to_string()]);
-        let ended = run_mutants(Path::new("."), &killed, None).expect("it ran");
+        let ended = run_mutants(Path::new("."), &killed, None, None).expect("it ran");
         assert_eq!((ended.outcome, ended.code), (Outcome::Failed, None));
         assert!(exit_meaning(None).contains("signal"));
         assert!(exit_meaning(Some(4)).contains("unmutated tree"));

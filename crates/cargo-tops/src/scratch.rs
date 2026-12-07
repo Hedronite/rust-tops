@@ -17,8 +17,8 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl Scratch {
-    /// A fresh directory under the process temp directory, named for
-    /// `label`.
+    /// A fresh directory under the test temp root the gate names, or the
+    /// process temp directory when there is none.
     #[cfg(test)]
     pub(crate) fn temp(label: &str) -> io::Result<Self> {
         Self::create(&test_base(), &format!("cargo-tops-{label}"))
@@ -59,21 +59,43 @@ impl Deref for Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if fs::remove_dir_all(&self.0).is_ok() {
+            return;
+        }
+        #[cfg(unix)]
+        restore_owner(&self.0);
         fs::remove_dir_all(&self.0).ok();
     }
 }
 
-/// The base a test fixture may live under. A scratch crate inside another
-/// cargo tree would be read as one of its packages, so under a gate (whose
-/// `TMPDIR` is inside the target directory) the OS temp root is used.
+/// Give this process owner access under `path`, so a read-only fixture can be
+/// removed. Symlinks are not followed.
+#[cfg(unix)]
+fn restore_owner(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).ok();
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                restore_owner(&entry.path());
+            }
+        }
+    } else if meta.file_type().is_file() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).ok();
+    }
+}
+
+/// The base a test fixture lives under: the gate names one, so a fixture is
+/// removed even when its test child is killed.
 #[cfg(test)]
 fn test_base() -> PathBuf {
-    let temp = std::env::temp_dir();
-    #[cfg(unix)]
-    if temp.ancestors().any(|at| at.join("Cargo.toml").is_file()) {
-        return PathBuf::from("/tmp");
-    }
-    temp
+    std::env::var_os("CARGO_TOPS_TEST_TMPDIR")
+        .filter(|path| !path.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 #[cfg(test)]
@@ -89,6 +111,26 @@ mod tests {
             holder.0.clone()
         };
         assert!(!path.exists(), "the directory is removed on drop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_fixture_is_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = {
+            let holder = Scratch::temp("read-only").expect("scratch");
+            let locked = holder.join("locked");
+            std::fs::create_dir(&locked).expect("locked dir");
+            let file = locked.join("file");
+            std::fs::write(&file, "x").expect("file");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400))
+                .expect("read-only file");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))
+                .expect("read-only dir");
+            holder.0.clone()
+        };
+        assert!(!path.exists(), "a read-only fixture is removed on drop");
     }
 
     #[test]

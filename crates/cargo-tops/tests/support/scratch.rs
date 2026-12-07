@@ -23,16 +23,12 @@ impl Scratch {
     }
 }
 
-/// The base a fixture may live under. A scratch crate inside another cargo
-/// tree would be read as one of its packages, so under a gate (whose `TMPDIR`
-/// is inside the target directory) the OS temp root is used.
+/// The base a fixture lives under: the gate names one, so a fixture is
+/// removed even when its test child is killed.
 fn base() -> PathBuf {
-    let temp = std::env::temp_dir();
-    #[cfg(unix)]
-    if temp.ancestors().any(|at| at.join("Cargo.toml").is_file()) {
-        return PathBuf::from("/tmp");
-    }
-    temp
+    std::env::var_os("CARGO_TOPS_TEST_TMPDIR")
+        .filter(|path| !path.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 impl AsRef<Path> for Scratch {
@@ -51,6 +47,32 @@ impl Deref for Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if fs::remove_dir_all(&self.0).is_ok() {
+            return;
+        }
+        #[cfg(unix)]
+        restore_owner(&self.0);
         fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// Give this process owner access under `path`, so a read-only fixture can be
+/// removed. Symlinks are not followed.
+#[cfg(unix)]
+fn restore_owner(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).ok();
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                restore_owner(&entry.path());
+            }
+        }
+    } else if meta.file_type().is_file() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).ok();
     }
 }
