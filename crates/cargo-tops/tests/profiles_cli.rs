@@ -1,23 +1,18 @@
 //! `cargo tops init` writes each class profile's numbers as data, and
 //! `cargo tops check` refuses a class with no profile and a schema-invalid
 //! instance. Every test drives the built `cargo-tops` binary.
-#![expect(clippy::panic, reason = "this crate already violates the strict table")]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 use serde_json::{json, Value};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("cargo-tops-profiles-{name}-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("mkdir {}: {err}", dir.display()));
-    dir
+fn scratch(name: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-profiles-{name}")).expect("scratch")
 }
 
 fn cargo_tops(args: &[&str], path: &Path) -> (Output, String) {

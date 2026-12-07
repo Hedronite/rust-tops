@@ -771,7 +771,10 @@ fn weigh(report: &mut Report, check: &'static str, source: &str, line: Line) {
 fn install(key: &str, version: &str) -> String {
     match key {
         "rustc" | "cargo" | "clippy" | "rustfmt" => {
-            format!("run `rustup toolchain install {version} --component clippy,rustfmt`")
+            format!(
+                "run `rustup toolchain install {version} --component \
+                 clippy,rustfmt,llvm-tools-preview`"
+            )
         }
         "nushell" => format!("run `cargo install --locked nu --version {version}`"),
         _ => format!("run `cargo install --locked {key} --version {version}`"),
@@ -1289,7 +1292,8 @@ mod tests {
         for key in ["rustc", "cargo", "clippy", "rustfmt"] {
             assert_eq!(
                 install(key, "1.2.3"),
-                "run `rustup toolchain install 1.2.3 --component clippy,rustfmt`"
+                "run `rustup toolchain install 1.2.3 --component \
+                 clippy,rustfmt,llvm-tools-preview`"
             );
         }
         assert_eq!(

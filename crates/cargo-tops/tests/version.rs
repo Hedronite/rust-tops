@@ -4,8 +4,11 @@
 //! through argv[1] == "tops", the argv cargo passes, so the test passes that
 //! word itself and never depends on which `cargo-tops` a host has installed.
 use std::fs;
-use std::path::PathBuf;
 use std::process::{Command, Output};
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 const PACKAGE: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,12 +28,8 @@ fn text(out: &Output) -> String {
     )
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("cargo-tops-version-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&dir).ok();
-    fs::create_dir_all(&dir).expect("mkdir");
-    dir
+fn scratch(name: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-version-{name}")).expect("scratch")
 }
 
 #[test]

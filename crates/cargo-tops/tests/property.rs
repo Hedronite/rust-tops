@@ -8,6 +8,11 @@
 //! kit's `property` layer asks nextest for, and it is how the gate knows the
 //! layer ran a test and not just the coverage run.
 
+mod support {
+    pub(crate) mod scratch;
+}
+pub(crate) use support::scratch;
+
 #[path = "../src/exemptions.rs"]
 mod exemptions;
 #[path = "../src/scope.rs"]

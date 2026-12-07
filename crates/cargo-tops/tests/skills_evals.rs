@@ -7,10 +7,13 @@
 //! the starting files names the rule ID and the line it expects; a grader that
 //! needs judgment is listed as judgment, with no expectation.
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const VENDORED: &str = "Vendored from BeautifulRust v1.5.0 (40db61c6)";
 
@@ -573,16 +576,12 @@ fn nu_or_skip() -> Option<PathBuf> {
 
 /// A new, empty directory of its own: process id plus a per-call counter, so
 /// tests that share a process (cargo test) never share a directory.
-fn temp_root() -> PathBuf {
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("cargo-tops-evals-{}-{call}", std::process::id()));
-    std::fs::create_dir_all(&root).expect("temp root");
-    root
+fn temp_root() -> support::scratch::Scratch {
+    support::scratch::Scratch::temp("cargo-tops-evals").expect("scratch")
 }
 
 /// A library crate holding `source` as `src/lib.rs`, in a directory of its own.
-fn scaffold(source: &str) -> PathBuf {
+fn scaffold(source: &str) -> support::scratch::Scratch {
     let root = temp_root();
     std::fs::create_dir_all(root.join("crate/src")).expect("scaffold dirs");
     let manifest = "[package]\nname = \"eval-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
@@ -924,7 +923,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A repository whose `base` branch holds an empty library and whose head
 /// commit adds `source` as `src/lib.rs`, so every line of it is in range.
-fn review_repo(source: &str) -> PathBuf {
+fn review_repo(source: &str) -> support::scratch::Scratch {
     let root = temp_root();
     let repo = root.join("repo");
     std::fs::create_dir_all(repo.join("src")).expect("repo dirs");

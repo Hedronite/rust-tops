@@ -804,11 +804,8 @@ mod tests {
         })
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tops-meta-{tag}-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok();
-        fs::create_dir_all(&dir).expect("mkdir");
-        dir.canonicalize().expect("canonical")
+    fn scratch(tag: &str) -> crate::scratch::Scratch {
+        crate::scratch::Scratch::temp(&format!("tops-meta-{tag}")).expect("scratch")
     }
 
     #[test]
@@ -1155,9 +1152,8 @@ mod tests {
 
     /// A real crate at `tag`, with `manifest`, so `cargo metadata` answers for
     /// it the way it does for an adopter.
-    fn crate_at(tag: &str, manifest: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-g3-{tag}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
+    fn crate_at(tag: &str, manifest: &str) -> crate::scratch::Scratch {
+        let dir = crate::scratch::Scratch::temp(&format!("cargo-tops-g3-{tag}")).expect("scratch");
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("Cargo.toml"), manifest).expect("manifest");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -1168,7 +1164,7 @@ mod tests {
         format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")
     }
 
-    fn merged(tag: &str, manifest: &str) -> (PathBuf, super::MergeReport) {
+    fn merged(tag: &str, manifest: &str) -> (crate::scratch::Scratch, super::MergeReport) {
         let dir = crate_at(tag, manifest);
         let report = merged_into(&dir, "library-core");
         (dir, report)
@@ -1301,9 +1297,8 @@ mod tests {
     }
     /// A real workspace at `tag`: the root manifest and one crate per
     /// `(path, body)`, so `cargo metadata` answers for it.
-    fn workspace_at(tag: &str, root: &str, members: &[(&str, &str)]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-g3-{tag}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
+    fn workspace_at(tag: &str, root: &str, members: &[(&str, &str)]) -> crate::scratch::Scratch {
+        let dir = crate::scratch::Scratch::temp(&format!("cargo-tops-g3-{tag}")).expect("scratch");
         fs::create_dir_all(&dir).expect("workspace dir");
         fs::write(dir.join("Cargo.toml"), root).expect("root manifest");
         if root.contains("[package]") {
@@ -1593,7 +1588,7 @@ mod tests {
 
     #[test]
     fn a_directory_with_no_manifest_has_nowhere_to_merge() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-g3-bare-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-g3-bare").expect("scratch");
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("dir");
         let report = merge_at(&dir, "library-core");

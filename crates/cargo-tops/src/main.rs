@@ -41,6 +41,7 @@ mod profile_data;
 mod profiles;
 mod schema;
 mod scope;
+mod scratch;
 mod skills;
 mod steps;
 mod strict_lints;
@@ -1388,11 +1389,8 @@ mod tests {
     }
     #[cfg(not(unix))]
     fn chmod(_path: &Path, _mode: u32) {}
-    fn test_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-{tag}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir).expect("dir");
-        dir
+    fn test_dir(tag: &str) -> crate::scratch::Scratch {
+        crate::scratch::Scratch::temp(&format!("cargo-tops-{tag}")).expect("scratch")
     }
     /// The targets an init run writes: protocol files at the root and below
     /// it, one two directories down, the merge's manifest, and the skills
@@ -1757,8 +1755,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_directory_swapped_for_a_link_after_the_walk_is_not_followed() {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-parent-swap-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-parent-swap").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -1828,8 +1825,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn create_new_refuses_a_name_that_is_taken_on_either_walk() {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-create-new-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-create-new").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -1864,8 +1860,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_or_a_file_where_a_directory_should_be_is_refused_by_either_walk() {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-walk-refuse-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-walk-refuse").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -1928,8 +1923,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_path_walk_makes_directories_and_reads_what_is_at_a_name() {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-path-walk-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-path-walk").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"

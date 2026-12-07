@@ -2,6 +2,10 @@
 //! byte-identical reruns, the Nushell minor refusal, `--base` and a broken build.
 //! Each test runs the template script against a copy of the fixture crate.
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +20,26 @@ fn script() -> PathBuf {
 
 fn fixture_src() -> PathBuf {
     manifest().join("tests/fixtures/style/crate")
+}
+
+/// A fixture root kept alive by its guard while a path inside it is used.
+struct Held {
+    _guard: support::scratch::Scratch,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Held {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Held {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }
 
 fn nu_bin() -> Option<PathBuf> {
@@ -57,14 +81,20 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// A fresh copy of the fixture crate in its own temp dir, plus a target dir.
-fn fresh(label: &str) -> (PathBuf, PathBuf) {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-style-{label}-{}", std::process::id()));
-    drop(fs::remove_dir_all(&root));
+fn fresh(label: &str) -> (Held, PathBuf) {
+    let guard =
+        support::scratch::Scratch::temp(&format!("cargo-tops-style-{label}")).expect("scratch");
+    let root = guard.0.clone();
     let dir = root.join("crate");
     copy_dir(&fixture_src(), &dir);
     fs::rename(dir.join("fixture-Cargo.toml"), dir.join("Cargo.toml")).expect("Cargo.toml");
-    (dir, root.join("target"))
+    (
+        Held {
+            _guard: guard,
+            path: dir,
+        },
+        root.join("target"),
+    )
 }
 
 /// Run `check` and return its stdout. The script exits 0 whenever it prints JSON.
@@ -389,22 +419,12 @@ fn base_keeps_only_findings_on_changed_lines() {
 
 /// A crate `cargo tops init` just made, committed, with one unstaged
 /// production `unwrap()`, and the line it landed on.
-fn init_crate_with_unwrap(label: &str) -> Option<(std::path::PathBuf, std::path::PathBuf, u64)> {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-style-{label}-{}", std::process::id()));
-    drop(fs::remove_dir_all(&root));
+fn init_crate_with_unwrap(label: &str) -> Option<(Held, std::path::PathBuf, u64)> {
+    let guard =
+        support::scratch::Scratch::temp(&format!("cargo-tops-style-{label}")).expect("scratch");
+    let root = guard.0.clone();
     let dir = root.join("crate");
-    fs::create_dir_all(dir.join("src")).expect("src");
-    fs::write(
-        dir.join("Cargo.toml"),
-        "[package]\nname = \"fresh\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(
-        dir.join("src/lib.rs"),
-        "/// Returns a constant.\npub fn constant() -> i32 {\n    1\n}\n",
-    )
-    .expect("lib");
+    write_fresh_crate(&dir);
     let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args([
             "init",
@@ -423,7 +443,29 @@ fn init_crate_with_unwrap(label: &str) -> Option<(std::path::PathBuf, std::path:
         String::from_utf8_lossy(&init.stderr)
     );
     let line = commit_and_unwrap(&dir);
-    Some((root, dir, line))
+    Some((
+        Held {
+            _guard: guard,
+            path: root,
+        },
+        dir,
+        line,
+    ))
+}
+
+/// A minimal crate for `init` to adopt.
+fn write_fresh_crate(dir: &Path) {
+    fs::create_dir_all(dir.join("src")).expect("src");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"fresh\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        dir.join("src/lib.rs"),
+        "/// Returns a constant.\npub fn constant() -> i32 {\n    1\n}\n",
+    )
+    .expect("lib");
 }
 
 /// Commits the crate, then adds one unstaged production `unwrap()`; returns
@@ -666,10 +708,10 @@ const SMALL_EDIT: &str =
     "//! Fixture.\n\n/// First.\npub fn first(v: &[i32]) -> i32 {\n    *v.first().unwrap()\n}\n";
 
 /// A small committed library in its own temp dir, plus a target dir.
-fn small(label: &str) -> (PathBuf, PathBuf) {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-style-{label}-{}", std::process::id()));
-    drop(fs::remove_dir_all(&root));
+fn small(label: &str) -> (Held, PathBuf) {
+    let guard =
+        support::scratch::Scratch::temp(&format!("cargo-tops-style-{label}")).expect("scratch");
+    let root = guard.0.clone();
     let dir = root.join("crate");
     let manifest = "[package]\nname = \"small\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
     put(&dir, "Cargo.toml", manifest);
@@ -678,7 +720,13 @@ fn small(label: &str) -> (PathBuf, PathBuf) {
     git(&dir, &["init", "-q"]);
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-qm", "base"]);
-    (dir, root.join("target"))
+    (
+        Held {
+            _guard: guard,
+            path: dir,
+        },
+        root.join("target"),
+    )
 }
 
 /// `(rule, file, line)` of every finding.

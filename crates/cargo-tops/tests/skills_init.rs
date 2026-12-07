@@ -18,6 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 const NAMES: &[&str] = &[
     "rust-tops-adopt",
     "rust-tops-gate",
@@ -65,14 +69,9 @@ fn workspace() -> PathBuf {
     manifest().join("../..")
 }
 
-fn run_init(label: &str, extra: &[&str]) -> (PathBuf, String, String, bool) {
+fn run_init(label: &str, extra: &[&str]) -> (support::scratch::Scratch, String, String, bool) {
     let dir =
-        std::env::temp_dir().join(format!("cargo-tops-skills-{label}-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
+        support::scratch::Scratch::temp(&format!("cargo-tops-skills-{label}")).expect("scratch");
     // A package, so `init` reads it and prints no default-value notes.
     fs::create_dir_all(dir.join("src")).expect("mkdir src");
     fs::write(
@@ -90,7 +89,7 @@ fn run_init(label: &str, extra: &[&str]) -> (PathBuf, String, String, bool) {
             "golden-crate",
             "--path",
         ])
-        .arg(&dir)
+        .arg(&*dir)
         .args(extra)
         .output()
         .expect("spawn cargo-tops init");
@@ -166,7 +165,7 @@ fn init_skills_skips_existing_copies() {
             "golden-crate",
             "--path",
         ])
-        .arg(&dir)
+        .arg(&*dir)
         .arg("--skills")
         .output()
         .expect("second init");
@@ -367,12 +366,7 @@ fn nu_scripts_honor_the_envelope_when_nu_is_installed() {
 
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn smoke_gate(nu: &Path) {
-    let root = std::env::temp_dir().join(format!("cargo-tops-nu-gate-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    let root = support::scratch::Scratch::temp("cargo-tops-nu-gate").expect("scratch");
     let bin = root.join("bin");
     let target = root.join("target");
     fs::create_dir_all(&bin).unwrap();
@@ -780,12 +774,7 @@ fn smoke_real_report(nu: &Path) {
 
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn smoke_adopt(nu: &Path) {
-    let root = std::env::temp_dir().join(format!("cargo-tops-nu-adopt-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    let root = support::scratch::Scratch::temp("cargo-tops-nu-adopt").expect("scratch");
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(
@@ -842,12 +831,7 @@ fn smoke_adopt(nu: &Path) {
 
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn smoke_review(nu: &Path) {
-    let root = std::env::temp_dir().join(format!("cargo-tops-nu-review-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    let root = support::scratch::Scratch::temp("cargo-tops-nu-review").expect("scratch");
     fs::create_dir_all(&root).unwrap();
     let git = |args: &[&str]| {
         let out = Command::new("git")

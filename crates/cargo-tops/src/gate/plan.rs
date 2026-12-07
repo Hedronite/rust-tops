@@ -776,11 +776,11 @@ mod tests {
 
     #[test]
     fn the_lock_is_read_only_when_a_running_layer_needs_a_pinned_tool() {
-        let dir = std::env::temp_dir().join(format!(
-            "cargo-tops-plan-lock-{}-{:?}",
-            std::process::id(),
+        let dir = crate::scratch::Scratch::temp(&format!(
+            "cargo-tops-plan-lock-{:?}",
             std::thread::current().id()
-        ));
+        ))
+        .expect("scratch");
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(dir.join("rust-tops.lock"), "[tools\n").expect("write lock");
         // No tool of a layer that needs none, and a layer that runs nothing,

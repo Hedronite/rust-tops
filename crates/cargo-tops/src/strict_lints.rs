@@ -578,7 +578,7 @@ mod tests {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("tops-lint-known-{}-{call}", std::process::id()));
+            crate::scratch::Scratch::temp(&format!("tops-lint-known-{call}")).expect("scratch");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let manifest =
             "[package]\nname = \"tops-lint-known\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
@@ -679,7 +679,7 @@ mod tests {
     /// `-W` for every lint-kind catalog check, which reaches lints in neither
     /// the table nor `clippy::all`.
     fn run_probe(source: &str, catalog_checks: &[String]) -> Vec<Diag> {
-        let dir = std::env::temp_dir().join(format!("tops-strict-probe-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("tops-strict-probe").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"

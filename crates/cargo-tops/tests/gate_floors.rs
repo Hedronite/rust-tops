@@ -12,6 +12,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+pub(crate) use support::scratch;
 
 use serde_json::{json, Value};
 
@@ -63,6 +64,7 @@ struct Fixture {
     repo: PathBuf,
     bin: PathBuf,
     reports: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -109,14 +111,15 @@ fn required(id: &str) -> bool {
 
 /// A library-core instance named `fixture` with only the `on` layers enabled.
 fn fixture_with(name: &str, on: &[&str]) -> Fixture {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-floors-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&root).ok();
+    let scratch =
+        support::scratch::Scratch::temp(&format!("cargo-tops-floors-{name}")).expect("scratch");
+    let root = scratch.0.clone();
     let fixture = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         reports: root.join("reports"),
         root,
+        _scratch: scratch,
     };
     init_core_fixture(&fixture);
     // `cargo metadata` is asked about a project with a manifest.

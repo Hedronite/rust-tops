@@ -12,29 +12,28 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+mod support {
+    pub(crate) mod scratch;
+}
+pub(crate) use support::scratch;
 
 struct Scratch {
     root: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let root = std::env::temp_dir().join(format!(
-            "cargo-tops-lock-{name}-{}-{}-{nanos}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        // A fresh name per test and per process: create_dir_all on the new
-        // path, and Drop removes only that path.
+        let guard =
+            support::scratch::Scratch::temp(&format!("cargo-tops-lock-{name}")).expect("scratch");
+        let root = guard.0.clone();
         fs::create_dir_all(root.join("bin")).expect("mkdir bin");
         fs::create_dir_all(root.join("repo")).expect("mkdir repo");
-        let scratch = Scratch { root };
+        let scratch = Scratch {
+            root,
+            _scratch: guard,
+        };
         scratch.script(
             "cargo",
             "#!/bin/sh\nsub=\"$1\"; shift\n# Cargo says exit 101 for a subcommand it does not have.\n[ -x \"${0%/*}/cargo-$sub\" ] || exit 101\nexec \"${0%/*}/cargo-$sub\" \"$@\"\n",

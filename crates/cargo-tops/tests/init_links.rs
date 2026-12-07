@@ -1,8 +1,12 @@
 //! Every relative link `init` writes resolves in the tree it wrote: `doctor`'s
 //! link check, run on real output, with and without the skills.
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 use serde_json::Value;
 
@@ -18,10 +22,12 @@ fn tops(dir: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 /// `init` into a fresh directory, then the `link` lines `doctor` reports.
-fn initialized(name: &str, extra: &[&str]) -> (PathBuf, Vec<String>, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("cargo-tops-links-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&dir).ok();
-    fs::create_dir_all(&dir).expect("mkdir");
+fn initialized(
+    name: &str,
+    extra: &[&str],
+) -> (support::scratch::Scratch, Vec<String>, Vec<String>) {
+    let dir =
+        support::scratch::Scratch::temp(&format!("cargo-tops-links-{name}")).expect("scratch");
     let mut args = vec!["init"];
     args.extend(extra);
     tops(&dir, &args);

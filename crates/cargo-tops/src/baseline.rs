@@ -671,7 +671,7 @@ fn over_cap_only(scores: BTreeMap<String, f64>, cap: Option<f64>) -> BTreeMap<St
         .collect()
 }
 
-fn write_v2(out: &Path, v2: &BaselineV2) -> Result<()> {
+pub(crate) fn write_v2(out: &Path, v2: &BaselineV2) -> Result<()> {
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -727,7 +727,7 @@ fn invalid_init_measured(verdict: &str, row: &Value) -> bool {
     verdict != "pass" && (verdict != "fail" || row.get("judged").is_none())
 }
 
-fn read_last_crap_scores(
+pub(crate) fn read_last_crap_scores(
     dir: &Path,
     cfg: &TopsConfig,
     report_dir: &Path,
@@ -745,7 +745,7 @@ fn read_last_crap_scores(
     aggregate_scores(&raw, dir, cfg)
 }
 
-fn read_last_coverage_debt(
+pub(crate) fn read_last_coverage_debt(
     dir: &Path,
     cfg: &TopsConfig,
     report_dir: &Path,
@@ -1872,7 +1872,7 @@ mod tests {
 
     #[test]
     fn aggregates_highest_score_filters_exempt_and_under_cap() {
-        let base = std::env::temp_dir().join(format!("cargo-tops-v2-unit-{}", std::process::id()));
+        let base = crate::scratch::Scratch::temp("cargo-tops-v2-unit").expect("scratch");
         let krate = base.join("crates/demo");
         std::fs::create_dir_all(krate.join("src")).expect("mkdir");
         std::fs::write(krate.join("Cargo.toml"), "[package]\nname = \"demo\"\n").expect("manifest");

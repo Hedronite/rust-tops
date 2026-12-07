@@ -1,18 +1,15 @@
 //! Suppression census integration (gate-artifacts end-to-end).
 use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 #[test]
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn cfg_attr_and_raw_strings_are_counted_once() {
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tops-supp-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::remove_dir_all(&dir).ok();
+    let dir = support::scratch::Scratch::temp("tops-supp").expect("scratch");
     fs::create_dir_all(dir.join("src")).expect("src");
     fs::write(
         dir.join("src/lib.rs"),
@@ -52,7 +49,7 @@ pub fn real() {}
     fs::write(report.join("clippy.jsonl"), format!("{line}\n")).expect("stream");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["gate-artifacts", "--path"])
-        .arg(&dir)
+        .arg(&*dir)
         .output()
         .expect("gate-artifacts");
     assert!(
@@ -72,13 +69,7 @@ pub fn real() {}
 #[test]
 #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn inner_allow_and_crap_exclude_are_counted() {
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tops-supp-inner-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::remove_dir_all(&dir).ok();
+    let dir = support::scratch::Scratch::temp("tops-supp-inner").expect("scratch");
     fs::create_dir_all(dir.join("src")).expect("src");
     fs::write(
         dir.join("src/lib.rs"),
@@ -108,7 +99,7 @@ fn inner_allow_and_crap_exclude_are_counted() {
     fs::write(report.join("clippy.jsonl"), "").expect("stream");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["gate-artifacts", "--path"])
-        .arg(&dir)
+        .arg(&*dir)
         .output()
         .expect("gate-artifacts");
     assert!(
@@ -123,15 +114,8 @@ fn inner_allow_and_crap_exclude_are_counted() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn a_short_block_comment_keeps_the_attribute_that_follows_it() {
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tops-supp-short-comment-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::remove_dir_all(&dir).ok();
+    let dir = support::scratch::Scratch::temp("tops-supp-short-comment").expect("scratch");
     fs::create_dir_all(dir.join("src")).expect("src");
     fs::write(
         dir.join("src/lib.rs"),
@@ -160,7 +144,7 @@ fn a_short_block_comment_keeps_the_attribute_that_follows_it() {
     fs::write(report.join("clippy.jsonl"), "").expect("stream");
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["gate-artifacts", "--path"])
-        .arg(&dir)
+        .arg(&*dir)
         .output()
         .expect("gate-artifacts");
     assert!(

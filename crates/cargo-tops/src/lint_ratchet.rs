@@ -411,7 +411,7 @@ mod tests {
             agent: None,
             exemptions: None,
         };
-        let dir = std::env::temp_dir().join(format!("lr-predicate-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-predicate").expect("scratch");
         assert!(super::use_cap_lints_warn(&cfg, &dir));
         cfg.enforce = Some(Enforce::Advisory);
         assert!(!super::use_cap_lints_warn(&cfg, &dir));
@@ -424,7 +424,7 @@ mod tests {
         use crate::scope::{crate_root, Scope};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lint-stream-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lint-stream").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -472,7 +472,7 @@ mod tests {
     fn advisory_counts_only_with_a_ledger_file() {
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-advisory-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-advisory").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("dir");
         let mut cfg = ratchet_cfg();
@@ -500,7 +500,7 @@ mod tests {
         use crate::scope::{crate_root, Scope};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-stream-dup-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-stream-dup").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -534,7 +534,7 @@ mod tests {
     fn read_ledger_rejects_invalid_json() {
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-read-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-read").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("lints.json");
@@ -556,7 +556,7 @@ mod tests {
         use crate::scope::{crate_root, Scope};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-bad-json-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-bad-json").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         let report = dir.join("target/rust-tops");
         fs::create_dir_all(&report).expect("report");
@@ -712,7 +712,7 @@ mod tests {
         use crate::scope::{crate_root, Scope};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-judge-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-judge").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -788,7 +788,7 @@ mod tests {
         use crate::scope::{crate_root, Scope};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-off-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-off").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         let report = dir.join("target/rust-tops");
@@ -845,9 +845,8 @@ mod tests {
     }
 
     /// A workspace of two members, `demo` in `a` and `other` in `b`, tracked.
-    fn two_members(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        std::fs::remove_dir_all(&root).ok();
+    fn two_members(name: &str) -> crate::scratch::Scratch {
+        let root = crate::scratch::Scratch::temp(name).expect("scratch");
         let write = |rel: &str, text: &str| {
             let path = root.join(rel);
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
@@ -899,7 +898,7 @@ mod tests {
     fn build_artifacts_turns_a_nonempty_stream_into_a_ledger() {
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-build-on-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-build-on").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -954,7 +953,7 @@ mod tests {
     fn build_artifacts_treats_missing_and_blank_stream_as_empty() {
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-build-stream-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-build-stream").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -995,7 +994,7 @@ mod tests {
     #[test]
     fn build_artifacts_warns_when_the_tree_is_no_work_tree() {
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("lr-no-work-tree-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-no-work-tree").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -1021,7 +1020,7 @@ mod tests {
     fn build_artifacts_noop_when_cap_lints_warn_is_off() {
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("lr-build-off-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-build-off").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("dir");
         let report = dir.join("target/rust-tops");
@@ -1214,7 +1213,7 @@ mod tests {
     fn test_example_and_excluded_files_still_count() {
         use crate::scope::{crate_root, Scope};
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("lr-targets-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-targets").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         for sub in ["src", "tests", "examples"] {
             fs::create_dir_all(dir.join(sub)).expect("dir");
@@ -1270,7 +1269,7 @@ mod tests {
     fn the_primary_span_names_the_file() {
         use crate::scope::{crate_root, Scope};
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("lr-primary-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-primary").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -1300,7 +1299,7 @@ mod tests {
     fn an_error_with_a_code_is_a_compile_failure() {
         use crate::scope::{crate_root, Scope};
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("lr-coded-error-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("lr-coded-error").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");

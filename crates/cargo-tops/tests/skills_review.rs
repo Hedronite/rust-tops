@@ -2,6 +2,10 @@
 //! the style findings to the review range, and `answers` checks the judgment IDs.
 //! Each test builds its own repo in a temp dir and runs the template scripts.
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,12 +73,8 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn temp(label: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-review-{label}-{}", std::process::id()));
-    drop(fs::remove_dir_all(&root));
-    fs::create_dir_all(&root).expect("mkdir");
-    root
+fn temp(label: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-review-{label}")).expect("scratch")
 }
 
 /// The two skill dirs side by side, as `init --skills` writes them.

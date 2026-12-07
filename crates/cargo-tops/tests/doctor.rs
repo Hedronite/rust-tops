@@ -8,12 +8,16 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 use serde_json::{json, Value};
 
 struct Scratch {
     root: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Scratch {
@@ -32,16 +36,15 @@ exec \"${0%/*}/cargo-$sub\" \"$@\"
 impl Scratch {
     /// A repo `doctor` has nothing to say against.
     fn clean(name: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "cargo-tops-doctor-{name}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::remove_dir_all(&root).ok();
+        let guard =
+            support::scratch::Scratch::temp(&format!("cargo-tops-doctor-{name}")).expect("scratch");
+        let root = guard.0.clone();
         fs::create_dir_all(root.join("bin")).expect("mkdir bin");
         fs::create_dir_all(root.join("repo")).expect("mkdir repo");
-        let scratch = Scratch { root };
+        let scratch = Scratch {
+            root,
+            _scratch: guard,
+        };
         scratch.script("cargo", CARGO_SHIM);
         scratch.tool("rustc", "rustc 1.99.1 (shim)");
         scratch.tool("cargo-nextest", "cargo-nextest 0.9.145");
@@ -847,7 +850,8 @@ fn a_toolchain_the_host_lacks_is_reported_and_nothing_is_installed() {
     );
     assert_eq!(
         fix_of(&doc, "rust-toolchain says 1.97.0"),
-        "run `rustup toolchain install 1.97.0 --component clippy,rustfmt`"
+        "run `rustup toolchain install 1.97.0 --component \
+         clippy,rustfmt,llvm-tools-preview`"
     );
     assert_eq!(written(), 0);
     // `lock --verify` and `lock --write` ask the same way.

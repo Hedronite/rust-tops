@@ -34,6 +34,11 @@ Protocol **1.6.0**: a dated `property` or `acceptance` exemption with an `exempt
 
 ### Fixed
 
+- `cargo tops adopt --resume` settles a second gate that failed only on coverage or CRAP: it keeps the lower coverage and the higher CRAP of the two gates, prints every metric that moved, and runs one confirmation gate; a second failure leaves no baseline.
+- `lock_honesty` reads `HEAD` with index-free git calls, so no gate rewrites `.git/index`.
+- `cargo tops doctor` names `llvm-tools-preview` in the rustup install line.
+- Gate steps run with stdin closed, so a tool prompt cannot hang a local gate.
+- Test and gate scratch directories are removed on drop, and each gate runs its steps with a per-run `TMPDIR` under the target directory.
 - ([#85](https://github.com/Hedronite/rust-tops/pull/85)) In a workspace member, the lint ratchet names clippy's files from the workspace root and counts only the member's own. Before, it counted the other members' diagnostics under keys no file had, and `cargo tops baseline --init` refused.
 - ([#83](https://github.com/Hedronite/rust-tops/pull/83)) `xtask sync` refuses a link swapped in mid-walk on macOS (`EINVAL`) the same way as one that was already there.
 

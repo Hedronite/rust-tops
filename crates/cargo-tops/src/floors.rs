@@ -648,7 +648,7 @@ mod tests {
         use crate::facts::{Outcome, Run};
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("floors-clippy-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("floors-clippy").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -798,7 +798,7 @@ mod tests {
         use std::collections::BTreeMap;
         use std::fs;
 
-        let dir = std::env::temp_dir().join(format!("floors-lint-ratchet-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("floors-lint-ratchet").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -968,7 +968,7 @@ mod tests {
         use crate::facts::{Outcome, Run};
         use std::fs;
         use std::process::Command;
-        let dir = std::env::temp_dir().join(format!("floors-floor-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("floors-floor").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -989,12 +989,12 @@ mod tests {
         .expect("baseline");
         Command::new("git")
             .args(["init", "-q"])
-            .arg(&dir)
+            .arg(&*dir)
             .status()
             .expect("git init");
         Command::new("git")
             .args(["-C"])
-            .arg(&dir)
+            .arg(&*dir)
             .args(["add", "."])
             .status()
             .expect("git add");
