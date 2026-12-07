@@ -6,9 +6,9 @@ and it adopts the protocol for its own code
 
 | Item | Value |
 | --- | --- |
-| Protocol version | `1.5.0` |
+| Protocol version | `1.6.0` |
 | Spec | [`PROTOCOL.md`](PROTOCOL.md) in this tree |
-| cargo-tops | built from this checkout (`cargo install --path crates/cargo-tops --locked`), package 0.6.0 |
+| cargo-tops | built from this checkout (`cargo install --path crates/cargo-tops --locked`), package 0.7.0 |
 | Enforcement | `enforce: ratchet` (PROTOCOL.md §2.3) |
 
 ## Crates and thresholds

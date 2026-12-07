@@ -1,6 +1,6 @@
 # Adopt the rust-tops floor
 
-Floor for a workspace that adopts protocol 1.5.0 with `cargo-tops` 0.6.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
+Floor for a workspace that adopts protocol 1.6.0 with `cargo-tops` 0.7.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
 
 ## Floor
 
@@ -55,10 +55,10 @@ Exit 0 is clean, 1 a repo finding, 2 a config or usage finding, 3 the environmen
 
 ## cargo-tops pin
 
-`cargo-tops` 0.6.0 is not a dependency inside the product repo. On the build host:
+`cargo-tops` 0.7.0 is not a dependency inside the product repo. On the build host:
 
 ```
-cargo install cargo-tops --version 0.6.0 --locked
+cargo install cargo-tops --version 0.7.0 --locked
 ```
 
 ## CI operating systems

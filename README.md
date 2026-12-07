@@ -42,18 +42,18 @@ Rust-TOPS (Rust Testing and Optimization Protocol Suite) is a protocol: a writte
 
 It is for Rust library and binary authors, and for the people who own their CI, who want one gate order: lint, tests, coverage, CRAP, mutation on the diff, then the extra layers the crate class names.
 
-`cargo-tops` 0.6.0 is the first release of protocol 1.5.0. Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1), which checks an adopting crate against the 53 laws in [`laws/NAMES`](laws/NAMES). For each law with a fact reader, `cargo tops` reads one fact from the crate's files or this gate run and picks a case, and judges it itself from the table the Lean spec writes. A `Refuse` fails the layer. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. The judge is part of `cargo-tops`, so the layer installs and fetches nothing.
+`cargo-tops` 0.6.0 was the first release of protocol 1.5.0. `cargo-tops` 0.7.0 is the first release of protocol 1.6.0, which adds dated `property` and `acceptance` exemptions for 1.6.0 instances and lets a workspace member read the nearest lock, toolchain file and workflows above it ([`PROTOCOL.md`](PROTOCOL.md) §9.5, §19, §14.5). Protocol 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory`, a Baseline v2 debt ledger of the functions over the CRAP cap and the coverage below its floors, written and checked by `cargo tops baseline` ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §16.1, §16.2), and a lint ratchet on top of the same ledger: clippy diagnostics by file and lint code, and a census of the crate's own suppressions ([`PROTOCOL.md`](PROTOCOL.md) §16.3). The same version has every instance that sets `enforce` held to the class-filtered strict lint table, and `cargo tops init` merges that table into the manifest ([`PROTOCOL.md`](PROTOCOL.md) §2.3, §5.7). Protocol 1.4.0 passes a layer only on evidence from the run: a resolved mutation base, a matching passed test for a credited layer, unexpired exemptions and pinned tool versions ([`PROTOCOL.md`](PROTOCOL.md) §8.3, §6.5.1, §19, §14.5). Protocol 1.3.0 fixes each layer's tier by its id and has `cargo tops check` hold an instance to its class ([`PROTOCOL.md`](PROTOCOL.md) §3, §4). Protocol 1.2.0 says how the CRAP thresholds apply to new and changed code, with a baseline ratchet for existing code, and how the gate judges the coverage floors ([`PROTOCOL.md`](PROTOCOL.md) §2.1, §7.5, §16). Protocol 1.1.0 added the `laws` layer ([`PROTOCOL.md`](PROTOCOL.md) §3.1), which checks an adopting crate against the 53 laws in [`laws/NAMES`](laws/NAMES). For each law with a fact reader, `cargo tops` reads one fact from the crate's files or this gate run and picks a case, and judges it itself from the table the Lean spec writes. A `Refuse` fails the layer. Fifteen of the 53 laws have fact readers. The other thirty-eight are reported `not-evaluated`, never as a pass. The judge is part of `cargo-tops`, so the layer installs and fetches nothing.
 
-This tree implements protocol 1.6.0, which is not in a release yet. In an instance that declares it, a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have ([`PROTOCOL.md`](PROTOCOL.md) §9.5, §19). A workspace member reads the lock, toolchain file and workflows above it when it has none (§14.5).
+This tree implements protocol 1.6.0. In an instance that declares it, a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have ([`PROTOCOL.md`](PROTOCOL.md) §9.5, §19). A workspace member reads the lock, toolchain file and workflows above it when it has none (§14.5).
 
 ## Pins
 
 | Plane | Pin | Where |
 | --- | --- | --- |
-| Protocol | 1.6.0, unreleased (`cargo-tops` 0.6.0 ships 1.5.0) | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.6.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0) (protocol 1.5.0). Previous tag [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) at commit `f968c0f`. |
+| Protocol | 1.6.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
+| Package | 0.7.0 | workspace [`Cargo.toml`](Cargo.toml). Current tag [`v0.7.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.7.0) (protocol 1.5.0). Previous tag [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) at commit `f968c0f`. |
 | This package | edition 2021, MSRV 1.99.1 | [`Cargo.toml`](Cargo.toml); the `msrv` job uses Rust 1.99.1. Compiling this package needs Rust 1.99.1, and Cargo stops on an older compiler before the build. |
-| Crate page | 0.6.0 | [crates.io/crates/cargo-tops](https://crates.io/crates/cargo-tops). A binary crate: `cargo install cargo-tops` |
+| Crate page | 0.7.0 | [crates.io/crates/cargo-tops](https://crates.io/crates/cargo-tops). A binary crate: `cargo install cargo-tops` |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) archive `lean-4.34.0-linux.tar.zst`, which the `lean-spec` check installs to run [`scripts/lean-spec-check.sh`](scripts/lean-spec-check.sh). An adopter needs no Lean. |
 
@@ -61,14 +61,14 @@ The tool lock is the version set used to evaluate gates. It is a different numbe
 
 ## Quick start
 
-`cargo-tops` 0.6.0 ships protocol 1.5.0, and the commands and files below are that protocol's, except where a part says it is not in a release yet: `doctor`, `adopt` and the 1.6.0 exemption. For those, build from this tree with `cargo install --path crates/cargo-tops --locked`. Compiling either needs Rust 1.99.1.
+`cargo-tops` 0.7.0 ships protocol 1.6.0, and the commands and files below are that protocol's, except where a part says it is not in a release yet: `doctor`, `adopt` and the 1.6.0 exemption. For those, build from this tree with `cargo install --path crates/cargo-tops --locked`. Compiling either needs Rust 1.99.1.
 
 ### Install the orchestrator
 
 The crate needs a license, a commit and, for `parser-codec`, a test with a `::` name segment starting with `property` (such as `property::roundtrip`), or the first `gate` also fails `static-lint`, `mutation` and `property`.
 
 ```bash
-cargo install cargo-tops --version 0.6.0 --locked
+cargo install cargo-tops --version 0.7.0 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate
 cargo tops check
 cargo tops gate             # fails: enforce is ratchet and there is no ledger yet
@@ -206,7 +206,7 @@ A record for one file, or one without a `symbol`, does not lift a row.
 
 ### Or copy the files
 
-Run these in your crate, with `kit` naming a checkout of the [`v0.6.0`](https://github.com/Hedronite/rust-tops/tree/v0.6.0) tag:
+Run these in your crate, with `kit` naming a checkout of the [`v0.7.0`](https://github.com/Hedronite/rust-tops/tree/v0.7.0) tag:
 
 ```bash
 kit=../rust-tops
@@ -353,7 +353,7 @@ The protocol cap for new human-authored code is CRAP 4. The cap for new code wri
 
 ## Status
 
-This tree is package **0.6.0** and protocol **1.6.0**, which no release ships yet. The current GitHub and crates.io release is [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0), the first to ship protocol 1.5.0 (see [`CHANGELOG.md`](CHANGELOG.md) `[0.6.0]`). The previous package release is [`v0.5.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.5.0) (`f968c0f`), which ships protocol 1.4.0.
+This tree is package **0.7.0** and protocol **1.6.0**. The current GitHub and crates.io release is [`v0.7.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.7.0), the first to ship protocol 1.6.0 (see [`CHANGELOG.md`](CHANGELOG.md) `[0.7.0]`). The previous package release is [`v0.6.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.6.0), the first to ship protocol 1.5.0.
 
 This repository's workflow runs format and Clippy, `cargo deny`, nextest, doc tests, an MSRV check on 1.99.1, the feature matrix above, a coverage job that fails when `lcov.info` or the CRAP JSON is empty, `cargo publish --dry-run`, actionlint over the workflows and the drop-ins, and nextest on macOS. `tops-gate` runs this repository's own `cargo tops gate`. `lean-spec` checks the Lean spec and the files it writes. A separate `release` workflow builds, attests and publishes a GitHub release when a `v*` tag is pushed. `law-diff` is a separate workflow that runs on pull requests, and the two Nix-TOPS gates are in `nix-tops`. The workspace lint `unsafe_code = "forbid"` applies to `cargo-tops` and both fixtures.
 
