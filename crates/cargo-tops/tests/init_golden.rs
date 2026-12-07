@@ -34,6 +34,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 const CLASSES: &[&str] = &[
     "library-core",
     "parser-codec",
@@ -83,14 +87,8 @@ fn write_crate(dir: &Path, manifest: &str) {
     fs::write(dir.join("src/lib.rs"), "// fixture\n").expect("write lib.rs");
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cargo-tops-init-{tag}-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
-    dir
+fn scratch(tag: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-init-{tag}")).expect("scratch")
 }
 
 /// `cargo-tops <args>`: status, stdout, stderr.
@@ -108,12 +106,12 @@ fn tops(args: &[&str], dir: &Path) -> (bool, String, String) {
     )
 }
 
-fn run_init(class: &str) -> (PathBuf, String) {
+fn run_init(class: &str) -> (support::scratch::Scratch, String) {
     let dir = scratch(class);
     write_crate(&dir, GOLDEN_MANIFEST);
     let output = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["init", "--class", class, "--name", "golden-crate", "--path"])
-        .arg(&dir)
+        .arg(&*dir)
         .output()
         .unwrap_or_else(|err| panic!("spawn cargo-tops init: {err}"));
     let stderr = String::from_utf8_lossy(&output.stderr);

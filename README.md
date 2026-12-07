@@ -130,6 +130,8 @@ The lock keeps the kit's tool pins, the versions the configs `adopt` writes are 
 
 `--resume` needs every instance, `rust-tops.lock` and `RUST-TOPS.md` tracked at `HEAD` and unchanged, and no baseline yet. It reads them as they are. For each member it runs the gate, `baseline --init` and the gate again. The first gate may fail only on what the ledger records (`static-lint`, `coverage`, `crap`); any other failure stops the run, keeps the files and leaves no ledger. When every gate is green it prints what each member is held to: layers, ledger counts and exemptions. Commit the ledgers it wrote.
 
+On a quiet host the second gate can measure slightly differently, so `--resume` settles a second gate that failed only on coverage or CRAP: it keeps the lower coverage and the higher CRAP of the two gates, prints every metric that moved, and runs one confirmation gate, and a second failure leaves no baseline.
+
 | Exit | Meaning |
 | --- | --- |
 | 0 | `--resume` with every gate green, or `--plan` |

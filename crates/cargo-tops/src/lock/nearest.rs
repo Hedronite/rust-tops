@@ -91,9 +91,8 @@ mod tests {
     use super::{declared_root, inherited};
 
     /// A fresh directory of its own with a `.git` at `repo` under it.
-    fn tree(name: &str, repo: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("nearest-{name}-{}", std::process::id()));
-        fs::remove_dir_all(&root).ok();
+    fn tree(name: &str, repo: &str) -> crate::scratch::Scratch {
+        let root = crate::scratch::Scratch::temp(&format!("nearest-{name}")).expect("scratch");
         fs::create_dir_all(root.join(repo).join(".git")).expect("mkdir");
         root
     }
@@ -116,13 +115,13 @@ mod tests {
             fs::write(root.join("Cargo.toml"), format!("{header}\n[bad\n")).expect("manifest");
             let found = declared_root(&root);
             fs::remove_dir_all(&root).ok();
-            assert_eq!(found, Some(root), "{header}");
+            assert_eq!(found, Some(root.to_path_buf()), "{header}");
         }
     }
 
     #[test]
     fn nothing_above_the_workspace_root_is_read() {
-        let outer = std::env::temp_dir().join(format!("nearest-top-{}", std::process::id()));
+        let outer = crate::scratch::Scratch::temp("nearest-top").expect("scratch");
         fs::remove_dir_all(&outer).ok();
         let root = outer.join("ws");
         let member = root.join("member");

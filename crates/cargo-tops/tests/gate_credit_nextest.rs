@@ -10,6 +10,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+pub(crate) use support::scratch;
 
 use serde_json::Value;
 
@@ -72,6 +73,7 @@ struct Fixture {
     root: PathBuf,
     repo: PathBuf,
     bin: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -92,12 +94,14 @@ fn stub(bin: &Path, name: &str, body: &str) {
 
 /// A real one-crate repo: coverage, `security-advisory` and `property` on.
 fn fixture(name: &str) -> Fixture {
-    let root = std::env::temp_dir().join(format!("cargo-tops-nx-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&root).ok();
+    let scratch =
+        support::scratch::Scratch::temp(&format!("cargo-tops-nx-{name}")).expect("scratch");
+    let root = scratch.0.clone();
     let fixture = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         root,
+        _scratch: scratch,
     };
     fs::create_dir_all(&fixture.bin).expect("mkdir");
     let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
@@ -113,25 +117,30 @@ fn fixture(name: &str) -> Fixture {
         .output()
         .expect("spawn init");
     assert!(init.status.success(), "init failed");
+    finish_fixture(&fixture);
+    fixture
+}
+
+/// The crate body, stubs, layers and empty ledger a gate test starts from.
+fn finish_fixture(fixture: &Fixture) {
     fs::write(
         fixture.repo.join("Cargo.toml"),
         "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .expect("write Cargo.toml");
     fs::create_dir_all(fixture.repo.join("src")).expect("mkdir src");
-    set_tests(&fixture, WITH_TEST);
+    set_tests(fixture, WITH_TEST);
     stub(&fixture.bin, "cargo", CARGO_STUB);
     support::stub_rustc(&fixture.bin);
     for plugin in ["cargo-llvm-cov", "cargo-deny"] {
         stub(&fixture.bin, plugin, "#!/bin/sh\nexit 0\n");
     }
-    enable_layers(&fixture, &[]);
+    enable_layers(fixture, &[]);
     fs::write(
         fixture.repo.join("rust-tops-baseline.json"),
         "{\n  \"version\": 2,\n  \"crate\": \"fixture\",\n  \"functions\": {}\n}\n",
     )
     .expect("write empty v2 baseline");
-    fixture
 }
 
 /// Coverage, `security-advisory` and `property` on, and `extra`; every other

@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn only_a_cargo_lock_that_was_not_there_is_removed_and_only_if_not_kept() {
-        let root = std::env::temp_dir().join(format!("cargo-tops-newlock-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-newlock").expect("scratch");
         std::fs::remove_dir_all(&root).ok();
         std::fs::create_dir_all(&root).expect("mkdir");
         let lock = root.join("Cargo.lock");

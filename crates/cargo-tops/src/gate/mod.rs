@@ -141,30 +141,10 @@ mod tests {
     use crate::steps::{self, Base, Kind, Step};
     use crate::{config, credit};
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::path::Path;
 
-    /// Unique per-test scratch directory cleaned up on Drop.
-    pub(super) struct Scratch(pub(super) PathBuf);
-
-    impl Scratch {
-        pub(super) fn new(name: &str) -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "cargo-tops-gate-{name}-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&dir).expect("mkdir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).ok();
-        }
-    }
+    /// The shared scratch directory, cleaned up on Drop.
+    pub(super) use crate::scratch::Scratch;
 
     fn layer(id: &str) -> config::Layer {
         serde_saphyr::from_str(&format!(

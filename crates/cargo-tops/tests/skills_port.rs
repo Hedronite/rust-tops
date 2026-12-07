@@ -10,6 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 use serde_json::Value;
 
 fn manifest() -> PathBuf {
@@ -59,17 +63,22 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A scratch copy of the port fixtures with its own target directory.
 struct Rig {
+    _scratch: support::scratch::Scratch,
     root: PathBuf,
     nu: PathBuf,
 }
 
 impl Rig {
     fn new(nu: PathBuf, label: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-port-{label}-{}", std::process::id()));
-        fs::remove_dir_all(&root).unwrap_or_default();
+        let guard =
+            support::scratch::Scratch::temp(&format!("cargo-tops-port-{label}")).expect("scratch");
+        let root = guard.0.clone();
         copy_tree(&manifest().join("tests/fixtures/port"), &root.join("port"));
-        Self { root, nu }
+        Self {
+            root,
+            nu,
+            _scratch: guard,
+        }
     }
 
     fn krate(&self, lang: &str) -> PathBuf {

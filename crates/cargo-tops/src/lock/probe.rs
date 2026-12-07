@@ -255,28 +255,7 @@ fn exit_words(status: ExitStatus) -> String {
 }
 
 #[cfg(test)]
-pub(super) struct Scratch(pub(super) std::path::PathBuf);
-
-#[cfg(test)]
-impl Scratch {
-    pub(super) fn new(name: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "cargo-tops-probe-{name}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        Self(dir)
-    }
-}
-
-#[cfg(test)]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
+pub(super) use crate::scratch::Scratch;
 
 #[cfg(test)]
 mod tests {

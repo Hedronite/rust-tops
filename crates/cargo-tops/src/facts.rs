@@ -591,17 +591,81 @@ fn fmt_is_tier0(ctx: &Ctx) -> Choice {
     fact(tier0 && fmt_check && in_ci, read)
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<(i32, String)> {
+/// git in `dir` with optional locks off: no read here refreshes or rewrites
+/// `.git/index`.
+fn read_git(dir: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
     let out = Command::new("git")
+        .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
         .args(args)
         .output()
         .ok()?;
-    Some((
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    ))
+    Some((out.status.code()?, out.stdout))
+}
+
+fn stdout_line(out: &[u8]) -> String {
+    String::from_utf8_lossy(out).trim().to_string()
+}
+
+/// The single stage-0 record of `git ls-files --stage -z`, as `(mode, sha)`.
+/// A merge conflict writes more than one stage and an untracked path writes
+/// none; both are not a single tracked file.
+fn stage_entry(out: &[u8]) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(out);
+    let mut records = text.split('\0').filter(|record| !record.is_empty());
+    let record = records.next()?;
+    if records.next().is_some() {
+        return None;
+    }
+    let (meta, _path) = record.split_once('\t')?;
+    let mut fields = meta.split(' ');
+    let mode = fields.next()?.to_string();
+    let sha = fields.next()?.to_string();
+    let stage = fields.next()?;
+    (stage == "0").then_some((mode, sha))
+}
+
+/// The single blob record of `git ls-tree -z HEAD -- <rel>`, as `(mode, sha)`.
+fn tree_entry(out: &[u8]) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(out);
+    let mut records = text.split('\0').filter(|record| !record.is_empty());
+    let record = records.next()?;
+    if records.next().is_some() {
+        return None;
+    }
+    let (meta, _path) = record.split_once('\t')?;
+    let mut fields = meta.split(' ');
+    let mode = fields.next()?.to_string();
+    if fields.next()? != "blob" {
+        return None;
+    }
+    let sha = fields.next()?.to_string();
+    Some((mode, sha))
+}
+
+/// Whether the working tree holds a regular file at `rel` whose executable
+/// bit agrees with `mode`. A symlink is never a regular file, even when its
+/// target hashes the same.
+fn worktree_matches(top: &Path, rel: &str, mode: &str) -> bool {
+    if mode != "100644" && mode != "100755" {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(top.join(rel)) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (mode == "100755") == (meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// H-23. The nearest `Cargo.lock` is tracked and still equals `HEAD` after
@@ -610,10 +674,10 @@ fn git(dir: &Path, args: &[&str]) -> Option<(i32, String)> {
 /// is tracked and equals `HEAD` too. No `rust-tops.lock` is no drift:
 /// `init` does not write one.
 fn lock_honesty(ctx: &Ctx) -> Choice {
-    let Some((0, top)) = git(ctx.dir, &["rev-parse", "--show-toplevel"]) else {
+    let Some((0, top)) = read_git(ctx.dir, &["rev-parse", "--show-toplevel"]) else {
         return not_evaluated_because("not a git work tree");
     };
-    let top = PathBuf::from(top.trim());
+    let top = PathBuf::from(stdout_line(&top));
     let dir = fs::canonicalize(ctx.dir).unwrap_or_else(|_| ctx.dir.to_path_buf());
     let lock = dir
         .ancestors()
@@ -638,18 +702,82 @@ fn lock_honesty(ctx: &Ctx) -> Choice {
         })
         .collect();
     for rel in read.clone() {
-        match git(&top, &["ls-files", "--error-unmatch", "--", &rel]) {
-            Some((0, _)) => {}
-            Some(_) => return fact(false, read),
-            None => return not_evaluated_because("git did not run"),
-        }
-        match git(&top, &["diff", "--quiet", "HEAD", "--", &rel]) {
-            Some((0, _)) => {}
-            Some((1, _)) => return fact(false, read),
-            _ => return not_evaluated_because("git diff HEAD did not answer (no commit yet?)"),
+        match honest_at(&top, &rel) {
+            Ok(true) => {}
+            Ok(false) => return fact(false, read),
+            Err(reason) => return not_evaluated_because(reason),
         }
     }
     fact(true, read)
+}
+
+/// Whether `rel` is tracked at `HEAD`, equals it in the index and the working
+/// tree, and is the same kind of file. `Err` is why git could not answer.
+fn honest_at(top: &Path, rel: &str) -> Result<bool, &'static str> {
+    let Some(index) = index_fact(top, rel)? else {
+        return Ok(false);
+    };
+    let Some(head) = head_fact(top, rel)? else {
+        return Ok(false);
+    };
+    let Some(work) = worktree_fact(top, rel)? else {
+        return Ok(false);
+    };
+    Ok(agrees(top, rel, &index, &head, &work))
+}
+
+/// The stage-0 `(mode, sha)` the index holds for `rel`, or `None` when it is
+/// not a single tracked file.
+fn index_fact(top: &Path, rel: &str) -> Result<Option<(String, String)>, &'static str> {
+    let Some((code, stage)) = read_git(top, &["ls-files", "--stage", "-z", "--", rel]) else {
+        return Err("git did not run");
+    };
+    Ok((code == 0).then(|| stage_entry(&stage)).flatten())
+}
+
+/// The `(mode, sha)` `HEAD` holds for `rel`, or `None` when it is absent.
+fn head_fact(top: &Path, rel: &str) -> Result<Option<(String, String)>, &'static str> {
+    let Some((code, _)) = read_git(top, &["rev-parse", "--verify", "-q", "HEAD"]) else {
+        return Err("git did not run");
+    };
+    if code != 0 {
+        return Err("git diff HEAD did not answer (no commit yet?)");
+    }
+    let at_head = format!("HEAD:./{rel}");
+    let Some((code, head)) = read_git(top, &["rev-parse", "--verify", "-q", &at_head]) else {
+        return Err("git did not run");
+    };
+    if code != 0 {
+        return Ok(None);
+    }
+    let head_sha = stdout_line(&head);
+    let Some((code, tree)) = read_git(top, &["ls-tree", "-z", "HEAD", "--", rel]) else {
+        return Err("git did not run");
+    };
+    let Some((head_mode, tree_sha)) = (code == 0).then(|| tree_entry(&tree)).flatten() else {
+        return Ok(None);
+    };
+    Ok((tree_sha == head_sha).then_some((head_mode, head_sha)))
+}
+
+/// The working tree's blob sha for `rel`, or `None` when it cannot be read.
+fn worktree_fact(top: &Path, rel: &str) -> Result<Option<String>, &'static str> {
+    let Some((code, object)) = read_git(top, &["hash-object", "--", rel]) else {
+        return Err("git did not run");
+    };
+    Ok((code == 0).then(|| stdout_line(&object)))
+}
+
+/// Whether the index, `HEAD` and the working tree name the same regular file
+/// with the same mode.
+fn agrees(
+    top: &Path,
+    rel: &str,
+    index: &(String, String),
+    head: &(String, String),
+    work: &str,
+) -> bool {
+    index.0 == head.0 && index.1 == head.1 && work == head.1 && worktree_matches(top, rel, &head.0)
 }
 
 /// H-24. Some workflow job is an MSRV job.
@@ -2124,7 +2252,7 @@ mod tests {
     }
     #[test]
     fn a_manifest_pedantic_group_is_not_a_quiet_run() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-h52-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-h52").expect("scratch");
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(
@@ -2145,7 +2273,7 @@ mod tests {
 
     #[test]
     fn a_manifest_deny_of_warnings_is_a_second_deny_site() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-h53-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-h53").expect("scratch");
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(
@@ -2239,8 +2367,7 @@ mod tests {
     #[test]
     fn crap_is_wired_only_to_a_fresh_lcov_from_a_passed_coverage_run() {
         let cfg = cfg();
-        let dir =
-            std::env::temp_dir().join(format!("cargo-tops-crap-wired-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-crap-wired").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -2276,7 +2403,7 @@ mod tests {
     #[test]
     fn an_absent_or_empty_artifact_refuses_the_laws_about_it() {
         let cfg = cfg();
-        let dir = std::env::temp_dir().join(format!("cargo-tops-record-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-record").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("mkdir");
         let runs = [
@@ -2825,7 +2952,7 @@ mod tests {
 
     /// `cargo clippy -- -W help` in a scratch crate, so no build lock is taken.
     fn pinned_clippy_help() -> Option<String> {
-        let dir = std::env::temp_dir().join(format!("tops-clippy-help-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("tops-clippy-help").expect("scratch");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(dir.join("src")).ok()?;
         std::fs::write(
@@ -2941,7 +3068,7 @@ mod tests {
     }
     #[test]
     fn config_files_are_read_from_the_home_and_every_ancestor() {
-        let base = std::env::temp_dir().join(format!("tops-config-walk-{}", std::process::id()));
+        let base = crate::scratch::Scratch::temp("tops-config-walk").expect("scratch");
         fs::remove_dir_all(&base).ok();
         let home = base.join("home");
         let root = base.join("ws");
@@ -2982,7 +3109,7 @@ mod tests {
         use crate::config::Enforce;
         use serde_json::json;
 
-        let dir = std::env::temp_dir().join(format!("tops-lint-exempt-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("tops-lint-exempt").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -3020,8 +3147,7 @@ mod tests {
         use crate::config::Enforce;
         use serde_json::json;
 
-        let dir =
-            std::env::temp_dir().join(format!("tops-lint-exempt-global-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("tops-lint-exempt-global").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -3098,7 +3224,7 @@ mod tests {
         clippy_extra: &str,
     ) -> Vec<String> {
         use crate::config::Enforce;
-        let dir = std::env::temp_dir().join(format!("tops-floor-{tag}-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp(&format!("tops-floor-{tag}")).expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -3148,7 +3274,7 @@ mod tests {
     /// rustflags line, and the floor problems it raises.
     fn floor_with_flags(tag: &str, rustflags: &str) -> Vec<String> {
         use crate::config::Enforce;
-        let dir = std::env::temp_dir().join(format!("tops-floor-{tag}-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp(&format!("tops-floor-{tag}")).expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::create_dir_all(dir.join(".cargo")).expect("cargo");
@@ -3224,7 +3350,7 @@ mod tests {
     fn cap_lints_allow_without_manifest_allow_still_trips() {
         use crate::config::Enforce;
 
-        let dir = std::env::temp_dir().join(format!("tops-cap-only-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("tops-cap-only").expect("scratch");
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(dir.join("src")).expect("src");
         fs::create_dir_all(dir.join(".cargo")).expect("cargo");
@@ -3247,6 +3373,182 @@ mod tests {
         assert!(
             problems.iter().any(|p| p.contains("clippy::")),
             "{problems:?}"
+        );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn git");
+        assert!(out.success(), "git {args:?}");
+    }
+
+    fn lock_fact(dir: &Path) -> Choice {
+        let cfg = cfg();
+        let ctx = Ctx {
+            dir,
+            ..ctx_with(&cfg, &[])
+        };
+        lock_honesty(&ctx)
+    }
+
+    fn honest(choice: &Choice) -> bool {
+        match choice {
+            Choice::Fact { met, .. } => *met,
+            Choice::NotEvaluated { reason, .. } => panic!("not evaluated: {reason}"),
+        }
+    }
+
+    fn index_bytes(dir: &Path) -> Vec<u8> {
+        fs::read(dir.join(".git/index")).expect("read .git/index")
+    }
+
+    fn committed_lock(label: &str) -> crate::scratch::Scratch {
+        let dir = crate::scratch::Scratch::temp(label).expect("scratch");
+        git(&dir, &["init", "-q"]);
+        fs::write(dir.join("Cargo.lock"), "version = 4\n").expect("write lock");
+        git(&dir, &["add", "Cargo.lock"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        dir
+    }
+
+    #[test]
+    fn lock_honesty_reads_a_clean_modified_and_staged_lock_without_rewriting_the_index() {
+        let dir = committed_lock("lock-reads");
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        fs::write(dir.join("Cargo.lock"), "version = 4\n").expect("same bytes, new mtime");
+        let before = index_bytes(&dir);
+        assert!(
+            honest(&lock_fact(&dir)),
+            "a lock whose stat cache is stale still equals HEAD"
+        );
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "a clean lock leaves .git/index byte-identical"
+        );
+
+        fs::write(dir.join("Cargo.lock"), "version = 5\n").expect("modify lock");
+        let before = index_bytes(&dir);
+        assert!(!honest(&lock_fact(&dir)), "a modified lock is drift");
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "a modified lock leaves .git/index byte-identical"
+        );
+
+        git(&dir, &["add", "Cargo.lock"]);
+        let before = index_bytes(&dir);
+        assert!(!honest(&lock_fact(&dir)), "a staged lock is drift");
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "a staged lock leaves .git/index byte-identical"
+        );
+    }
+
+    #[test]
+    fn lock_honesty_rejects_an_untracked_lock_and_an_unborn_head_is_not_evaluated() {
+        let untracked = crate::scratch::Scratch::temp("lock-untracked").expect("scratch");
+        git(&untracked, &["init", "-q"]);
+        fs::write(untracked.join("Cargo.lock"), "version = 4\n").expect("write lock");
+        assert!(
+            !honest(&lock_fact(&untracked)),
+            "an untracked lock is drift"
+        );
+
+        let unborn = crate::scratch::Scratch::temp("lock-unborn").expect("scratch");
+        git(&unborn, &["init", "-q"]);
+        fs::write(unborn.join("Cargo.lock"), "version = 4\n").expect("write lock");
+        git(&unborn, &["add", "Cargo.lock"]);
+        let before = index_bytes(&unborn);
+        match lock_fact(&unborn) {
+            Choice::NotEvaluated { reason, .. } => assert_eq!(
+                reason, "git diff HEAD did not answer (no commit yet?)",
+                "the unborn-HEAD reason is unchanged"
+            ),
+            Choice::Fact { met, .. } => panic!("unborn HEAD was a verdict ({met})"),
+        }
+        assert_eq!(
+            index_bytes(&unborn),
+            before,
+            "an unborn HEAD leaves .git/index byte-identical"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_honesty_rejects_an_exec_bit_or_file_kind_that_differs_from_head() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = committed_lock("lock-mode");
+        let lock = dir.join("Cargo.lock");
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let before = index_bytes(&dir);
+        assert!(!honest(&lock_fact(&dir)), "an exec bit change is drift");
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "an exec bit change leaves .git/index byte-identical"
+        );
+
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let same = dir.join("same.txt");
+        fs::write(&same, "version = 4\n").expect("write target");
+        fs::remove_file(&lock).expect("remove lock");
+        symlink(&same, &lock).expect("symlink lock");
+        assert!(
+            !honest(&lock_fact(&dir)),
+            "a symlink is not the regular file HEAD holds"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_lock_committed_with_its_bit_is_honest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::scratch::Scratch::temp("lock-exec-committed").expect("scratch");
+        git(&dir, &["init", "-q"]);
+        let lock = dir.join("Cargo.lock");
+        fs::write(&lock, "version = 4\n").expect("write lock");
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o755)).expect("chmod");
+        git(&dir, &["add", "Cargo.lock"]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        let before = index_bytes(&dir);
+        assert!(
+            honest(&lock_fact(&dir)),
+            "an executable lock committed with its bit is honest"
+        );
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "an executable lock leaves .git/index byte-identical"
+        );
+    }
+
+    #[test]
+    fn a_lock_added_to_the_index_but_not_at_head_is_drift() {
+        let dir = crate::scratch::Scratch::temp("lock-new-at-head").expect("scratch");
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        fs::write(dir.join("Cargo.lock"), "version = 4\n").expect("write lock");
+        git(&dir, &["add", "Cargo.lock"]);
+        let before = index_bytes(&dir);
+        assert!(
+            !honest(&lock_fact(&dir)),
+            "a lock the index has and HEAD does not is drift"
+        );
+        assert_eq!(
+            index_bytes(&dir),
+            before,
+            "a staged new lock leaves .git/index byte-identical"
         );
     }
 }

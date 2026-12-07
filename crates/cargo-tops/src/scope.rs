@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn production_files_are_under_the_root_and_not_excluded() {
-        let base = std::env::temp_dir().join(format!("cargo-tops-scope-{}", std::process::id()));
+        let base = crate::scratch::Scratch::temp("cargo-tops-scope").expect("scratch");
         let root = base.join("crates/tool");
         let files = [
             "crates/tool/src/main.rs",
@@ -264,9 +264,9 @@ mod tests {
             crate_dir.canonicalize().expect("crate dir")
         );
         assert_eq!(crate_root(&workspace, "no-such-package"), workspace);
-        let empty = std::env::temp_dir().join(format!("cargo-tops-noroot-{}", std::process::id()));
+        let empty = crate::scratch::Scratch::temp("cargo-tops-noroot").expect("scratch");
         fs::create_dir_all(&empty).expect("mkdir");
-        assert_eq!(crate_root(&empty, "cargo-tops"), empty);
+        assert_eq!(crate_root(&empty, "cargo-tops"), empty.to_path_buf());
         fs::remove_dir_all(&empty).expect("cleanup");
     }
 }

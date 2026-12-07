@@ -55,7 +55,7 @@ fn config_json(cfg: &TopsConfig) -> serde_json::Value {
 }
 
 fn load_yaml(label: &str, yaml: &str) -> TopsConfig {
-    let dir = std::env::temp_dir().join(format!("cargo-tops-parse-{label}-{}", std::process::id()));
+    let dir = crate::scratch::Scratch::temp(&format!("cargo-tops-parse-{label}")).expect("scratch");
     #[expect(
         clippy::let_underscore_must_use,
         reason = "already in this crate when the strict table was turned on"
@@ -390,7 +390,7 @@ fn strict_booleans_reject_yaml11_words_on_typed_bool() {
     for word in YAML11_BOOL_WORDS {
         let yaml = base.replace("enabled: true", &format!("enabled: {word}"));
         let dir =
-            std::env::temp_dir().join(format!("cargo-tops-bool-{word}-{}", std::process::id()));
+            crate::scratch::Scratch::temp(&format!("cargo-tops-bool-{word}")).expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"

@@ -10,6 +10,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+mod support {
+    pub(crate) mod scratch;
+}
+pub(crate) use support::scratch;
+
 fn real_cargo() -> &'static str {
     env!("CARGO")
 }
@@ -32,15 +37,11 @@ fn path_with_built_tops() -> OsString {
 
 /// A fresh directory that is removed when it drops, on every path out of the
 /// test. It holds the fixture crate and an empty `CARGO_HOME`.
-struct Scratch(PathBuf);
+struct Scratch(support::scratch::Scratch);
 
 impl Scratch {
     fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("cargo-tops-argv-{}-{nanos}", std::process::id()));
+        let dir = support::scratch::Scratch::temp("cargo-tops-argv").expect("scratch");
         fs::create_dir_all(dir.join("cargo-home")).expect("create the scratch directory");
         Self(dir)
     }
@@ -51,12 +52,6 @@ impl Scratch {
 
     fn root(&self) -> PathBuf {
         self.0.join("root")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
     }
 }
 

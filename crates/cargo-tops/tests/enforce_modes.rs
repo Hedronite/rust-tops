@@ -3,11 +3,11 @@
 #[path = "support/lints.rs"]
 mod lints;
 mod support;
+pub(crate) use support::scratch;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 
@@ -49,6 +49,7 @@ struct Fixture {
     repo: PathBuf,
     bin: PathBuf,
     reports: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -68,18 +69,15 @@ fn stub(bin: &Path, name: &str, body: &str) {
 }
 
 fn fixture(name: &str) -> Fixture {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "cargo-tops-enforce-{name}-{}-{seq}",
-        std::process::id()
-    ));
-    fs::remove_dir_all(&root).ok();
+    let scratch =
+        support::scratch::Scratch::temp(&format!("cargo-tops-enforce-{name}")).expect("scratch");
+    let root = scratch.0.clone();
     let f = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         reports: root.join("reports"),
         root,
+        _scratch: scratch,
     };
     init_fixture(&f);
     edit_yaml(&f, |doc| {

@@ -6,19 +6,21 @@
 #[path = "support/lints.rs"]
 mod lints;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
+
+mod support {
+    pub(crate) mod scratch;
+}
+pub(crate) use support::scratch;
 
 const GOLDEN: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/golden/init/library-core/rust-tops.yaml"
 );
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cargo-tops-tiers-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&dir).ok();
-    fs::create_dir_all(&dir).expect("mkdir");
-    dir
+fn scratch(name: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-tiers-{name}")).expect("scratch")
 }
 
 fn tops(command: &str, dir: &Path) -> Output {
@@ -39,7 +41,7 @@ fn text(out: &Output) -> String {
 }
 
 /// The golden instance with `from` replaced by `to`, written to a scratch dir.
-fn planted(name: &str, from: &str, to: &str) -> PathBuf {
+fn planted(name: &str, from: &str, to: &str) -> support::scratch::Scratch {
     let raw = fs::read_to_string(GOLDEN).expect("golden");
     assert!(raw.contains(from), "golden lost {from:?}");
     let dir = scratch(name);

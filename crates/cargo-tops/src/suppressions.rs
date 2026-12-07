@@ -429,20 +429,18 @@ fn count_crap_excludes(dir: &Path, map: &mut BTreeMap<String, u64>) -> Result<()
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
     use std::process::Command;
 
     use crate::scope::Scope;
 
     use super::{census, more_source_bytes, strip_comments_and_strings, tracked_rs_files};
 
-    fn git_fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("tops-supp-{name}-{}", std::process::id()));
-        fs::remove_dir_all(&root).ok();
+    fn git_fixture(name: &str, files: &[(&str, &str)]) -> crate::scratch::Scratch {
+        let root = crate::scratch::Scratch::temp(&format!("tops-supp-{name}")).expect("scratch");
         fs::create_dir_all(&root).expect("mkdir");
         Command::new("git")
             .args(["init", "-q"])
-            .arg(&root)
+            .arg(&*root)
             .status()
             .expect("git init");
         for (rel, body) in files {
@@ -453,14 +451,14 @@ mod tests {
             fs::write(&path, body).expect("write");
             Command::new("git")
                 .args(["-C"])
-                .arg(&root)
+                .arg(&*root)
                 .args(["add", rel])
                 .status()
                 .expect("git add");
         }
         Command::new("git")
             .args(["-C"])
-            .arg(&root)
+            .arg(&*root)
             .args(["commit", "-qm", "init", "--"])
             .status()
             .expect("git commit");
@@ -624,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_plain_directory_has_no_tracked_files() {
-        let root = std::env::temp_dir().join(format!("tops-supp-plain-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("tops-supp-plain").expect("scratch");
         fs::remove_dir_all(&root).ok();
         fs::create_dir_all(root.join("src")).expect("src");
         fs::write(root.join("src/lib.rs"), "#[allow(clippy::todo)]\n").expect("lib");

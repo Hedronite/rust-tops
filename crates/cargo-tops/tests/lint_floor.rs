@@ -2,21 +2,17 @@
 #[path = "support/lints.rs"]
 mod lints;
 
+mod support {
+    pub(crate) mod scratch;
+}
+pub(crate) use support::scratch;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn scratch(name: &str) -> PathBuf {
-    static SEQ: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tops-lint-floor-{name}-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::remove_dir_all(&dir).ok();
-    fs::create_dir_all(&dir).expect("mkdir");
-    dir
+fn scratch(name: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("tops-lint-floor-{name}")).expect("scratch")
 }
 
 fn write_min_repo_with_yaml(dir: &Path, yaml: &str, manifest_extra: &str) {
@@ -426,9 +422,9 @@ fn member_reads_the_workspace_root_table() {
     lints::write_strict_table(&root.join("m"));
     let member = root.join("m");
     let forms: Vec<(PathBuf, PathBuf)> = vec![
-        (root.clone(), member.clone()),
-        (root.clone(), PathBuf::from("m")),
-        (root.clone(), PathBuf::from("./m")),
+        (root.to_path_buf(), member.clone()),
+        (root.to_path_buf(), PathBuf::from("m")),
+        (root.to_path_buf(), PathBuf::from("./m")),
         (member.clone(), PathBuf::from(".")),
         (member.join("src"), PathBuf::from("..")),
         (member.join("src"), PathBuf::from("../../m")),
@@ -469,7 +465,7 @@ fn member_reads_the_workspace_root_table() {
     }
 }
 
-fn workspace_at(name: &str) -> (PathBuf, PathBuf) {
+fn workspace_at(name: &str) -> (support::scratch::Scratch, PathBuf) {
     let base = scratch(name);
     let ws = base.join("ws");
     let member = ws.join("m");
@@ -677,7 +673,7 @@ fn an_ancestor_cargo_config_lowering_trips_check() {
         let dir = if level == "root" {
             base.join("ws")
         } else {
-            base.clone()
+            base.to_path_buf()
         };
         write_rustflags(&dir, "clippy::unwrap_used");
         let out = tops_at(&["check"], &member, Path::new("."));
@@ -721,6 +717,17 @@ fn a_clean_ancestor_cargo_config_passes() {
     assert!(out.status.success(), "{}", text_of(&out));
 }
 
+/// Turn the workspace root's `unwrap_used` row from warn to allow.
+fn lower_unwrap_used(ws: &Path) {
+    let root = ws.join("Cargo.toml");
+    let root_manifest = fs::read_to_string(&root).expect("root manifest");
+    fs::write(
+        &root,
+        root_manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"allow\""),
+    )
+    .expect("allow");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_symlinked_member_path_gives_the_same_verdict() {
@@ -728,7 +735,10 @@ fn a_symlinked_member_path_gives_the_same_verdict() {
     let (base, member) = workspace_at("member-link");
     let link = base.join("link-out");
     symlink(&member, &link).expect("symlink");
-    let forms = [(base.clone(), link.clone()), (link, PathBuf::from("."))];
+    let forms = [
+        (base.to_path_buf(), link.clone()),
+        (link, PathBuf::from(".")),
+    ];
     for (cwd, path) in &forms {
         let out = tops_at(&["check"], cwd, path);
         assert!(
@@ -739,13 +749,7 @@ fn a_symlinked_member_path_gives_the_same_verdict() {
             text_of(&out)
         );
     }
-    let root = base.join("ws").join("Cargo.toml");
-    let root_manifest = fs::read_to_string(&root).expect("root manifest");
-    fs::write(
-        &root,
-        root_manifest.replace("unwrap_used = \"warn\"", "unwrap_used = \"allow\""),
-    )
-    .expect("allow");
+    lower_unwrap_used(&base.join("ws"));
     for (cwd, path) in &forms {
         let out = tops_at(&["check"], cwd, path);
         assert_eq!(

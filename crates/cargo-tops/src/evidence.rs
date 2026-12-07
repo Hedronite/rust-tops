@@ -438,33 +438,19 @@ mod tests {
         );
     }
 
-    /// A scratch directory removed on drop. It removes only what it made.
+    /// A scratch directory removed on drop.
     mod tempdir {
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
 
-        pub(super) struct Dir(PathBuf);
+        pub(super) struct Dir(crate::scratch::Scratch);
 
         impl Dir {
             pub(super) fn new() -> Self {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                static N: AtomicUsize = AtomicUsize::new(0);
-                let path = std::env::temp_dir().join(format!(
-                    "rt-evidence-{}-{}",
-                    std::process::id(),
-                    N.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
+                Self(crate::scratch::Scratch::new("rt-evidence"))
             }
 
             pub(super) fn path(&self) -> &Path {
                 &self.0
-            }
-        }
-
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).ok();
             }
         }
     }

@@ -6,7 +6,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod support {
+    pub(crate) mod scratch;
+}
 
 use serde_json::{json, Value};
 
@@ -66,6 +69,7 @@ struct Fixture {
     /// Holds the workspace and, beside it, the stubs and the home.
     base: PathBuf,
     root: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -102,18 +106,18 @@ fn manifest(name: &str, rest: &str) -> String {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let base = std::env::temp_dir().join(format!(
-            "cargo-tops-adopt-{name}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::remove_dir_all(&base).ok();
+        let scratch =
+            support::scratch::Scratch::temp(&format!("cargo-tops-adopt-{name}")).expect("scratch");
+        let base = scratch.0.clone();
         let root = base.join("ws");
         for dir in [&root, &base.join("bin"), &base.join("home")] {
             fs::create_dir_all(dir).expect("mkdir");
         }
-        let fixture = Fixture { base, root };
+        let fixture = Fixture {
+            base,
+            root,
+            _scratch: scratch,
+        };
         fixture.stubs();
         fixture.listing(&["property_ok", "acceptance_ok"]);
         fixture.write("Cargo.toml", ROOT);
@@ -514,6 +518,112 @@ fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
         "{out}"
     );
     assert!(fixture.root.join("crates/core/rust-tops.yaml").exists());
+    assert_eq!(ledgers(&fixture), 0, "{out}");
+}
+
+/// A gate stub that copies `coverage.<n>.json` for the n-th gate of the
+/// member, so one member's measurement can drift between gates.
+fn drift_stub() -> String {
+    CARGO_STUB.replace(
+        "      name=$(basename \"$arg\")\n      if [ -f \"$here/$name\" ]; then cp \"$here/$name\" \"$arg\"; else printf 'lcov\\n' > \"$arg\"; fi",
+        r#"      name=$(basename "$arg")
+      gen=1
+      if [ "$name" = coverage.json ]; then
+        gen=$(( $(cat .rt-gen 2>/dev/null || echo 0) + 1 ))
+        echo "$gen" > .rt-gen
+      elif [ -f .rt-gen ]; then
+        gen=$(cat .rt-gen)
+      fi
+      alt="$here/${name%.json}.$gen.json"
+      if [ -f "$alt" ]; then cp "$alt" "$arg"; elif [ -f "$here/$name" ]; then cp "$here/$name" "$arg"; else printf 'lcov\\n' > "$arg"; fi"#,
+    )
+}
+
+fn coverage_report(covered: u64) -> String {
+    let summary = json!({"covered": covered, "count": 100});
+    json!({"type": "llvm.coverage.json.export", "data": [{"files": [
+        {"filename": "src/lib.rs", "summary": {"lines": summary, "regions": summary}}]}]})
+    .to_string()
+}
+
+fn crap_report(entries: &[(&str, f64)]) -> String {
+    let entries: Vec<Value> = entries
+        .iter()
+        .map(|(function, crap)| json!({"file": "src/lib.rs", "function": function, "crap": crap}))
+        .collect();
+    json!({"version": "0.9.0", "entries": entries}).to_string()
+}
+
+#[test]
+fn a_second_gate_that_drifted_on_coverage_settles_and_confirms() {
+    let fixture = Fixture::new("settle");
+    fixture.stub("cargo", &drift_stub());
+    fixture.report("coverage.1.json", &coverage_report(100));
+    fixture.report("coverage.2.json", &coverage_report(94));
+    fixture.report("coverage.3.json", &coverage_report(94));
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("quiet host"), "{out}");
+    assert!(out.contains("coverage.crate_line"), "{out}");
+    assert!(out.contains("94.00"), "{out}");
+    assert_eq!(ledgers(&fixture), 5, "{out}");
+    let ledger = fixture.read("crates/core/rust-tops-baseline.json");
+    assert!(ledger.contains("\"crate_line\": 94.0"), "{ledger}");
+}
+
+#[test]
+fn a_second_gate_that_drifted_on_crap_settles_and_confirms() {
+    let fixture = Fixture::new("settle-crap");
+    fixture.stub("cargo", &drift_stub());
+    for n in 1..=3 {
+        fixture.report(&format!("coverage.{n}.json"), &coverage_report(100));
+    }
+    fixture.report("crap.1.json", &crap_report(&[]));
+    fixture.report("crap.2.json", &crap_report(&[("f", 6.5)]));
+    fixture.report("crap.3.json", &crap_report(&[("f", 6.5)]));
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("crap src/lib.rs::f"), "{out}");
+    assert_eq!(ledgers(&fixture), 5, "{out}");
+    let ledger = fixture.read("crates/core/rust-tops-baseline.json");
+    assert!(ledger.contains("\"src/lib.rs::f\": 6.5"), "{ledger}");
+}
+
+#[test]
+fn a_second_gate_that_failed_on_a_non_debt_layer_never_settles() {
+    let fixture = Fixture::new("no-settle");
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "prev=\n",
+            "if [ \"$1\" = deny ]; then case \"$PWD\" in */crates/core) \
+             [ -f rust-tops-baseline.json ] && exit 1 ;; esac; fi\nprev=\n",
+        ),
+    );
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(!out.contains("quiet host"), "{out}");
+    assert_eq!(ledgers(&fixture), 0, "{out}");
+}
+
+#[test]
+fn a_confirmation_gate_that_still_drifts_stops_without_a_baseline() {
+    let fixture = Fixture::new("confirm-fail");
+    fixture.stub("cargo", &drift_stub());
+    fixture.report("coverage.1.json", &coverage_report(100));
+    fixture.report("coverage.2.json", &coverage_report(94));
+    fixture.report("coverage.3.json", &coverage_report(93));
+    fixture.written(&["--yes"]);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("confirmation gate still fails"), "{out}");
     assert_eq!(ledgers(&fixture), 0, "{out}");
 }
 

@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn the_workspace_root_is_read_from_the_same_metadata() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-root-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-root").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -629,7 +629,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join("src/lib.rs"), "// fixture\n").unwrap();
         let root = workspace_root(&dir).expect("cargo metadata");
-        assert_eq!(root, dir);
+        assert_eq!(root, dir.to_path_buf());
         assert_eq!(workspace_root(&dir.join("absent")), None);
         #[expect(
             clippy::let_underscore_must_use,
@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn metadata_target_reads_target_directory() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-meta-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-meta").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn report_dir_reuses_one_cargo_metadata_and_shares_the_artifact_dir() {
         let _lock = lock_target_env();
-        let dir = std::env::temp_dir().join(format!("cargo-tops-meta-once-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-meta-once").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -701,8 +701,7 @@ mod tests {
     #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
     fn a_second_project_on_the_same_thread_spawns_its_own_metadata() {
         let _lock = lock_target_env();
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-two-projects-{}", std::process::id()));
+        let root = crate::scratch::Scratch::temp("cargo-tops-two-projects").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -756,8 +755,7 @@ mod tests {
     #[test]
     fn a_second_gate_on_the_same_project_resolves_metadata_again() {
         let _lock = lock_target_env();
-        let dir =
-            std::env::temp_dir().join(format!("cargo-tops-second-gate-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-second-gate").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -797,8 +795,7 @@ mod tests {
     #[test]
     fn a_nonempty_cargo_target_dir_skips_metadata_and_moves_artifacts() {
         let _lock = lock_target_env();
-        let project =
-            std::env::temp_dir().join(format!("cargo-tops-env-target-{}", std::process::id()));
+        let project = crate::scratch::Scratch::temp("cargo-tops-env-target").expect("scratch");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "already in this crate when the strict table was turned on"
@@ -811,8 +808,7 @@ mod tests {
         )
         .unwrap();
         fs::write(project.join("src/lib.rs"), "// fixture\n").unwrap();
-        let outside =
-            std::env::temp_dir().join(format!("cargo-tops-outside-target-{}", std::process::id()));
+        let outside = crate::scratch::Scratch::temp("cargo-tops-outside-target").expect("scratch");
         let _env = EnvGuard::set("CARGO_TARGET_DIR", &outside.to_string_lossy());
         let before = META_SPAWNS.with(|count| count.get());
         let got = report_dir(&project);

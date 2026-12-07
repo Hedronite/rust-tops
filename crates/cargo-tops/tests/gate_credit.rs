@@ -13,6 +13,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+pub(crate) use support::scratch;
 
 use serde_json::{json, Value};
 
@@ -57,6 +58,7 @@ struct Fixture {
     repo: PathBuf,
     bin: PathBuf,
     reports: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -79,14 +81,15 @@ fn stub(bin: &Path, name: &str, body: &str) {
 /// protocol requires of the class, and `extra` on, and coverage's JUnit
 /// report `junit` (or none).
 fn fixture(name: &str, extra: &[&str], junit: Option<&str>) -> Fixture {
-    let root =
-        std::env::temp_dir().join(format!("cargo-tops-credit-{name}-{}", std::process::id()));
-    fs::remove_dir_all(&root).ok();
+    let scratch =
+        support::scratch::Scratch::temp(&format!("cargo-tops-credit-{name}")).expect("scratch");
+    let root = scratch.0.clone();
     let fixture = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         reports: root.join("reports"),
         root,
+        _scratch: scratch,
     };
     for dir in [&fixture.bin, &fixture.reports] {
         fs::create_dir_all(dir).expect("mkdir");

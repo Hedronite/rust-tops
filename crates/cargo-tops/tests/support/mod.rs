@@ -2,6 +2,8 @@
 use std::fs;
 use std::path::Path;
 
+pub(crate) mod scratch;
+
 /// A `rustc` that prints the toolchain pin `init` writes into `rust-tops.lock`,
 /// so a gate that asks the toolchain for its version never depends on which
 /// compiler the machine running the test has.

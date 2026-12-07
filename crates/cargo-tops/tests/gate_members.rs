@@ -7,6 +7,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+pub(crate) use support::scratch;
 
 use serde_json::{json, Value};
 
@@ -28,6 +29,7 @@ jobs:
 
 struct Workspace {
     root: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Workspace {
@@ -50,12 +52,13 @@ impl Workspace {
     /// lock whose pin is not the installed version, a toolchain file and a
     /// workflow.
     fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("cargo-tops-members-{name}-{}", std::process::id()));
-        fs::remove_dir_all(&root).ok();
+        let scratch = support::scratch::Scratch::temp(&format!("cargo-tops-members-{name}"))
+            .expect("scratch");
+        let root = scratch.0.clone();
         fs::create_dir_all(&root).expect("mkdir");
         let workspace = Self {
-            root: root.canonicalize().expect("canonical"),
+            root,
+            _scratch: scratch,
         };
         workspace.instance();
         let repo = workspace.repo();

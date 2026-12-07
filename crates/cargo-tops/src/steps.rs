@@ -1155,7 +1155,7 @@ mod base {
 
     #[test]
     fn a_line_is_what_a_successful_git_prints_and_nothing_else() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-git-line-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-git-line").expect("scratch");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).expect("mkdir");
         let git = |args: &[&str]| {

@@ -2,6 +2,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 #[test]
 fn baseline_schema_accepts_lints_and_suppressions_maps() {
     let schema = include_str!("../../../schema/baseline.schema.json");
@@ -21,8 +25,7 @@ fn baseline_schema_accepts_lints_and_suppressions_maps() {
 
 #[test]
 fn lints_json_roundtrip_sorted() {
-    let dir = std::env::temp_dir().join(format!("tops-lint-{}", std::process::id()));
-    fs::create_dir_all(&dir).expect("mkdir");
+    let dir = support::scratch::Scratch::temp("tops-lint").expect("scratch");
     let path = dir.join("lints.json");
     let map: BTreeMap<String, u64> = BTreeMap::from([("src/b.rs::clippy::todo".to_string(), 2)]);
     let text = serde_json::to_string_pretty(&map).expect("json");
@@ -30,5 +33,4 @@ fn lints_json_roundtrip_sorted() {
     let back: BTreeMap<String, u64> =
         serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("parse");
     assert_eq!(back, map);
-    fs::remove_dir_all(dir).ok();
 }

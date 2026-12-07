@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn the_lock_file_is_none_when_it_is_missing_and_an_error_when_it_cannot_be_read_as_pins() {
-        let dir = std::env::temp_dir().join(format!("cargo-tops-lockfile-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-lockfile").expect("scratch");
         std::fs::create_dir_all(&dir).expect("mkdir");
         let lock = dir.join(crate::TOOL_LOCK);
         assert_eq!(lock_file_pins(&dir).expect("no file"), None);

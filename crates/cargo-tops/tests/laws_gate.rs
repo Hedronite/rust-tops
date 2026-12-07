@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+pub(crate) use support::scratch;
 
 use sha2::Digest as _;
 
@@ -96,6 +97,7 @@ struct Fixture {
     repo: PathBuf,
     bin: PathBuf,
     home: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -131,17 +133,15 @@ fn init_fixture_laws(name: &str, class: &str) -> Fixture {
 }
 
 fn init_with(name: &str, class: &str, extra: &[&str]) -> Fixture {
-    let root = std::env::temp_dir().join(format!("cargo-tops-laws-{name}-{}", std::process::id()));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    let scratch =
+        support::scratch::Scratch::temp(&format!("cargo-tops-laws-{name}")).expect("scratch");
+    let root = scratch.0.clone();
     let fixture = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         home: root.join("home"),
         root,
+        _scratch: scratch,
     };
     for dir in [&fixture.bin, &fixture.home] {
         fs::create_dir_all(dir).unwrap_or_else(|err| panic!("mkdir {}: {err}", dir.display()));

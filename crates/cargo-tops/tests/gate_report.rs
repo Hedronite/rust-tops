@@ -11,6 +11,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+pub(crate) use support::scratch;
 
 use serde_json::{json, Value};
 
@@ -57,6 +58,7 @@ struct Fixture {
     root: PathBuf,
     repo: PathBuf,
     bin: PathBuf,
+    _scratch: support::scratch::Scratch,
 }
 
 impl Drop for Fixture {
@@ -77,21 +79,18 @@ fn stub(bin: &Path, name: &str, body: &str) {
 
 /// A library-core instance named `fixture` with only `static-lint` on: three
 /// commands, `fmt`, `clippy` and `deny`.
-fn unique_root(name: &str) -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "cargo-tops-report-{name}-{}-{seq}",
-        std::process::id()
-    ))
+fn unique_root(name: &str) -> support::scratch::Scratch {
+    support::scratch::Scratch::temp(&format!("cargo-tops-report-{name}")).expect("scratch")
 }
 
 fn fixture(name: &str) -> Fixture {
-    let root = unique_root(name);
+    let scratch = unique_root(name);
+    let root = scratch.0.clone();
     let fixture = Fixture {
         repo: root.join("repo"),
         bin: root.join("bin"),
         root,
+        _scratch: scratch,
     };
     fs::create_dir_all(&fixture.bin).expect("mkdir");
     let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
@@ -185,6 +184,42 @@ fn gate(fixture: &Fixture, args: &[&str], fail: Option<&str>) -> (Output, String
         String::from_utf8_lossy(&out.stderr)
     );
     (out, text)
+}
+
+#[test]
+fn every_gate_step_sees_a_per_run_tmpdir_that_is_removed() {
+    let fixture = fixture("tmpdir");
+    let seen = fixture.root.join("tmpdir-seen");
+    let body = CARGO_STUB.replace(
+        "if [ -n \"${CARGO_STUB_LOG:-}\" ]; then echo \"$*\" >> \"$CARGO_STUB_LOG\"; fi\n",
+        &format!(
+            "if [ -n \"${{CARGO_STUB_LOG:-}}\" ]; then echo \"$*\" >> \"$CARGO_STUB_LOG\"; fi\nprintf '%s' \"${{TMPDIR:-}}\" > {}\n",
+            seen.display()
+        ),
+    );
+    stub(&fixture.bin, "cargo", &body);
+
+    let (out, text) = gate(&fixture, &[], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let recorded = fs::read_to_string(&seen).expect("a step recorded TMPDIR");
+    let prefix = fixture.repo.join("target/rust-tops/tmp-");
+    assert!(
+        recorded.starts_with(&prefix.display().to_string()),
+        "{recorded} is not under {}",
+        prefix.display()
+    );
+    assert!(
+        !Path::new(&recorded).exists(),
+        "the per-run TMPDIR is removed on return: {recorded}"
+    );
+
+    let (out, text) = gate(&fixture, &[], Some("deny check"));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let recorded = fs::read_to_string(&seen).expect("a step recorded TMPDIR");
+    assert!(
+        !Path::new(&recorded).exists(),
+        "the per-run TMPDIR is removed after a failure too: {recorded}"
+    );
 }
 
 fn report_path(fixture: &Fixture) -> PathBuf {
