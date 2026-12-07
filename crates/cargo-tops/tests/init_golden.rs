@@ -24,8 +24,8 @@
 //! Re-recorded for the native laws judge: the `laws` layer names
 //! `runner: cargo-tops`, and `init --laws` writes no file of its own.
 //!
-//! Re-recorded for package 0.6.0: `RUST-TOPS.md` spec tag
-//! and `cargo-tops` install pin updated to `v0.6.0` / `0.6.0`.
+//! Re-recorded for package 0.7.0: `RUST-TOPS.md` spec tag
+//! and `cargo-tops` install pin updated to `v0.7.0` / `0.7.0`.
 //!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.

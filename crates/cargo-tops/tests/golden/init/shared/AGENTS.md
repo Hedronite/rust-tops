@@ -4,7 +4,7 @@ Goal: correct, dense, fast Rust.
 Production: fewest necessary lines that preserve named invariants and measured performance.
 Tests: as many as the contract needs. Never write tests by reading the implementation.
 
-Protocol 1.6.0. The text is [`PROTOCOL.md`](https://github.com/Hedronite/rust-tops/blob/v0.6.0/PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
+Protocol 1.6.0. The text is [`PROTOCOL.md`](https://github.com/Hedronite/rust-tops/blob/v0.7.0/PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
 The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still validates, and `gate` judges no law for it.
 
 ## Do this
@@ -16,7 +16,7 @@ The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still valida
 
 BeautifulRust is the style companion. The `rust-tops-style`, `rust-tops-review` and `rust-tops-port` skills distill its `rust-best-practices`, `rust-review` and `rust-port` at v1.5.0 (40db61c6fee84bd121cf288755f0e2f22a50e995) into one rule catalog, rewritten in our own words and credited in `NOTICE` (MIT). `rust-tops-review` also runs the style pass on the changed lines and checks that every judgment rule was answered. The gate review stays this protocol.
 
-`cargo tops init --class <class>` adopts the kit. It writes `rust-toolchain.toml` with `channel` set from `crate.msrv`, unless a toolchain file already applies to the crate. It writes the `laws` layer disabled, and `cargo tops init --laws` writes it enabled. Neither writes a law file: the laws are built into `cargo tops`. `cargo tops init --skills` also writes the agent skills, a one-line `CLAUDE.md` that imports this file, and [`docs/REVIEW.md`](https://github.com/Hedronite/rust-tops/blob/v0.6.0/docs/REVIEW.md).
+`cargo tops init --class <class>` adopts the kit. It writes `rust-toolchain.toml` with `channel` set from `crate.msrv`, unless a toolchain file already applies to the crate. It writes the `laws` layer disabled, and `cargo tops init --laws` writes it enabled. Neither writes a law file: the laws are built into `cargo tops`. `cargo tops init --skills` also writes the agent skills, a one-line `CLAUDE.md` that imports this file, and [`docs/REVIEW.md`](https://github.com/Hedronite/rust-tops/blob/v0.7.0/docs/REVIEW.md).
 
 `cargo tops doctor` reports the toolchain, tool pins, base ref and agent-file links, and writes nothing. Run it before the first gate, and when a gate stops on the environment (exit 3). It judges the tools the layers up to `--max-tier` (default 1) need, lists the other pins as info, and gives each finding a fix line. A workspace member with no `rust-tops.lock` of its own is held to the nearest one up to the workspace root. A toolchain the host lacks is reported, not installed. It exits 0, 1 (repo), 2 (config or usage) or 3 (environment); `--json` prints the same report as one object.
 
@@ -72,7 +72,7 @@ One restriction or pedantic lint may be enabled by name. `clippy::pedantic` and 
 
 ## Review
 
-The reviewer is a fresh agent that did not write the diff. Write the inputs before reading the implementation, run them, and review every fix commit again. High-risk changes (business rules, thresholds, scoring, pricing, or a validation gate) get a second reviewer on a different model. The full gate is [`docs/REVIEW.md`](https://github.com/Hedronite/rust-tops/blob/v0.6.0/docs/REVIEW.md). This does not change CRAP, coverage, or mutation gates.
+The reviewer is a fresh agent that did not write the diff. Write the inputs before reading the implementation, run them, and review every fix commit again. High-risk changes (business rules, thresholds, scoring, pricing, or a validation gate) get a second reviewer on a different model. The full gate is [`docs/REVIEW.md`](https://github.com/Hedronite/rust-tops/blob/v0.7.0/docs/REVIEW.md). This does not change CRAP, coverage, or mutation gates.
 
 ## Forbidden
 
@@ -104,4 +104,4 @@ The reviewer is a fresh agent that did not write the diff. Write the inputs befo
 - `not-evaluated` → the law was not checked. It is not a pass. Read `reason` in `report.json`. If the runner has no fact for that law, leave it. Do not encode it as `Allow`.
 - Tool missing → install it. `cargo-tops` does not vendor engines. A missing tool is a fail, not a skip.
 
-See [`POLICIES.md`](https://github.com/Hedronite/rust-tops/blob/v0.6.0/POLICIES.md) for the CI floor. A `Refuse` from an enabled `laws` layer fails the layer, and so the gate unless `enforce` says otherwise ([`PROTOCOL.md`](https://github.com/Hedronite/rust-tops/blob/v0.6.0/PROTOCOL.md) §2.3, §3.1, §22).
+See [`POLICIES.md`](https://github.com/Hedronite/rust-tops/blob/v0.7.0/POLICIES.md) for the CI floor. A `Refuse` from an enabled `laws` layer fails the layer, and so the gate unless `enforce` says otherwise ([`PROTOCOL.md`](https://github.com/Hedronite/rust-tops/blob/v0.7.0/PROTOCOL.md) §2.3, §3.1, §22).

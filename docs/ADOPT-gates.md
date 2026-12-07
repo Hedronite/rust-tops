@@ -1,6 +1,6 @@
 # Adopt the rust-tops floor
 
-Floor for a workspace that adopts protocol 1.5.0 with `cargo-tops` 0.6.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
+Floor for a workspace that adopts protocol 1.6.0 with `cargo-tops` 0.7.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
 
 ## Floor
 
@@ -30,7 +30,7 @@ One `rust-tops.yaml` per crate, protocol 1.5.0, beside that crate. The repo root
 
 ## Adopt with one command
 
-`cargo tops adopt` and `cargo tops doctor` are not in a release yet; build `cargo-tops` from the kit's tree to use them. `adopt` writes protocol 1.6.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. A repo that wants only the floor writes its instances as above.
+`cargo tops adopt` and `cargo tops doctor` ship in `cargo-tops` 0.7.0. `adopt` writes protocol 1.6.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. A repo that wants only the floor writes its instances as above.
 
 At the workspace root:
 
@@ -55,10 +55,10 @@ Exit 0 is clean, 1 a repo finding, 2 a config or usage finding, 3 the environmen
 
 ## cargo-tops pin
 
-`cargo-tops` 0.6.0 is not a dependency inside the product repo. On the build host:
+`cargo-tops` 0.7.0 is not a dependency inside the product repo. On the build host:
 
 ```
-cargo install cargo-tops --version 0.6.0 --locked
+cargo install cargo-tops --version 0.7.0 --locked
 ```
 
 ## CI operating systems

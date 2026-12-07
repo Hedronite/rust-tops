@@ -7,11 +7,15 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.6.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.6.0`, Cargo `0.6.0` |
+| Package | `cargo-tops` and git tag | `v0.7.0`, Cargo `0.7.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 is not released.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0.
 
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-07
+
+**Breaking 0.x minor.** `crap` with `coverage` off now fails; a workspace member with no `rust-tops.lock`, toolchain file or workflows now reads the nearest one up to the workspace root; and a 1.6.0 instance restricts `property` and `acceptance` exemptions to `path` `.` or `**` with no `symbol`.
 
 Protocol **1.6.0**: a dated `property` or `acceptance` exemption with an `exempt` verdict, for instances that declare 1.6.0 only, and a workspace member that reads the lock, toolchain file and workflows above it.
 
@@ -378,7 +382,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Hedronite/rust-tops/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Hedronite/rust-tops/compare/v0.3.0...v0.4.0
