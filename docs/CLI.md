@@ -279,7 +279,7 @@ A key is **judged** when a different value can change what `cargo tops check` or
 <!-- enforcement:end -->
 ## How it works
 
-Write the oracle from the contract, then the smallest production code that meets it. A test taken from the function body freezes current behavior, including bugs. Splitting a function only to lower its CRAP score violates the spec's scar-guard.
+Write the oracle from the contract, then the smallest production code that meets it. A test taken from the function body freezes current behavior, including bugs. Splitting a function only to lower its CRAP score violates the spec's scar guard.
 
 Order for a gated change, from [`PROTOCOL.md`](../PROTOCOL.md):
 
