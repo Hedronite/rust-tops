@@ -4,109 +4,126 @@
   <img src="docs/brand/rust-tops-banner.jpg" alt="Rust-TOPS product mark and wordmark" width="720" />
 </p>
 
-<p align="center"><strong>Testing and Optimization Protocol Suite for Rust — class-based gates, formally verified verdict laws, and an agent skills pack.</strong></p>
+<p align="center">
+  <strong>Rust Testing and Optimization Protocol Suite.</strong><br/>
+  One ratcheting CI gate, formally verified verdict laws, and a coding-agent skills pack — built on the Cargo tools you already run.
+</p>
 
 <p align="center">
   <a href="https://crates.io/crates/cargo-tops"><img alt="crates.io: cargo-tops" src="https://img.shields.io/crates/v/cargo-tops?style=flat-square&label=crates.io&labelColor=1A1A1A&color=B06038" /></a>
   <a href="https://github.com/Hedronite/rust-tops/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Hedronite/rust-tops?style=flat-square&label=release&labelColor=1A1A1A&color=C9A227" /></a>
   <a href="PROTOCOL.md"><img alt="Protocol 1.6.0" src="https://img.shields.io/badge/protocol-1.6.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="spec/README.md"><img alt="Lean 4.34.0" src="https://img.shields.io/badge/lean-4.34.0-B06038?style=flat-square&labelColor=1A1A1A" /></a>
+  <a href="#pins"><img alt="MSRV 1.99.1" src="https://img.shields.io/badge/msrv-1.99.1-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="LICENSE"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
+  <a href="https://github.com/Hedronite/rust-tops/actions/workflows/rust-tops.yml"><img alt="CI workflow: rust-tops" src="https://img.shields.io/github/actions/workflow/status/Hedronite/rust-tops/rust-tops.yml?branch=main&style=flat-square&label=ci&labelColor=1A1A1A" /></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#three-pillars">Three pillars</a> ·
-  <a href="#repository-map">Repository map</a> ·
-  <a href="#versions--pins">Pins</a> ·
-  <a href="docs/CLI.md">CLI reference</a> ·
-  <a href="PROTOCOL.md">Protocol</a>
+  <a href="#the-gate">The gate</a> ·
+  <a href="#formal-verification">Formal verification</a> ·
+  <a href="#agent-skills-pack">Skills pack</a> ·
+  <a href="#docs">Docs</a> ·
+  <a href="#pins">Pins</a>
 </p>
 
-## What is Rust-TOPS?
+---
 
-Rust-TOPS is a protocol suite for Rust projects: a written contract, per-class floors, and a thin `cargo-tops` orchestrator that wires the Cargo tools you already run — `fmt`, Clippy, `cargo-deny`, `nextest`, `llvm-cov`, `cargo-crap`, and `cargo-mutants` — into one deterministic, ratcheting CI gate.
+Rust-TOPS turns standard Cargo quality tools into **one deterministic CI gate** with clear rules per crate class, a **Lean 4–verified verdict model**, and a **portable skills pack** for coding agents.
 
-Adopt an existing repository incrementally with `enforce: ratchet`: the baseline ledger records today's debt, while strict coverage, CRAP, lint, and mutation floors apply to new and changed code.
-
-It ships with **Lean 4 formally verified verdict laws** — evaluated offline by `cargo-tops`, so adopters need no Lean at runtime — and a **portable coding-agent skills pack** installed with `cargo tops init --skills`.
+- **No tool lock-in:** `cargo-tops` orchestrates `rustfmt`, Clippy, `cargo-deny`, `nextest`, `cargo-llvm-cov`, `cargo-crap`, and `cargo-mutants` — it never replaces them.
+- **Adopt legacy repos without rewriting them:** `enforce: ratchet` records existing coverage, CRAP, lint, and suppression debt into a baseline ledger so legacy code cannot get worse while every new or changed function meets strict floors.
+- **No silent passes:** Missing tools, stale artifacts, expired exemptions, and unverified locks fail closed.
 
 ## Quick start
 
-Install the orchestrator (Rust 1.99.1):
+Requires **Rust 1.99.1** to compile `cargo-tops`.
 
 ```bash
 cargo install cargo-tops --version 0.7.0 --locked
 ```
 
-Adopt a workspace in three steps:
+**Adopt an existing Cargo workspace** (two steps, so `rust-tops.lock` is tracked before the first gate):
 
 ```bash
-cargo tops adopt --yes --owner <team>   # writes the files and stops
-git add -- <the files it lists> && git commit -m "Adopt Rust-TOPS"
-cargo tops adopt --resume               # gate, baseline --init, gate
+cargo tops adopt --yes --owner your-team   # writes configs, prints files to commit
+git add ... && git commit -m "Adopt Rust-TOPS"
+cargo tops adopt --resume                  # gates every member & writes baselines
 ```
 
-Adopt a single crate:
+**Or initialize a single crate:**
 
 ```bash
-cargo tops init --class library-core
-cargo tops check
-cargo tops gate              # fails until a ledger exists under ratchet
-cargo tops baseline --init
-cargo tops gate
+cargo tops init --class library-core       # add --laws for laws layer, --skills for agent skills
+cargo tops doctor                          # check toolchain, tool pins, base ref, links
+cargo tops gate                            # runs the gate (fails before baseline exists)
+cargo tops baseline --init && cargo tops gate
 ```
 
-Full `adopt`, `doctor`, `baseline`, `lock`, manual drop-in, and Nix instructions are in [`docs/CLI.md`](docs/CLI.md).
+Full command flags, exit codes, exemptions, manual drop-in setup, and Nix overlay usage live in [`docs/CLI.md`](docs/CLI.md).
 
-## Three pillars
+## The gate
 
-### Testing and optimization gates
+`cargo tops gate` runs enabled layers in one fixed order and writes a machine-readable report to `<target>/rust-tops/report.json`:
 
-`cargo tops gate` runs a fixed order and judges the reports: format, Clippy and `cargo-deny`; `nextest` and doctests; coverage; CRAP; mutation limited to the diff; then the protocol laws.
+1. **Static lint & advisories** — `cargo fmt --check`, Clippy (strict class lint table under `ratchet`), `cargo deny check`.
+2. **Tests** — `cargo nextest` (`ci` profile) and `cargo test --doc`.
+3. **Coverage** — `cargo llvm-cov` (line & region floors per crate and per file; empty LCOV fails).
+4. **Complexity risk (CRAP)** — `cargo crap` against the run's LCOV (new code capped at CRAP ≤ 6 for agents, ≤ 4 for humans).
+5. **Diff mutation** — `cargo mutants --in-diff` against the merge base (zero unexplained survivors).
+6. **Protocol laws** — judged in-process by `cargo-tops` from the Lean-generated law table.
 
-- **Eight crate classes** — `library-core`, `library-util`, `parser-codec`, `binary-cli`, `no-std-embedded`, `unsafe-kernel`, `ffi-bridge`, and `workspace-root`.
-- **Three enforcement modes** — `hard`, `ratchet`, and `advisory` — with Baseline v2 ledgers for coverage, CRAP, lint, and suppression debt.
-- **`cargo tops doctor`** reports toolchain, lock, tool-version, base-ref, and broken-link findings without writing anything.
+Each crate declares a **class** (`library-core`, `library-util`, `parser-codec`, `binary-cli`, `no-std-embedded`, `unsafe-kernel`, `ffi-bridge`, or `workspace-root`) and an **enforcement mode** (`ratchet`, `hard`, or `advisory`) in `rust-tops.yaml`. Run `cargo tops doctor` anytime to diagnose missing tools, mismatched pins, or broken doc links without modifying the repo.
 
-### Formal verification
+## Formal verification
 
-The core verdict rules and 53 protocol laws (`H-01`–`H-53`) are specified and proved in Lean 4 under [`spec/`](spec/). `cargo-tops` evaluates the generated law table offline: 15 laws have Rust fact readers; the remaining 38 report `not-evaluated`, never a false pass.
+The core verdict rules and all **53 protocol laws** (`H-01`–`H-53`) are specified and proven in **Lean 4** ([`spec/`](spec/), checked in CI with zero `sorry` and standard axioms only).
 
-### Agent skills pack
+`spec/Gen.lean` generates the law verdict table ([`conformance/laws.json`](conformance/laws.json)) and core conformance corpus ([`conformance/tops_core.json`](conformance/tops_core.json)), which `cargo-tops` embeds directly. Adopters need **no Lean install and no network access** to evaluate laws. Today, **15 of 53 laws** have Rust fact readers; the remaining 38 report `not-evaluated` and are never counted as a pass.
 
-`cargo tops init --skills` installs five portable skills — `rust-tops-adopt`, `rust-tops-gate`, `rust-tops-review`, `rust-tops-style`, and `rust-tops-port` — plus `AGENTS.md`, `CLAUDE.md`, and the review guidance in [`docs/REVIEW.md`](docs/REVIEW.md). The pack distills BeautifulRust v1.5.0, credited in [`NOTICE`](NOTICE), and installs regular files under `.agents/`, `.claude/`, `.cursor/`, and `.grok/`.
+## Agent skills pack
 
-Nushell 0.108.0 is required by the style and review skills. Install it with `cargo install nu --locked --version 0.108.0`, or download the [0.108.0 release](https://github.com/nushell/nushell/releases/tag/0.108.0).
+Run `cargo tops init --skills` to install `AGENTS.md`, `CLAUDE.md`, [`docs/REVIEW.md`](docs/REVIEW.md), and five portable skills across `.agents/`, `.claude/`, `.cursor/`, and `.grok/` (distilled from BeautifulRust v1.5.0, credited in [`NOTICE`](NOTICE)):
 
-## Repository map
-
-| Path | Role |
+| Skill | Purpose |
 | --- | --- |
-| [`PROTOCOL.md`](PROTOCOL.md) | Normative protocol 1.6.0 |
-| [`docs/CLI.md`](docs/CLI.md) | Full CLI, adoption, ledger, drop-in, and Nix reference |
-| [`POLICIES.md`](POLICIES.md) | CI floor and the checks harvested from applying the protocol |
-| [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace gate floor |
-| [`docs/REVIEW.md`](docs/REVIEW.md) | Additive review guidance |
-| [`spec/`](spec/) | Lean 4 verdict rules, laws, and generated conformance data |
-| [`laws/`](laws/) | Law names and the law catalog |
-| [`profiles/`](profiles/) | One class profile per `--class` value |
-| [`schema/`](schema/) | Draft 2020-12 schemas for instances, ledgers, reports, and enforcement |
-| [`flake.nix`](flake.nix) | Nix overlay and packages |
-| [`CHANGELOG.md`](CHANGELOG.md) | Package history |
+| `rust-tops-adopt` | Guided workspace and crate adoption |
+| `rust-tops-gate` | Run the gate and read `report.json` verdicts |
+| `rust-tops-style` | Style check (Clippy + Nushell probes + judgment checklist) |
+| `rust-tops-review` | Diff-scoped adversarial review and style audit |
+| `rust-tops-port` | Verify ported Rust tests match every source test |
 
-## Versions & pins
+Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/diff checks (`cargo install nu --locked --version 0.108.0`, or download from [Nushell releases](https://github.com/nushell/nushell/releases/tag/0.108.0)).
 
-| Plane | Pin | Where |
+## Docs
+
+| Path | What it covers |
+| --- | --- |
+| [`docs/CLI.md`](docs/CLI.md) | Full CLI reference (`init`, `adopt`, `doctor`, `baseline`, `lock`), exemptions, drop-ins, Nix overlay, and skill modes |
+| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 1.6.0 specification |
+| [`POLICIES.md`](POLICIES.md) | CI floor and operational rules |
+| [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
+| [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
+| [`spec/`](spec/) & [`laws/`](laws/) | Lean 4 specification, proofs, and `H-01`–`H-53` law catalog |
+| [`profiles/`](profiles/) & [`schema/`](schema/) | Per-class floor profiles and JSON Schemas (draft 2020-12) |
+| [`config/`](config/) & [`examples/`](examples/) | Drop-in configs, GitHub Actions floor, and fixture crates |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history (package and protocol version planes) |
+
+## Pins
+
+| Plane | Pin | Details |
 | --- | --- | --- |
-| Protocol | 1.6.0 | [`PROTOCOL.md`](PROTOCOL.md) |
-| Package | 0.7.0 | workspace [`Cargo.toml`](Cargo.toml) |
-| Class floors | 8 CLI classes | Eight profile files; the schema allows eleven class names |
+| Protocol | 1.6.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
+| Package | 0.7.0 | [`Cargo.toml`](Cargo.toml), [`v0.7.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.7.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
+| Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
-| Lean | 4.34.0 | [`spec/lean.lock`](spec/lean.lock) |
+| Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
 
 <details>
 <summary>Schema enforcement map (29 of 86 keys judged — 33.7%)</summary>
+
+Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcement.json`](schema/enforcement.json) as **judged** (read by `check`/`gate`) or **declarative**, verified in CI by `xtask docs`:
 
 <!-- enforcement:start -->
 | Section | Keys | Judged | Declarative |
@@ -137,22 +154,23 @@ Nushell 0.108.0 is required by the style and review skills. Install it with `car
 
 29 of 86 schema keys are judged (33.7%).
 <!-- enforcement:end -->
+
 </details>
 
 <details>
-<summary>Scope and current limits</summary>
+<summary>Scope & current limits</summary>
 
-- Rust-TOPS orchestrates the Cargo tools named here; it does not replace them with a new test engine.
-- Lean proves the verdict rules and law tables, not properties of your crate.
-- Fifteen of the 53 laws have Rust fact readers; the other 38 report `not-evaluated`.
-- `cargo tops gate` runs layers through tier 1 by default; raise it with `--max-tier`.
-- `cargo tops init` covers eight CLI classes; three schema-only class names have no profile file.
-- Nix flake support omits `x86_64-darwin`; the supported systems are `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux`.
+- **Orchestrator, not a test runner:** `cargo-tops` invokes existing Cargo tools; it does not vendor them.
+- **Verdict proofs, not crate proofs:** Lean proves the verdict rules and law tables; Rust code reads repository facts (`spec/README.md`).
+- **Tier 0–1 by default:** `cargo tops gate` runs through tier 1 unless `--max-tier` raises it (`formal-kani` runs `cargo kani --workspace` from tier 4; `fuzz`, `miri`, `loom`, sanitizers, and benchmarks are not yet wired into `gate`).
+- **15 of 53 laws wired:** The other 38 laws report `not-evaluated` until source readers land.
+- **8 CLI classes:** `binary-service`, `concurrency-runtime`, and `proc-macro` exist in the schema without CLI profiles yet.
+- **Nix platforms:** `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux` (`x86_64-darwin` dropped with nixpkgs 26.11).
 
 </details>
 
-## Contributing and license
+## Contributing & license
 
-Start with [`PROTOCOL.md`](PROTOCOL.md) and [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json). [`POLICIES.md`](POLICIES.md) is the CI floor, [`AGENTS.md`](AGENTS.md) is the editing harness, and package history is [`CHANGELOG.md`](CHANGELOG.md).
+Read [`PROTOCOL.md`](PROTOCOL.md), [`POLICIES.md`](POLICIES.md), and [`AGENTS.md`](AGENTS.md) before changing a gate; work on protocol laws starts at [`laws/README.md`](laws/README.md).
 
-Built by [Hedronite](https://github.com/Hedronite). Licensed under MIT OR Apache-2.0, at your option. See [`LICENSE`](LICENSE). CRAP scores use the 2007 Change Risk Anti-Patterns formula; this kit did not originate that metric.
+Built by [Hedronite](https://github.com/Hedronite). Licensed under MIT OR Apache-2.0 ([`LICENSE`](LICENSE), [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE)). CRAP scores use the 2007 Change Risk Anti-Patterns formula, cited in [`PROTOCOL.md`](PROTOCOL.md).
