@@ -384,13 +384,22 @@ fn write_array(out: &mut String, items: &[Value], indent: usize) {
 
 fn write_scalar(out: &mut String, value: &Value) {
     match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(true) => out.push_str("true"),
-        Value::Bool(false) => out.push_str("false"),
+        Value::Null | Value::Bool(_) => out.push_str(&value.to_string()),
         Value::Number(number) => out.push_str(&emit_number(number)),
         Value::String(text) => write_string(out, text),
         Value::Array(_) | Value::Object(_) => out.push_str("null"),
     }
+}
+
+fn integerish(value: f64) -> Option<i64> {
+    if !value.is_finite() || value.fract() != 0.0 || value.abs() >= i64::MAX as f64 {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "already in this crate when the strict table was turned on"
+    )]
+    Some(value as i64)
 }
 
 fn emit_number(number: &Number) -> String {
@@ -401,30 +410,32 @@ fn emit_number(number: &Number) -> String {
         return value.to_string();
     }
     if let Some(value) = number.as_f64() {
-        if value.is_finite() && value.fract() == 0.0 && value.abs() < i64::MAX as f64 {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            return (value as i64).to_string();
-        }
-        return value.to_string();
+        return integerish(value).map_or_else(|| value.to_string(), |n| n.to_string());
     }
     number.to_string()
+}
+
+const ESCAPES: &[(char, &str)] = &[
+    ('\\', "\\\\"),
+    ('"', "\\\""),
+    ('\n', "\\n"),
+    ('\r', "\\r"),
+    ('\t', "\\t"),
+];
+
+fn escape_char(c: char) -> Option<&'static str> {
+    ESCAPES
+        .iter()
+        .find(|(from, _)| *from == c)
+        .map(|(_, to)| *to)
 }
 
 fn write_string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
-        match c {
-            '\\' | '"' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
+        match escape_char(c) {
+            Some(escaped) => out.push_str(escaped),
+            None => out.push(c),
         }
     }
     out.push('"');

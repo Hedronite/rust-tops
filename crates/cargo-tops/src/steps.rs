@@ -83,15 +83,10 @@ impl Step {
     /// Path a [`Kind::Artifact`] step checks.
     #[must_use]
     pub(crate) fn artifact_path(&self) -> Option<&Path> {
-        if self.kind != Kind::Artifact {
-            return None;
+        match self.kind {
+            Kind::Artifact => self.argv.last().map(Path::new),
+            _ => None,
         }
-        let path = match self.argv.as_slice() {
-            [test, flag, path, ..] if test == "test" && flag == "-s" => path,
-            [.., path] => path,
-            [] => return None,
-        };
-        Some(Path::new(path))
     }
 
     #[must_use]
@@ -724,33 +719,38 @@ fn one_layer(layer: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+const DAYS_IN_MONTH: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 /// Whether `text` is a real `YYYY-MM-DD` day.
 pub(crate) fn valid_expiry(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    let Ok(year) = text[0..4].parse::<i32>() else {
+    let Some((year, month, day)) = parse_ymd(text) else {
         return false;
     };
-    let Ok(month) = text[5..7].parse::<u8>() else {
+    let Some(max) = days_in_month(year, month) else {
         return false;
-    };
-    let Ok(day) = text[8..10].parse::<u8>() else {
-        return false;
-    };
-    let max = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap(year) => 29,
-        2 => 28,
-        _ => return false,
     };
     (1..=max).contains(&day)
+}
+
+fn parse_ymd(text: &str) -> Option<(i32, u8, u8)> {
+    let bytes = text.as_bytes();
+    let dashed = bytes.len() == 10 && bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-');
+    if !dashed {
+        return None;
+    }
+    let year = text.get(0..4)?.parse().ok()?;
+    let month = text.get(5..7)?.parse().ok()?;
+    let day = text.get(8..10)?.parse().ok()?;
+    Some((year, month, day))
+}
+
+fn days_in_month(year: i32, month: u8) -> Option<u8> {
+    let index = usize::from(month.checked_sub(1)?);
+    let normal = *DAYS_IN_MONTH.get(index)?;
+    match month == 2 && leap(year) {
+        true => Some(29),
+        false => Some(normal),
+    }
 }
 
 fn leap(year: i32) -> bool {
@@ -798,17 +798,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn tokens_from_argv(argv: &[String]) -> Vec<String> {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    if argv.len() >= 3 && argv[0] == "sh" && argv[1] == "-c" {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let mut tokens = tokenize(&argv[2]);
-        tokens.extend(argv.iter().skip(3).cloned());
+    if let Some(tokens) = sh_c_argv(argv) {
         return unwrap_all(tokens);
     }
     let mut tokens = Vec::new();
@@ -820,6 +810,19 @@ fn tokens_from_argv(argv: &[String]) -> Vec<String> {
         }
     }
     unwrap_all(tokens)
+}
+
+/// The tokens of a `sh -c <script> [args...]` argv, when it is one.
+fn sh_c_argv(argv: &[String]) -> Option<Vec<String>> {
+    let [shell, flag, script, rest @ ..] = argv else {
+        return None;
+    };
+    if shell != "sh" || flag != "-c" {
+        return None;
+    }
+    let mut tokens = tokenize(script);
+    tokens.extend(rest.iter().cloned());
+    Some(tokens)
 }
 
 fn contains_shell_syntax(arg: &str) -> bool {
@@ -875,36 +878,63 @@ fn tokenize(input: &str) -> Vec<String> {
     let mut chars = input.chars().peekable();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            } else {
-                buf.push(c);
-            }
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            ' ' | '\t' | '\n' | '\r' => flush(&mut tokens, &mut buf),
-            '&' if chars.peek() == Some(&'&') => {
-                chars.next();
-                flush(&mut tokens, &mut buf);
-                tokens.push("&&".to_string());
-            }
-            '|' if chars.peek() == Some(&'|') => {
-                chars.next();
-                flush(&mut tokens, &mut buf);
-                tokens.push("||".to_string());
-            }
-            ';' | '|' => {
-                flush(&mut tokens, &mut buf);
-                tokens.push(c.to_string());
-            }
-            _ => buf.push(c),
+        match quote {
+            Some(q) => quoted_char(c, q, &mut quote, &mut buf),
+            None => unquoted_char(c, &mut chars, &mut tokens, &mut buf, &mut quote),
         }
     }
     flush(&mut tokens, &mut buf);
     tokens
+}
+
+fn quoted_char(c: char, q: char, quote: &mut Option<char>, buf: &mut String) {
+    if c == q {
+        *quote = None;
+    } else {
+        buf.push(c);
+    }
+}
+
+fn unquoted_char(
+    c: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    tokens: &mut Vec<String>,
+    buf: &mut String,
+    quote: &mut Option<char>,
+) {
+    match c {
+        '\'' | '"' => *quote = Some(c),
+        ' ' | '\t' | '\n' | '\r' => flush(tokens, buf),
+        _ if operator(c, chars, tokens, buf) => {}
+        _ => buf.push(c),
+    }
+}
+
+/// A shell control operator starting at `c`: `&&`, `||`, `;` or `|`.
+fn operator(
+    c: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    tokens: &mut Vec<String>,
+    buf: &mut String,
+) -> bool {
+    match c {
+        '&' if chars.peek() == Some(&'&') => {
+            chars.next();
+            flush(tokens, buf);
+            tokens.push("&&".to_string());
+        }
+        '|' if chars.peek() == Some(&'|') => {
+            chars.next();
+            flush(tokens, buf);
+            tokens.push("||".to_string());
+        }
+        ';' | '|' => {
+            flush(tokens, buf);
+            tokens.push(c.to_string());
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn flush(tokens: &mut Vec<String>, buf: &mut String) {
@@ -954,50 +984,51 @@ fn best_binary(segments: &[Vec<String>]) -> Option<String> {
         .or_else(|| segments.iter().find_map(|segment| command_word(segment)))
 }
 
+fn is_cargo_operand(token: &str) -> bool {
+    !token.is_empty() && !is_redirect(token) && !is_env_assign(token)
+}
+
 fn command_word(segment: &[String]) -> Option<String> {
-    segment.iter().find_map(|token| {
-        if token.is_empty() || is_redirect(token) || is_env_assign(token) {
-            None
-        } else {
-            Some(token.clone())
-        }
-    })
+    segment
+        .iter()
+        .find(|token| is_cargo_operand(token))
+        .cloned()
+}
+
+/// The token after `cargo` that names the subcommand, skipping toolchain and
+/// cargo flags.
+fn subcommand_token(segment: &[String]) -> Option<&str> {
+    let mut tokens = segment.iter().filter(|token| is_cargo_operand(token));
+    tokens.position(|token| token == "cargo")?;
+    tokens
+        .find(|token| !token.starts_with(['+', '-']))
+        .map(String::as_str)
 }
 
 fn cargo_subcommand(segment: &[String]) -> Option<String> {
-    let mut seen_cargo = false;
-    for token in segment {
-        if token.is_empty() || is_redirect(token) || is_env_assign(token) {
-            continue;
-        }
-        if !seen_cargo {
-            if token == "cargo" {
-                seen_cargo = true;
-            }
-            continue;
-        }
-        if token.starts_with('+') || token.starts_with('-') {
-            continue;
-        }
-        return Some(token.clone());
-    }
-    None
+    subcommand_token(segment).map(str::to_string)
 }
+
+/// External Cargo subcommands and the binary each one names.
+const CARGO_BINARIES: &[(&str, &str)] = &[
+    ("nextest", "cargo-nextest"),
+    ("llvm-cov", "cargo-llvm-cov"),
+    ("crap", "cargo-crap"),
+    ("mutants", "cargo-mutants"),
+    ("deny", "cargo-deny"),
+    ("fuzz", "cargo-fuzz"),
+    ("kani", "cargo-kani"),
+];
 
 /// Built-ins (`fmt`, `clippy`, `test`, `build`, `check`, `bench`) and unknown
 /// subcommands are `cargo`. External subcommands are `cargo-<sub>`.
 fn cargo_binary(sub: Option<&str>) -> String {
-    match sub {
-        Some("nextest") => "cargo-nextest",
-        Some("llvm-cov") => "cargo-llvm-cov",
-        Some("crap") => "cargo-crap",
-        Some("mutants") => "cargo-mutants",
-        Some("deny") => "cargo-deny",
-        Some("fuzz") => "cargo-fuzz",
-        Some("kani") => "cargo-kani",
-        _ => "cargo",
-    }
-    .to_string()
+    let sub = sub.unwrap_or("");
+    CARGO_BINARIES
+        .iter()
+        .find(|(name, _)| *name == sub)
+        .map_or("cargo", |(_, binary)| *binary)
+        .to_string()
 }
 
 fn is_prep(argv0: &str) -> bool {

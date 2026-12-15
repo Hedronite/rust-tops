@@ -352,17 +352,17 @@ fn write(root: &Path, writes: &Writes) -> Result<()> {
     for name in &writes.kept {
         println!("kept existing {name}");
     }
-    let targets: Vec<crate::Target> = writes
+    let targets: Vec<crate::init::Target> = writes
         .files
         .iter()
-        .map(|file| crate::Target {
+        .map(|file| crate::init::Target {
             rel: file.rel.clone(),
             contents: file.contents.clone(),
             announce: true,
             replace: file.replace,
         })
         .collect();
-    crate::write_all_or_nothing(root, &targets, &crate::InitArgs::keeping(root))
+    crate::init::write_all_or_nothing(root, &targets, &crate::cli::InitArgs::keeping(root))
 }
 
 #[cfg(test)]
