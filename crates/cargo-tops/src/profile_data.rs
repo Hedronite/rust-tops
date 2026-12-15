@@ -478,8 +478,18 @@ mod strict_profile {
 /// read back as the tree it was given.
 #[cfg(test)]
 mod emit {
-    use super::{emit_number, emit_yaml, parse_yaml};
+    use super::{emit_number, emit_yaml, integerish, parse_yaml};
     use serde_json::{json, Number};
+
+    #[test]
+    fn integerish_accepts_only_in_range_whole_finite_floats() {
+        assert_eq!(integerish(2.0), Some(2));
+        assert_eq!(integerish(-3.0), Some(-3));
+        assert_eq!(integerish(0.5), None);
+        assert_eq!(integerish(f64::NAN), None);
+        assert_eq!(integerish(f64::INFINITY), None);
+        assert_eq!(integerish(i64::MAX as f64), None);
+    }
 
     #[test]
     fn emitted_yaml_reads_back_as_the_same_tree() {
