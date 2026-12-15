@@ -411,6 +411,7 @@ mod tests {
             assert_eq!(validate(&rule, &bad).len(), 1, "{rule} accepted {bad}");
         }
         assert!(validate(&json!({"const": 30}), &json!(30.0)).is_empty());
+        assert!(validate(&json!({"minItems": 1}), &json!([1])).is_empty());
         assert!(validate(&json!({"type": "integer"}), &json!(4.0)).is_empty());
         assert!(validate(&json!({"format": "date"}), &json!("not a date")).is_empty());
     }
