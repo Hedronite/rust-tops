@@ -281,6 +281,28 @@ impl BaselineArgs {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_check_keeps_its_base_ref() {
+        let named =
+            Cli::try_parse_from(["cargo-tops", "baseline", "--check", "--base", "origin/main"])
+                .expect("parse baseline --check --base");
+        let Commands::Project(ProjectCommand::Baseline(args)) = named.command else {
+            panic!("expected baseline command");
+        };
+        assert_eq!(args.base(), Some("origin/main"));
+        let unnamed =
+            Cli::try_parse_from(["cargo-tops", "baseline", "--check"]).expect("parse baseline");
+        let Commands::Project(ProjectCommand::Baseline(args)) = unnamed.command else {
+            panic!("expected baseline command");
+        };
+        assert_eq!(args.base(), None);
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     /// Write rust-tops.yaml, rust-tops.lock, AGENTS.md, RUST-TOPS.md and the drop-in tool configs, read from the crate's Cargo.toml

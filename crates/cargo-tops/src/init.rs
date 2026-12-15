@@ -8,7 +8,6 @@ use crate::cli::InitArgs;
 use crate::config::TopsConfig;
 use crate::{facts, init_meta, parse_config, profiles, skills, steps};
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 pub(crate) fn init(args: &InitArgs) -> Result<()> {
     let (dir, class, name) = (
         args.path.as_path(),
@@ -24,12 +23,11 @@ pub(crate) fn init(args: &InitArgs) -> Result<()> {
         lock_rustc: &rustc,
         laws: args.laws,
     })?;
-    let crate_name = plan.name.as_str();
     let msrv = plan.settings.msrv.as_deref().unwrap_or(&rustc);
     // An unknown class fails here, before any directory or file is written.
     let yaml = with_init_exemptions(&profiles::profile_yaml_with(
         class,
-        crate_name,
+        plan.name.as_str(),
         &plan.settings,
     )?);
 
@@ -39,7 +37,48 @@ pub(crate) fn init(args: &InitArgs) -> Result<()> {
     let merge = init_meta::plan_merge(dir, class)?;
     let cfg = parse_config(Path::new("rust-tops.yaml"), &yaml)?;
     let merge_notes = merge.report().notes.clone();
-    let mut targets: Vec<Target> = init_files(class, &yaml, msrv, &plan, &agents_for(args))?
+    let targets = init_targets(args, class, &yaml, msrv, &plan, merge)?;
+    // Every target, the skills tree included, is staged beside itself first
+    // and renamed into place after, so a write that fails anywhere leaves the
+    // directory as it was.
+    write_all_or_nothing(dir, &targets, args)?;
+    announce_init(args, &cfg, &plan, &yaml, &merge_notes);
+    Ok(())
+}
+
+/// The final lines of `init`: the skills note, the chosen values, and the
+/// rows the floor will still fail.
+fn announce_init(
+    args: &InitArgs,
+    cfg: &TopsConfig,
+    plan: &init_meta::Plan,
+    yaml: &str,
+    merge_notes: &[String],
+) {
+    if args.skills {
+        println!("{}", crate::SKILLS_NOTE);
+    }
+    print_notes(&args.path, cfg, plan, yaml, merge_notes);
+    println!(
+        "initialized rust-tops for {} ({}) in {}",
+        plan.name,
+        args.class,
+        args.path.display()
+    );
+    println!("next: cargo tops check && cargo tops gate");
+}
+
+/// Every target `init` writes: the protocol files, the merged manifest, and
+/// the skills tree when asked.
+fn init_targets(
+    args: &InitArgs,
+    class: &str,
+    yaml: &str,
+    msrv: &str,
+    plan: &init_meta::Plan,
+    merge: init_meta::PlannedMerge,
+) -> Result<Vec<Target>> {
+    let mut targets: Vec<Target> = init_files(class, yaml, msrv, plan, &agents_for(args))?
         .into_iter()
         .map(|(rel, contents)| Target::announced(rel, contents))
         .collect();
@@ -51,21 +90,7 @@ pub(crate) fn init(args: &InitArgs) -> Result<()> {
             Target::announced(&rel, profiles::pinned_protocol_links(&contents))
         }));
     }
-    // Every target, the skills tree included, is staged beside itself first
-    // and renamed into place after, so a write that fails anywhere leaves the
-    // directory as it was.
-    write_all_or_nothing(dir, &targets, args)?;
-    if args.skills {
-        println!("{}", crate::SKILLS_NOTE);
-    }
-    print_notes(dir, &cfg, &plan, &yaml, &merge_notes);
-
-    println!(
-        "initialized rust-tops for {crate_name} ({class}) in {}",
-        dir.display()
-    );
-    println!("next: cargo tops check && cargo tops gate");
-    Ok(())
+    Ok(targets)
 }
 
 /// What the run has to say: the values it chose, the merge's notes, and the
@@ -1012,40 +1037,40 @@ mod tests {
         with_init_exemptions(&profiles::profile_yaml(class, "x").expect("profile merges"))
     }
 
+    fn field<'a>(value: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
+        value.get(key).expect("field present")
+    }
+
     #[test]
     fn init_turns_acceptance_and_laws_off_and_keeps_kani_at_tier_4() {
         for class in PROFILE_CLASSES {
             let yaml = init_yaml(class);
             let doc = facts::parse_yaml(&yaml).expect("init yaml parses");
+            let layers = doc
+                .get("layers")
+                .and_then(serde_json::Value::as_array)
+                .expect("layers array");
             let layer = |id: &str| {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                doc["layers"]
-                    .as_array()
-                    .and_then(|layers| layers.iter().find(|l| l["id"] == id))
-                    .cloned()
+                layers
+                    .iter()
+                    .find(|l| field(l, "id").as_str() == Some(id))
                     .unwrap_or_else(|| panic!("{class}: no {id} layer"))
             };
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let tops_idx_1593_24 = layer("acceptance")["enabled"].clone();
-            assert_eq!(tops_idx_1593_24, false, "{class}");
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let tops_idx_1598_24 = layer("formal-kani")["tier"].clone();
-            assert_eq!(tops_idx_1598_24, 4, "{class}");
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let tops_idx_1603_24 = layer("laws")["enabled"].clone();
-            assert_eq!(tops_idx_1603_24, false, "{class}");
+            assert_eq!(
+                field(layer("acceptance"), "enabled").as_bool(),
+                Some(false),
+                "{class}"
+            );
+            assert_eq!(
+                field(layer("formal-kani"), "tier").as_u64(),
+                Some(4),
+                "{class}"
+            );
+            assert_eq!(
+                field(layer("laws"), "enabled").as_bool(),
+                Some(false),
+                "{class}"
+            );
         }
     }
 
@@ -1054,19 +1079,14 @@ mod tests {
         for class in PROFILE_CLASSES {
             let yaml = init_yaml(class);
             let doc = facts::parse_yaml(&yaml).expect("init yaml parses");
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let tops_idx_1641_24 = doc["exemptions"].clone();
-            assert_eq!(tops_idx_1641_24, serde_json::json!([]), "{class}");
+            assert_eq!(
+                doc.get("exemptions"),
+                Some(&serde_json::json!([])),
+                "{class}"
+            );
             assert!(!yaml.contains("generated protobuf"), "{class}");
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let tops_idx_1647_21 = doc["layers"].clone();
-            assert!(tops_idx_1647_21.as_array().is_some_and(|l| !l.is_empty()));
+            let layers = doc.get("layers").and_then(serde_json::Value::as_array);
+            assert!(layers.is_some_and(|l| !l.is_empty()), "{class}");
         }
     }
 
@@ -1084,11 +1104,7 @@ mod tests {
     #[test]
     fn a_directory_swapped_for_a_link_after_the_walk_is_not_followed() {
         let root = crate::scratch::Scratch::temp("cargo-tops-parent-swap").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         let outside = root.join("outside");
         fs::create_dir_all(outside.join("workflows")).expect("mkdir outside");
@@ -1116,11 +1132,7 @@ mod tests {
                 .contains("is a symlink or not a directory, and init does not follow one"),
             "{err}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// `create_new` makes a file and nothing else. A name taken by a file,
@@ -1154,11 +1166,7 @@ mod tests {
     #[test]
     fn create_new_refuses_a_name_that_is_taken() {
         let root = crate::scratch::Scratch::temp("cargo-tops-create-new").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         fs::create_dir_all(&root).expect("mkdir");
         let outside = root.join("outside.md");
         fs::write(&outside, "keep\n").expect("write outside");
@@ -1169,11 +1177,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("mkdir docs");
         let parent = Parent::open(&repo, rel, &repo.join(rel)).expect("walk");
         taken_names_fail(&dir, &outside, |name| parent.create_new(name));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// A link or a regular file where a directory should be is refused by
@@ -1182,11 +1186,7 @@ mod tests {
     #[test]
     fn a_link_or_a_file_where_a_directory_should_be_is_refused() {
         let root = crate::scratch::Scratch::temp("cargo-tops-walk-refuse").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         let outside = root.join("outside");
         fs::create_dir_all(&outside).expect("mkdir outside");
@@ -1210,11 +1210,7 @@ mod tests {
             fs::read_to_string(repo.join("file")).expect("read"),
             "keep\n"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// The held walk reads what is at a name without following a link: it
@@ -1223,11 +1219,7 @@ mod tests {
     #[test]
     fn the_held_walk_reads_what_is_at_a_name() {
         let root = crate::scratch::Scratch::temp("cargo-tops-parent-walk").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         fs::create_dir_all(repo.join("a/b")).expect("mkdir repo");
         let rel = Path::new("a/b/f.md");
@@ -1245,10 +1237,6 @@ mod tests {
             parent.entry(std::ffi::OsStr::new("l.md")),
             Entry::Symlink
         ));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 }

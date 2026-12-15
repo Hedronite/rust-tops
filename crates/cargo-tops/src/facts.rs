@@ -2529,6 +2529,95 @@ mod tests {
         assert!(!layer_ran(&ctx, "coverage"));
     }
 
+    fn workflow(yaml: &str) -> Workflow {
+        Workflow {
+            rel: ".github/workflows/ci.yml".to_string(),
+            doc: parse_yaml(yaml).expect("workflow yaml parses"),
+        }
+    }
+
+    #[test]
+    fn checked_workflows_read_every_state() {
+        assert!(matches!(Workflows::Absent.checked(), Ok(None)));
+        assert!(Workflows::Broken("bad".into()).checked().is_err());
+        assert!(Workflows::Parsed(vec![workflow("jobs: {}")])
+            .checked()
+            .is_ok_and(|parsed| parsed.is_some_and(|wfs| wfs.len() == 1)));
+    }
+
+    #[test]
+    fn clippy_jobs_need_a_versioned_toolchain() {
+        let pinned = workflow(
+            "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy -- -D warnings\n",
+        );
+        assert!(clippy_jobs_pinned(&[pinned]));
+        let unpinned =
+            workflow("jobs:\n  lint:\n    steps:\n      - run: cargo clippy -- -D warnings\n");
+        assert!(!clippy_jobs_pinned(&[unpinned]));
+        let no_clippy = workflow(
+            "jobs:\n  test:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo test\n",
+        );
+        assert!(!clippy_jobs_pinned(&[no_clippy]));
+    }
+
+    #[test]
+    fn parsed_workflows_pin_clippy_and_state_their_rustflags() {
+        let dir = crate::scratch::Scratch::temp("cargo-tops-wf-facts").expect("scratch");
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).expect("dir");
+        let cfg = cfg();
+        let pinned = workflow(
+            "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy\n",
+        );
+        let ctx = Ctx {
+            dir: &dir,
+            workflows: Workflows::Parsed(vec![pinned]),
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: true, .. } = clippy_toolchain_pinned(&ctx) else {
+            panic!("a versioned clippy workflow toolchain is pinned");
+        };
+        let deny = workflow(
+            "jobs:\n  test:\n    env:\n      RUSTFLAGS: \"-D warnings\"\n    steps:\n      - run: cargo test\n",
+        );
+        let ctx = Ctx {
+            dir: &dir,
+            workflows: Workflows::Parsed(vec![deny]),
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: false, .. } = single_deny_site(&ctx) else {
+            panic!("a workflow RUSTFLAGS deny is a second deny site");
+        };
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn baseline_green_reads_workflow_mutants_too() {
+        let cfg = cfg();
+        let green = workflow(
+            "jobs:\n  mutation:\n    steps:\n      - run: cargo mutants --in-diff d -j 2\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![green]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(matches!(
+            baseline_green(&ctx),
+            Choice::Fact { met: true, .. }
+        ));
+        let skip = workflow(
+            "jobs:\n  mutation:\n    steps:\n      - run: cargo mutants --baseline skip --in-diff d\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![skip]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(matches!(
+            baseline_green(&ctx),
+            Choice::Fact { met: false, .. }
+        ));
+    }
+
     #[test]
     fn baseline_green_reads_only_the_cargo_mutants_segment_that_ran() {
         let cfg = cfg();
