@@ -1341,6 +1341,10 @@ mod shell {
             tokens_from_argv(&args(&["sh", "-c", "sh -c 'cargo test'"])),
             args(&["cargo", "test"])
         );
+        assert_eq!(
+            tokens_from_argv(&args(&["sh", "script.sh", "arg"])),
+            args(&["sh", "script.sh", "arg"])
+        );
     }
 
     #[test]

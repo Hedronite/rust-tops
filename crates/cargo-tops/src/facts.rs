@@ -2526,6 +2526,31 @@ mod tests {
     }
 
     #[test]
+    fn artifact_check_is_judged_only_when_it_stands_alone() {
+        let cfg = cfg();
+        let own = workflow(
+            "jobs:\n  test:\n    steps:\n      - run: test -s target/rust-tops/lcov.info\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![own]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(
+            matches!(artifact_own_step(&ctx), Choice::Fact { met: true, .. }),
+            "standalone test -s is its own artifact step"
+        );
+        let other = workflow("jobs:\n  test:\n    steps:\n      - run: test -f Cargo.toml\n");
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![other]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(
+            matches!(artifact_own_step(&ctx), Choice::NotEvaluated { .. }),
+            "a non-artifact test is not the artifact check"
+        );
+    }
+
+    #[test]
     fn clippy_jobs_need_a_versioned_toolchain() {
         let pinned = workflow(
             "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy -- -D warnings\n",
