@@ -1,15 +1,14 @@
-# Rust-TOPS 1.5.0 instance for this repository (cargo-tops, binary-cli).
+# Rust-TOPS 1.6.0 instance for this repository (cargo-tops, binary-cli).
 # Adopters start from `cargo tops init`, not from this file.
 # Validate against schema/rust-tops.schema.json
 
 protocol:
   id: rust-tops
-  version: "1.5.0"
+  version: "1.6.0"
   spec_uri: "./PROTOCOL.md"
   adopted: "2026-09-25"
 
-enforce: ratchet
-baseline: rust-tops-baseline.json
+enforce: hard
 
 crate:
   name: cargo-tops
@@ -18,7 +17,7 @@ crate:
   msrv: "1.99.1"
   unsafe_policy: forbid
   hot_paths:
-    - crates/cargo-tops/src/main.rs::gate
+    - crates/cargo-tops/src/gate/mod.rs::run
 
 goals:
   correctness: behavior matches specified invariants under all applicable layers

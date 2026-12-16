@@ -2148,11 +2148,16 @@ mod tests {
 
     #[test]
     fn kit_ledger_omits_coverage_and_stays_valid() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-tops-baseline.json");
-        let raw = std::fs::read_to_string(path).expect("kit ledger");
-        let v2 = parse_and_validate(&raw, &cfg_for("cargo-tops")).expect("valid kit ledger");
+        let raw = "{\n  \"version\": 2,\n  \"crate\": \"cargo-tops\",\n  \"functions\": {},\n  \"lints\": {},\n  \"suppressions\": {\n    \".cargo-crap.toml::exclude\": 1\n  }\n}\n";
+        let v2 = parse_and_validate(raw, &cfg_for("cargo-tops"))
+            .expect("valid Baseline v2 without coverage");
         assert!(v2.coverage.is_none());
         assert!(!raw.contains("\"coverage\""));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(
+            !root.join("rust-tops-baseline.json").exists(),
+            "under enforce: hard the kit has no debt ledger"
+        );
     }
 
     #[test]

@@ -159,9 +159,9 @@ fn with_template_crap(class: &str, mut value: serde_json::Value) -> serde_json::
 }
 
 /// The drop-in pack fixed the kit's own `rust-tops.yaml` (K5): protocol
-/// 1.1.0 (1.4.0 since the honest pack), `laws` on, `acceptance` off, no `release_profile`, and no
-/// `src/generated/**` exemption. Check that, then undo it so the rest still
-/// compares to the `968c390` oracle.
+/// 1.6.0, `enforce: hard` with no ledger, `laws` on, `acceptance` off, no
+/// `release_profile`, and no `src/generated/**` exemption. Check that, then
+/// undo it so the rest still compares to the `968c390` oracle.
 #[expect(
     clippy::too_many_lines,
     reason = "drop-in oracle transform checks and restores every kit-specific field"
@@ -171,7 +171,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.5.0");
+    assert_eq!(version, "1.6.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -230,10 +230,10 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         "reason": "generated protobuf; public decode roundtrip is the oracle",
     }]);
     if let Some(map) = value.as_object_mut() {
-        assert_eq!(map.remove("enforce"), Some(serde_json::json!("ratchet")));
-        assert_eq!(
-            map.remove("baseline"),
-            Some(serde_json::json!("rust-tops-baseline.json"))
+        assert_eq!(map.remove("enforce"), Some(serde_json::json!("hard")));
+        assert!(
+            !map.contains_key("baseline"),
+            "the kit under enforce: hard has no debt ledger"
         );
     }
     value
@@ -301,6 +301,14 @@ fn workspace_instance_parses_to_pre_migration_config() {
         .cloned()
         .expect("crate.unsafe_policy");
     assert_eq!(unsafe_policy, "forbid");
+    let hot_paths = doc
+        .pointer("/crate/hot_paths")
+        .cloned()
+        .expect("crate.hot_paths");
+    assert_eq!(
+        hot_paths,
+        serde_json::json!(["crates/cargo-tops/src/gate/mod.rs::run"])
+    );
     expect_value(
         "workspace",
         &without_kit_drop_in(without_judged_floors(config_json(&cfg))),
