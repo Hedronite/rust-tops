@@ -805,19 +805,18 @@ fn unwrap_all(mut tokens: Vec<String>) -> Vec<String> {
 fn unwrap_once(tokens: &[String]) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     let mut changed = false;
-    let mut index = 0;
-    while let Some(token) = tokens.get(index) {
-        let is_shell = token == "sh" && tokens.get(index + 1).map(String::as_str) == Some("-c");
-        if is_shell {
-            if let Some(command) = tokens.get(index + 2) {
+    let mut rest = tokens;
+    while let [head, tail @ ..] = rest {
+        if let [flag, command, after @ ..] = tail {
+            if head == "sh" && flag == "-c" {
                 out.extend(tokenize(command));
-                index += 3;
+                rest = after;
                 changed = true;
                 continue;
             }
         }
-        out.push(token.clone());
-        index += 1;
+        out.push(head.clone());
+        rest = tail;
     }
     (out, changed)
 }
