@@ -650,27 +650,40 @@ fn class_jobs(ctx: &Ctx<'_>) -> Choice {
     })
 }
 
-/// H-22. `static-lint` is an enabled tier-0 layer with `fmt_check`, and every
-/// workflow set, when there is one, runs `cargo fmt --check`.
-fn fmt_is_tier0(ctx: &Ctx<'_>) -> Choice {
-    let tier0 = ctx.cfg.layers.iter().any(|layer| {
+/// Whether the instance enables `static-lint` at its fixed tier 0.
+fn static_lint_tier0(cfg: &TopsConfig) -> bool {
+    cfg.layers.iter().any(|layer| {
         layer.id == "static-lint" && layer.enabled && crate::tiers::tier_of(&layer.id) == Some(0)
-    });
-    let fmt_check =
-        yaml_at(&ctx.yaml, &["gates", "lint", "fmt_check"]).and_then(Value::as_bool) != Some(false);
-    let mut read = vec!["rust-tops.yaml".to_string()];
-    let in_ci = match &ctx.workflows {
-        Workflows::Absent => true,
-        Workflows::Broken(err) => {
-            return not_evaluated_owned(format!("workflow did not parse: {err}"))
-        }
+    })
+}
+
+/// Whether the workflow files (or their absence) gate formatting: a direct
+/// `cargo fmt --check` segment or `cargo tops gate`.
+fn workflows_fmt_gated(ctx: &Ctx<'_>, read: &mut Vec<String>) -> Result<bool, String> {
+    match &ctx.workflows {
+        Workflows::Absent => Ok(true),
+        Workflows::Broken(err) => Err(format!("workflow did not parse: {err}")),
         Workflows::Parsed(wfs) => {
             read.extend(wfs.iter().map(|wf| wf.rel.clone()));
             let fmt = wf_segments(wfs)
                 .iter()
                 .any(|seg| cargo_sub(seg) == Some("fmt") && has(seg, "--check"));
-            fmt || wf_has_tops_gate(wfs)
+            Ok(fmt || wf_has_tops_gate(wfs))
         }
+    }
+}
+
+/// H-22. `static-lint` is an enabled tier-0 layer with `fmt_check`, and every
+/// workflow set, when there is one, runs `cargo fmt --check` or `cargo tops
+/// gate`.
+fn fmt_is_tier0(ctx: &Ctx<'_>) -> Choice {
+    let tier0 = static_lint_tier0(ctx.cfg);
+    let fmt_check =
+        yaml_at(&ctx.yaml, &["gates", "lint", "fmt_check"]).and_then(Value::as_bool) != Some(false);
+    let mut read = vec!["rust-tops.yaml".to_string()];
+    let in_ci = match workflows_fmt_gated(ctx, &mut read) {
+        Ok(in_ci) => in_ci,
+        Err(err) => return not_evaluated_owned(err),
     };
     fact(tier0 && fmt_check && in_ci, read)
 }

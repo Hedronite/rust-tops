@@ -1086,6 +1086,32 @@ fn single_member_adopt_writes_the_two_job_floor() {
 }
 
 #[test]
+fn a_two_member_adopt_uses_the_member_matrix_not_the_single_floor() {
+    let fixture = Fixture::new("two-workflow");
+    let root = ROOT.replace(
+        "members = [\"crates/*\"]",
+        "members = [\"crates/core\", \"crates/cli\"]",
+    );
+    fixture.write("Cargo.toml", &root);
+    for member in ["bare", "ffi", "os"] {
+        fs::remove_dir_all(fixture.root.join("crates").join(member)).expect("remove member");
+    }
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["commit", "-q", "-m", "two"]);
+    fixture.written(&["--yes"]);
+    let workflow = fixture.read(".github/workflows/rust-tops.yml");
+    let doc: Value = serde_saphyr::from_str(&workflow).expect("workflow parses as YAML");
+    let jobs = doc.get("jobs").and_then(Value::as_object).expect("jobs");
+    assert!(jobs.contains_key("tops-gate-member"), "{workflow}");
+    assert_eq!(
+        jobs["tops-gate-member"].pointer("/strategy/matrix/member"),
+        Some(&json!(["crates/cli", "crates/core"]))
+    );
+    assert!(jobs.contains_key("msrv"), "{workflow}");
+    assert!(jobs.contains_key("tops-gate"), "{workflow}");
+}
+
+#[test]
 fn a_tool_at_another_version_stops_before_anything_is_written() {
     let fixture = Fixture::new("old-crap");
     // A `cargo-crap` that cannot read the config `adopt` writes.
