@@ -10,7 +10,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -339,13 +339,28 @@ fn pins_of_text(path: &Path, text: &str) -> Result<BTreeMap<String, String>> {
         .ok_or_else(|| anyhow!("{} has no [tools] table", path.display()))
 }
 
+/// The `rust-tops.lock` that applies to `dir`: its own, or the nearest one up
+/// to the workspace root (never above the repository). `None` when there is
+/// none.
+pub(crate) fn nearest_lock(dir: &Path) -> Option<PathBuf> {
+    nearest::inherited(dir, |at| {
+        let path = at.join(crate::TOOL_LOCK);
+        std::fs::symlink_metadata(&path).ok().map(|_| path)
+    })
+    .map(|(_, path)| path)
+}
+
 /// The pins of the lock file in `dir`: `None` when there is no such file, which
 /// pins nothing. A file that cannot be read (a directory, not UTF-8, no
 /// permission) or read as pins is an error.
 pub(crate) fn lock_file_pins(dir: &Path) -> Result<Option<BTreeMap<String, String>>> {
-    let path = dir.join(crate::TOOL_LOCK);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => pins_of_text(&path, &text).map(Some),
+    lock_file_pins_at(&dir.join(crate::TOOL_LOCK))
+}
+
+/// The pins of the lock file at `path`: `None` when there is no such file.
+pub(crate) fn lock_file_pins_at(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => pins_of_text(path, &text).map(Some),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err).with_context(|| format!("read {}", path.display())),
     }
@@ -541,11 +556,13 @@ pub(crate) enum Action {
     Write,
 }
 
-/// `cargo tops lock`. A lock that is unreadable, has no `[tools]` table or
-/// holds a pin that cannot be read, or a config that will not load for
-/// `--max-tier`, is an error (exit 2); a missing or mismatched tool is exit 3.
+/// `cargo tops lock`. The lock is the nearest one at or above `dir`, up to the
+/// workspace root; with none, the missing file under `dir` is an error. A lock
+/// that is unreadable, has no `[tools]` table or holds a pin that cannot be
+/// read, or a config that will not load for `--max-tier`, is an error (exit 2);
+/// a missing or mismatched tool is exit 3.
 pub(crate) fn command(dir: &Path, action: &Action) -> anyhow::Result<ExitCode> {
-    let path = dir.join(crate::TOOL_LOCK);
+    let path = nearest_lock(dir).unwrap_or_else(|| dir.join(crate::TOOL_LOCK));
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let pins = pins_of_text(&path, &text)?;
@@ -566,10 +583,25 @@ pub(crate) fn layers_in_range(
         .map(|layer| layer.id.as_str())
 }
 
-/// The tools the enabled layers at or below `tier` need, from the config.
+/// The tools the enabled layers at or below `tier` need, from the config. With
+/// no `rust-tops.yaml` there, every layer tool at or below `tier` is asked, so
+/// a workspace root holding only `rust-tops.lock` still verifies.
 fn tools_in_range(dir: &Path, tier: u8) -> anyhow::Result<Vec<&'static str>> {
+    if !dir.join("rust-tops.yaml").is_file() {
+        return Ok(tools_of_layers_at_or_below(tier));
+    }
     let cfg = crate::load_config(dir)?;
     Ok(tools_for(layers_in_range(&cfg, tier)))
+}
+
+/// The tools of every layer in `LAYER_TOOLS` whose fixed tier is at or below
+/// `tier`, for a lock with no config beside it.
+fn tools_of_layers_at_or_below(tier: u8) -> Vec<&'static str> {
+    let layers = LAYER_TOOLS
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| crate::tiers::tier_of(id).is_some_and(|at| at <= tier));
+    tools_for(layers)
 }
 
 fn verify_command(
@@ -1038,6 +1070,60 @@ mod tests {
         std::fs::remove_file(&lock).expect("rm");
         std::fs::create_dir(&lock).expect("mkdir lock");
         assert!(lock_file_pins(&dir).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_nearest_lock_wins_from_a_member_and_none_is_none() {
+        let outer = crate::scratch::Scratch::temp("cargo-tops-nearest-lock").expect("scratch");
+        std::fs::remove_dir_all(&outer).ok();
+        let root = outer.join("ws");
+        let member = root.join("crates/a");
+        std::fs::create_dir_all(&member).expect("mkdir");
+        std::fs::create_dir_all(root.join(".git")).expect("git");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\"]\n",
+        )
+        .expect("manifest");
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"a\"\n")
+            .expect("member manifest");
+        assert_eq!(nearest_lock(&member), None);
+        let root_lock = root.join(crate::TOOL_LOCK);
+        std::fs::write(&root_lock, "[tools]\nrustc = \"1.99.1\"\n").expect("root lock");
+        let found = nearest_lock(&member).expect("inherited root lock");
+        assert_eq!(
+            found,
+            root.canonicalize().expect("root").join(crate::TOOL_LOCK)
+        );
+        let own = member.join(crate::TOOL_LOCK);
+        std::fs::write(&own, "[tools]\nrustc = \"1.99.1\"\n").expect("own lock");
+        assert_eq!(nearest_lock(&member), Some(own));
+        std::fs::remove_dir_all(&outer).ok();
+    }
+
+    #[test]
+    fn tools_without_a_config_honor_the_tier_through_the_layer_table() {
+        let tier0 = tools_of_layers_at_or_below(0);
+        assert!(tier0.contains(&"rustc"));
+        assert!(tier0.contains(&"cargo-crap"));
+        assert!(!tier0.contains(&"cargo-mutants"));
+        assert!(!tier0.contains(&"cargo-fuzz"));
+        let tier1 = tools_of_layers_at_or_below(1);
+        assert!(tier1.contains(&"cargo-mutants"));
+        assert!(!tier1.contains(&"cargo-fuzz"));
+        let tier3 = tools_of_layers_at_or_below(3);
+        assert!(tier3.contains(&"cargo-fuzz"));
+        assert!(!tier3.contains(&"kani-verifier"));
+        let dir = crate::scratch::Scratch::temp("cargo-tops-tools-in-range").expect("scratch");
+        let no_config = tools_in_range(&dir, 0).expect("no config");
+        assert_eq!(no_config, tier0);
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/init/library-core/rust-tops.yaml");
+        std::fs::copy(&golden, dir.join("rust-tops.yaml")).expect("copy config");
+        let with_config = tools_in_range(&dir, 0).expect("config");
+        assert!(with_config.contains(&"cargo-crap"));
+        assert!(!with_config.contains(&"cargo-fuzz"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

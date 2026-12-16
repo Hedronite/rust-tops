@@ -505,6 +505,7 @@ fn merge_into(
     prefix: &str,
     rows: &[strict_lints::TableRow],
 ) -> Result<usize> {
+    upgrade_clippy_all(document, prefix);
     let mut added = 0;
     for tool in [strict_lints::LintTool::Rust, strict_lints::LintTool::Clippy] {
         let missing: Vec<&strict_lints::TableRow> = rows
@@ -522,6 +523,61 @@ fn merge_into(
         }
     }
     Ok(added)
+}
+
+/// A pre-existing `clippy::all` group gets `priority = -1` so the explicit
+/// rows merged beside it do not collide with it in Cargo's lint priority
+/// order. Its level is kept, and an explicit priority is left untouched.
+fn upgrade_clippy_all(document: &mut toml_edit::DocumentMut, prefix: &str) {
+    let Some(table) = existing_table_mut(document, prefix, "clippy") else {
+        return;
+    };
+    let Some(item) = table.get_mut("all") else {
+        return;
+    };
+    let Some(value) = item.as_value_mut() else {
+        return;
+    };
+    let Some(level) = clippy_all_level(value) else {
+        return;
+    };
+    let decor = value.decor().clone();
+    let mut inline = toml_edit::InlineTable::new();
+    inline.insert("level", toml_edit::Value::from(level));
+    inline.insert("priority", toml_edit::Value::from(-1));
+    let mut replacement = toml_edit::Value::InlineTable(inline);
+    *replacement.decor_mut() = decor;
+    *value = replacement;
+}
+
+/// The level of a bare or inline `clippy::all` group that needs a priority,
+/// or `None` when it already has one or is not a level string.
+fn clippy_all_level(value: &toml_edit::Value) -> Option<String> {
+    match value {
+        toml_edit::Value::String(text) => Some(text.value().clone()),
+        toml_edit::Value::InlineTable(inline) if !inline.contains_key("priority") => inline
+            .get("level")
+            .and_then(toml_edit::Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The named `[lints.<tool>]` table when it is already there, at the root or
+/// under `[workspace]`.
+fn existing_table_mut<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    prefix: &str,
+    tool: &str,
+) -> Option<&'a mut toml_edit::Table> {
+    let scope = match prefix.is_empty() {
+        true => Some(document.as_table_mut()),
+        false => document
+            .get_mut("workspace")
+            .and_then(toml_edit::Item::as_table_mut),
+    }?;
+    let lints = scope.get_mut("lints")?.as_table_mut()?;
+    lints.get_mut(tool)?.as_table_mut()
 }
 
 fn has_key(
@@ -1645,6 +1701,60 @@ mod tests {
         assert!(note.contains("gained 41"), "{report:?}");
         assert!(note.contains("[lints]"), "{report:?}");
         drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn clippy_all_gains_priority_minus_one_and_keeps_its_level_and_priority() {
+        for (tag, body, expected) in [
+            (
+                "bare warn",
+                "all = \"warn\"\n",
+                "all = { level = \"warn\", priority = -1 }",
+            ),
+            (
+                "bare deny with comment",
+                "all = \"deny\" # keep\n",
+                "all = { level = \"deny\", priority = -1 } # keep",
+            ),
+            (
+                "inline",
+                "all = { level = \"forbid\" }\n",
+                "all = { level = \"forbid\", priority = -1 }",
+            ),
+            (
+                "explicit priority",
+                "all = { level = \"warn\", priority = 2 }\n",
+                "all = { level = \"warn\", priority = 2 }",
+            ),
+        ] {
+            let manifest = format!("{}[lints.clippy]\n{body}", package("m"));
+            let (dir, _) = merged("all-priority", &manifest);
+            let text = text_of(&dir);
+            assert!(text.contains(expected), "{tag}: {text}");
+            drop(fs::remove_dir_all(&dir));
+        }
+        let root = "[workspace]\nmembers = [\"a\"]\n\n[workspace.lints.clippy]\nall = \"warn\"\n";
+        let dir = workspace_at("all-priority-ws", root, &[("a", &package("a"))]);
+        merge_at(&dir, "library-core");
+        let text = text_of(&dir);
+        assert!(
+            text.contains("all = { level = \"warn\", priority = -1 }"),
+            "{text}"
+        );
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn clippy_all_without_a_level_is_left_alone() {
+        for untouched in [
+            "[lints.clippy]\nall = {}\n",
+            "[lints.clippy]\nall = 5\n",
+            "[lints.clippy]\nall.level = \"warn\"\n",
+        ] {
+            let mut doc: toml_edit::DocumentMut = untouched.parse().expect("toml");
+            super::upgrade_clippy_all(&mut doc, "");
+            assert_eq!(doc.to_string(), untouched);
+        }
     }
 
     #[test]
