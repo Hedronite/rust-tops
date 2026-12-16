@@ -61,6 +61,8 @@ cargo tops gate                            # runs the gate (fails before baselin
 cargo tops baseline --init && cargo tops gate
 ```
 
+The workflow `init` and `adopt` write is a two-job CI floor: `msrv` plus `tops-gate`, which downloads the checksummed and GitHub build-provenance-attested `cargo-tops` release binary pinned by `CARGO_TOPS_VERSION` (no adopter compile) and runs `cargo tops lock --verify` and `cargo tops gate`. Workspaces of two or more members fan out a `tops-gate-member` matrix over the sorted member paths and keep one required `tops-gate` fan-in check.
+
 Full command flags, exit codes, exemptions, manual drop-in setup, and Nix overlay usage live in [`docs/CLI.md`](docs/CLI.md).
 
 ## The gate

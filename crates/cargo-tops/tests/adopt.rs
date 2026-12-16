@@ -941,6 +941,150 @@ fn a_workflow_that_is_there_stops_the_run_unless_forced() {
     assert!(workflow.contains("tops-gate:"), "{workflow}");
 }
 
+/// Run actionlint on a workflow when the host has it; a Rust CI runner does
+/// not install it. The workflow must still parse in every case.
+fn actionlint_if_available(path: &std::path::Path) {
+    let available = Command::new("actionlint")
+        .arg("--version")
+        .output()
+        .ok()
+        .is_some_and(|out| out.status.success());
+    if !available {
+        return;
+    }
+    let out = Command::new("actionlint")
+        .arg(path)
+        .output()
+        .expect("spawn actionlint");
+    assert!(
+        out.status.success(),
+        "actionlint: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn step_runs(job: &Value) -> Vec<&str> {
+    job.get("steps")
+        .and_then(Value::as_array)
+        .expect("steps")
+        .iter()
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .collect()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test checks the multi-member workflow matrix, fan-in aggregator, and actionlint"
+)]
+fn multi_member_adopt_writes_a_member_matrix_and_tops_gate_fan_in() {
+    let fixture = Fixture::new("multi-workflow");
+    fixture.written(&["--yes"]);
+    let workflow = fixture.read(".github/workflows/rust-tops.yml");
+    let doc: Value = serde_saphyr::from_str(&workflow).expect("workflow parses as YAML");
+    let jobs = doc.get("jobs").and_then(Value::as_object).expect("jobs");
+    for id in [
+        "msrv",
+        "tops-gate-member",
+        "tops-gate",
+        "miri",
+        "kani",
+        "callgrind-hot",
+    ] {
+        assert!(jobs.contains_key(id), "{id}: {workflow}");
+    }
+    for id in [
+        "fmt-clippy-deny",
+        "nextest",
+        "feature-matrix",
+        "coverage-crap",
+    ] {
+        assert!(!jobs.contains_key(id), "{id}: {workflow}");
+    }
+    let member = &jobs["tops-gate-member"];
+    assert_eq!(
+        member.pointer("/strategy/fail-fast"),
+        Some(&Value::from(false))
+    );
+    assert_eq!(
+        member.pointer("/strategy/matrix/member"),
+        Some(&json!([
+            "crates/bare",
+            "crates/cli",
+            "crates/core",
+            "crates/ffi",
+            "crates/os"
+        ]))
+    );
+    assert_eq!(
+        member.pointer("/env/CARGO_TOPS_VERSION"),
+        Some(&json!(env!("CARGO_PKG_VERSION")))
+    );
+    let runs = step_runs(member);
+    assert!(
+        runs.contains(&"cargo tops lock --verify --max-tier 1 --path \"${{ matrix.member }}\""),
+        "{runs:?}"
+    );
+    assert!(
+        runs.iter().any(|run| run.starts_with(
+            "cargo tops gate --max-tier 1 --path \"${{ matrix.member }}\" --base \"origin/"
+        )),
+        "{runs:?}"
+    );
+    let fan = &jobs["tops-gate"];
+    assert_eq!(fan.get("needs"), Some(&json!(["tops-gate-member"])));
+    assert_eq!(fan.get("if"), Some(&Value::from("always()")));
+    assert_eq!(
+        fan.pointer("/steps/0/env/MEMBER_RESULT"),
+        Some(&Value::from("${{ needs.tops-gate-member.result }}"))
+    );
+    let fan_run = step_runs(fan).join("\n");
+    assert!(fan_run.contains("exit 1"), "{fan_run}");
+    let path = fixture.base.join("multi-rust-tops.yml");
+    fs::write(&path, &workflow).expect("write lint target");
+    actionlint_if_available(&path);
+}
+
+#[test]
+fn single_member_adopt_writes_the_two_job_floor() {
+    let fixture = Fixture::new("single-workflow");
+    let root = ROOT.replace("members = [\"crates/*\"]", "members = [\"crates/core\"]");
+    fixture.write("Cargo.toml", &root);
+    for member in ["bare", "cli", "ffi", "os"] {
+        fs::remove_dir_all(fixture.root.join("crates").join(member)).expect("remove member");
+    }
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["commit", "-q", "-m", "single"]);
+    fixture.written(&["--yes"]);
+    let workflow = fixture.read(".github/workflows/rust-tops.yml");
+    let doc: Value = serde_saphyr::from_str(&workflow).expect("workflow parses as YAML");
+    let jobs = doc.get("jobs").and_then(Value::as_object).expect("jobs");
+    let mut ids: Vec<&str> = jobs.keys().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["msrv", "tops-gate"], "{workflow}");
+    assert!(!workflow.contains("tops-gate-member"), "{workflow}");
+    let gate = &jobs["tops-gate"];
+    assert_eq!(
+        gate.pointer("/env/CARGO_TOPS_VERSION"),
+        Some(&json!(env!("CARGO_PKG_VERSION")))
+    );
+    let runs = step_runs(gate);
+    assert!(
+        runs.contains(&"cargo tops lock --verify --max-tier 1"),
+        "{runs:?}"
+    );
+    assert!(
+        runs.contains(
+            &"cargo tops gate --max-tier 1 --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
+        ),
+        "{runs:?}"
+    );
+    let path = fixture.base.join("single-rust-tops.yml");
+    fs::write(&path, &workflow).expect("write lint target");
+    actionlint_if_available(&path);
+}
+
 #[test]
 fn a_tool_at_another_version_stops_before_anything_is_written() {
     let fixture = Fixture::new("old-crap");

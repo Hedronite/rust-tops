@@ -14,7 +14,7 @@ fn fixture(name: &str, workspace: &str, drop_in: &str) -> PathBuf {
     .expect("write Cargo.toml");
     fs::write(
         root.join("config/drop-in/rust-tops.yml"),
-        format!("jobs:\n  g:\n    steps:\n      - run: cargo +1.99.1 install cargo-tops --version {drop_in} --locked\n"),
+        format!("jobs:\n  g:\n    env:\n      CARGO_TOPS_VERSION: \"{drop_in}\"\n    steps: []\n"),
     )
     .expect("write the drop-in");
     root
@@ -45,21 +45,26 @@ fn a_planted_older_pin_fails_and_names_both_versions() {
     let (code, text) = pins(&fixture("planted", "0.4.0", "0.3.9"));
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.contains("installs cargo-tops 0.3.9, the workspace is 0.4.0"),
+        text.contains("pins CARGO_TOPS_VERSION 0.3.9, the workspace is 0.4.0"),
         "{text}"
     );
 }
 
 #[test]
-fn a_drop_in_with_no_install_line_fails() {
+fn a_drop_in_with_no_version_pin_fails() {
     let root = fixture("noline", "0.4.0", "0.4.0");
-    fs::write(root.join("config/drop-in/rust-tops.yml"), "jobs: {}\n").expect("rewrite");
-    let (code, text) = pins(&root);
-    assert_eq!(code, 1, "{text}");
-    assert!(
-        text.contains("has no `install cargo-tops --version X` line"),
-        "{text}"
-    );
+    for bad in [
+        "jobs: {}\n",
+        "jobs:\n  g:\n    env:\n      CARGO_TOPS_VERSION: 0.4.0\n",
+    ] {
+        fs::write(root.join("config/drop-in/rust-tops.yml"), bad).expect("rewrite");
+        let (code, text) = pins(&root);
+        assert_eq!(code, 1, "{bad}: {text}");
+        assert!(
+            text.contains("has no `CARGO_TOPS_VERSION: \"X\"` pin"),
+            "{text}"
+        );
+    }
 }
 
 #[test]

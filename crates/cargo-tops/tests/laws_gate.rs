@@ -2149,6 +2149,255 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     );
 }
 
+fn write_workflow(fixture: &Fixture, workflow: &str) {
+    fs::write(
+        fixture.repo.join(".github/workflows/rust-tops.yml"),
+        workflow,
+    )
+    .expect("write workflow");
+}
+
+/// The cases every checked gate-aware law must have when a workflow is sound.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one assertion helper checks all 53 law rows and the gate-aware verdicts together"
+)]
+fn assert_all_53_laws_pass(cases: &serde_json::Value, text: &str) {
+    let laws = cases
+        .get("laws")
+        .and_then(serde_json::Value::as_array)
+        .expect("laws");
+    assert_eq!(laws.len(), 53, "the law table must hold all 53 rows");
+    assert_eq!(
+        cases.get("passed"),
+        Some(&serde_json::json!(true)),
+        "{cases}"
+    );
+    let checked = laws
+        .iter()
+        .filter(|law| law.get("status").and_then(serde_json::Value::as_str) == Some("checked"))
+        .count();
+    assert_eq!(laws_evaluated(text), (checked, 53), "{text}");
+    assert!(checked > 0, "no law was checked: {cases}");
+    for law in laws {
+        if law.get("status").and_then(serde_json::Value::as_str) == Some("checked") {
+            assert!(
+                matches!(
+                    law.get("verdict").and_then(serde_json::Value::as_str),
+                    Some("Allow" | "Ack")
+                ),
+                "{law}"
+            );
+        }
+    }
+    for (name, case) in [
+        ("ci_matrix_matches_class", "ClassJobPresent"),
+        ("fmt_is_tier0", "FmtTier0"),
+        ("msrv_enforced", "MsrvJobPresent"),
+        ("clippy_toolchain_pinned", "ClippyPinned"),
+        ("coverage_features_match_workspace", "CoverageMatch"),
+        ("artifact_check_is_its_own_step", "ArtifactOwnStep"),
+        ("drop_in_is_a_floor_not_a_ceiling", "DropInFloor"),
+    ] {
+        let entry = law(cases, name);
+        assert_eq!(
+            entry.get("case"),
+            Some(&serde_json::json!(case)),
+            "{name}: {entry}"
+        );
+        assert_eq!(
+            entry.get("verdict"),
+            Some(&serde_json::json!("Allow")),
+            "{name}: {entry}"
+        );
+    }
+}
+
+const LEGACY_SIX_JOB_WORKFLOW: &str = r#"name: rust-tops
+on:
+  pull_request:
+jobs:
+  fmt-clippy-deny:
+    runs-on: ubuntu-latest
+    steps:
+      - id: toolchain
+        run: echo "channel=1.99.1" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo deny check
+  nextest:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo nextest run --workspace --all-features --profile ci
+      - run: cargo test --doc --workspace --all-features
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo check --workspace --all-features --locked
+  feature-matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo check -p fixture --no-default-features --locked
+  coverage-crap:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p target/coverage
+          cargo llvm-cov nextest --workspace --all-features \
+            --lcov --output-path target/coverage/lcov.info
+          test -s target/coverage/lcov.info
+      - run: |
+          cargo crap --lcov target/coverage/lcov.info --format json --output target/crap.json
+          test -s target/crap.json
+  tops-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops gate --max-tier 1 --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+"#;
+
+const MULTI_MEMBER_WORKFLOW: &str = r#"name: rust-tops
+on:
+  pull_request:
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo check --workspace --all-features --locked
+  tops-gate-member:
+    strategy:
+      fail-fast: false
+      matrix:
+        member: ["crates/a", "crates/b"]
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops lock --verify --max-tier 1 --path "${{ matrix.member }}"
+      - run: cargo tops gate --max-tier 1 --path "${{ matrix.member }}" --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+  tops-gate:
+    needs: [tops-gate-member]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          MEMBER_RESULT: ${{ needs.tops-gate-member.result }}
+        run: |
+          if [ "${MEMBER_RESULT}" != "success" ]; then
+            echo "tops-gate-member result: ${MEMBER_RESULT}" >&2
+            exit 1
+          fi
+"#;
+
+#[test]
+fn two_job_multi_member_and_legacy_workflows_pass_all_53_laws() {
+    let new_two_job = include_str!("../templates/drop-in/rust-tops.yml");
+    for (name, workflow) in [
+        ("laws-53-two-job", new_two_job),
+        ("laws-53-multi", MULTI_MEMBER_WORKFLOW),
+        ("laws-53-legacy", LEGACY_SIX_JOB_WORKFLOW),
+    ] {
+        let fixture = fixture_with(name, &["static-lint", "laws"]);
+        write_workflow(&fixture, workflow);
+        adopt(&fixture, Origin::None);
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+        assert_eq!(out.status.code(), Some(0), "{name}: {text}");
+        assert_all_53_laws_pass(&cases_json(&fixture), &text);
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test carries the coverage, artifact, msrv, and floor cheat workflows and their refusals"
+)]
+fn cheating_workflows_still_refuse_the_gate_aware_laws() {
+    let coverage_disagree = r#"name: cheat
+on: pull_request
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo check
+  tops-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops gate --max-tier 1
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo llvm-cov nextest --lcov
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo nextest run --workspace --all-features
+"#;
+    let chained = r#"name: cheat
+on: pull_request
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo check
+  tops-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops gate --max-tier 1
+      - run: cargo llvm-cov nextest --workspace --all-features --lcov --output-path target/coverage/lcov.info && test -s target/coverage/lcov.info
+"#;
+    let no_msrv = r#"name: cheat
+on: pull_request
+jobs:
+  tops-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops gate --max-tier 1
+"#;
+    for (name, workflow, wanted, case) in [
+        (
+            "cheat-coverage",
+            coverage_disagree,
+            "coverage_features_match_workspace",
+            "CoverageNarrow",
+        ),
+        (
+            "cheat-artifact",
+            chained,
+            "artifact_check_is_its_own_step",
+            "ArtifactFolded",
+        ),
+        ("cheat-msrv", no_msrv, "msrv_enforced", "MsrvJobMissing"),
+        (
+            "cheat-floor",
+            no_msrv,
+            "drop_in_is_a_floor_not_a_ceiling",
+            "DropInCeiling",
+        ),
+    ] {
+        let fixture = fixture_with(name, &["static-lint", "laws"]);
+        write_workflow(&fixture, workflow);
+        adopt(&fixture, Origin::None);
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+        assert_eq!(out.status.code(), Some(1), "{name}: {text}");
+        let cases = cases_json(&fixture);
+        assert_eq!(
+            cases
+                .get("laws")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(53),
+            "{name}: {cases}"
+        );
+        let entry = law(&cases, wanted);
+        assert_eq!(entry["verdict"], "Refuse", "{name}: {entry}");
+        assert_eq!(entry["case"], case, "{name}: {entry}");
+        assert!(
+            refused_laws(&cases).iter().any(|law| law == wanted),
+            "{name}: {cases}"
+        );
+    }
+}
+
 /// An adopter's committed repo, judged with nothing but cargo-tops: the
 /// refusing law fails the gate, and every checked law has a verdict.
 #[test]

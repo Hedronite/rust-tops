@@ -13,8 +13,15 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Added
+
+- Slice 4.2 drop-in installer (`AR-L15`): `tops-gate` downloads `cargo-tops-v${CARGO_TOPS_VERSION}-<target>.tar.gz` and `SHA256SUMS` from the GitHub release for `Linux-x86_64` / `Darwin-arm64` (failing closed on other platforms), verifies the checksum and the build-provenance attestation (`gh attestation verify --repo Hedronite/rust-tops --signer-workflow Hedronite/rust-tops/.github/workflows/release.yml`), installs the binary to `${HOME}/.local/bin`, and appends it to `GITHUB_PATH`. Adopter CI no longer compiles `cargo-tops`. `xtask pins` checks `CARGO_TOPS_VERSION` against the workspace version.
+- Multi-member workflow generation (`AR-L15(3)`): `cargo tops adopt` for two or more members writes `msrv`, a `tops-gate-member` matrix over sorted member paths (`fail-fast: false`, per-member `--path`, attested installer), and a `tops-gate` fan-in aggregator (`needs: [tops-gate-member]`, `if: always()`, failing unless the matrix succeeded) that keeps the required `tops-gate` check name, plus deduplicated class overlays. Single-crate `init` and single-member `adopt` emit the two-job `msrv` + `tops-gate` floor.
+
 ### Changed
 
+- Slice 4.2 / `AR-L15(2)` drop-in floor collapsed to two base jobs, `msrv` and `tops-gate`, removing `fmt-clippy-deny`, `nextest`, `feature-matrix`, and `coverage-crap` so `cargo tops gate` is the single lint/test/coverage authority (no standalone `cargo clippy -- -D warnings` conflict under `enforce: ratchet`).
+- Gate-aware workflow fact readers (`crates/cargo-tops/src/facts.rs`), with the 53-law table (`spec/Laws.lean`, `laws.json`, `NAMES`) untouched: a workflow running `cargo tops gate` satisfies `H-06` baseline keywords while still requiring class tier-2+ jobs, `H-22` fmt tier-0, `H-25` pinned-toolchain fallback, `H-45` matching coverage features (still refusing explicit disagreeing `cargo llvm-cov` / nextest segments), and `H-50` artifact checks (still refusing `test -s` folded into or `&&`-chained onto a cargo command). `H-24` and `H-52` keep passing on legacy six-job, new two-job, and multi-member matrix workflows.
 - Phase 2 closeout (slices 2.5 and 2.6): split `crates/cargo-tops/src/main.rs` into `cli.rs` and `init.rs`, removed the dead non-Unix `PathParent` writer, burned the CRAP debt down to zero functions over the cap, and burned down the Q14 legacy suppression boilerplate across `crates/`, `xtask/` and `examples/`.
 - The kit now runs under `enforce: hard` with no debt ledger: `rust-tops-baseline.json` is removed, the root `rust-tops.yaml` declares protocol 1.6.0 with the real gate entrypoint in `crate.hot_paths`, and every non-exempt function and coverage floor binds directly.
 

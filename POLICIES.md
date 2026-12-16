@@ -20,17 +20,16 @@ adding a matrix key is a product change — it forks the required-check set.
 
 | Gate | Rule |
 | --- | --- |
-| `fmt-clippy-deny` | `cargo fmt --check`, `clippy --all-targets --all-features -- -D warnings`, `cargo deny check` |
-| `nextest` | `cargo nextest --profile ci` + `cargo test --doc`, both `--all-features` |
+| `tops-gate` | installs the checksummed and GitHub build-provenance-attested `cargo-tops` release binary pinned by `CARGO_TOPS_VERSION`, runs `cargo tops lock --verify --max-tier 1`, then `cargo tops gate --max-tier 1 --base ...` (one gate enforcing fmt, clippy, deny, nextest, coverage and the instance's enabled layers) |
 | `msrv` | `cargo check --workspace --all-features --locked` on the declared MSRV |
-| `feature-matrix` | every shipped feature, on the OS that actually builds it |
-| `coverage-crap` | record LCOV + CRAP JSON; both artifacts nonempty |
+
+Legacy six-job workflows (`fmt-clippy-deny`, `nextest`, `msrv`, `feature-matrix`, `coverage-crap`, `tops-gate`) remain a valid floor: they keep `tops-gate` and `msrv`, and their extra jobs are allowed. Multi-member `adopt` workflows fan out `tops-gate-member` over the member matrix and keep a `tops-gate` fan-in aggregator as the required check.
 
 Do **not**:
 
 - set job-level `RUSTFLAGS=-D warnings` (clippy already denies; a second site double-denies and masks real lints)
 - put `--fail-under-lines` in the drop-in (floors live in `rust-tops.yaml` by class)
-- fold `test -s` into the previous command's argv (YAML orphans become cargo flags)
+- fold `test -s` into the previous command's argv (YAML orphans become cargo flags) or chain it onto a cargo command with `&&`
 - skip sysdeps because Ubuntu happens to compile without the FFI feature on
 
 ## Sysdeps and MSRV
