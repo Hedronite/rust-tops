@@ -610,14 +610,26 @@ impl Mutated {
     }
 }
 
-/// `cargo-mutants` is looked up before the diff, so an empty diff cannot
-/// hide a missing tool. A base that was named and is not a commit fails the
-/// layer before any command runs. A failed diff is `Failed`; nothing waives
-/// it. An empty one is `Vacuous` and `cargo mutants` does not run, except
-/// that no base at all fails under CI. [`steps::stop_note`] words every one
-/// of these stops. When `cargo mutants` runs, an `outcomes.json` from an
-/// earlier run is removed first, and exit 0, 2 (missed) and 3 (timeouts)
-/// are a finished run whose ledger the judge reads.
+/// The first mutation tool missing from `PATH`: `cargo-mutants`, then
+/// `cargo-nextest` (PROTOCOL.md §8.3, §14.5).
+fn missing_mutation_tool(plan: &MutationPlan) -> Option<steps::MissingTool> {
+    let nextest = ["cargo".to_string(), "nextest".to_string()];
+    for argv in [plan.mutants.argv.as_slice(), &nextest[..]] {
+        if let Err(missing) = steps::check_tool(argv) {
+            return Some(missing);
+        }
+    }
+    None
+}
+
+/// `cargo-mutants` and `cargo-nextest` are looked up before the diff, so an
+/// empty diff cannot hide a missing tool. A base that was named and is not a
+/// commit fails the layer before any command runs. A failed diff is `Failed`;
+/// nothing waives it. An empty one is `Vacuous` and `cargo mutants` does not
+/// run, except that no base at all fails under CI. [`steps::stop_note`] words
+/// every one of these stops. When `cargo mutants` runs, an `outcomes.json`
+/// from an earlier run is removed first, and exit 0, 2 (missed) and 3
+/// (timeouts) are a finished run whose ledger the judge reads.
 pub(crate) fn run_mutation(
     dir: &Path,
     layer: &str,
@@ -625,7 +637,7 @@ pub(crate) fn run_mutation(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
 ) -> Result<Mutated> {
-    if let Err(missing) = steps::check_tool(&plan.mutants.argv) {
+    if let Some(missing) = missing_mutation_tool(plan) {
         println!("{missing}");
         return Ok(Mutated::without_outcomes(finish(
             layer,

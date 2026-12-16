@@ -1,0 +1,117 @@
+# Scheduled sharded mutation run (PROTOCOL.md §8.3, §8.4). Not a PR gate.
+# The job bodies match crates/cargo-tops/templates/drop-in/jobs/mutants-nightly.yml.
+name: mutants-nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants-shard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # 2026-10-16
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: nextest@0.9.145
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Run mutation shard ${{ matrix.shard }}/4
+        id: mutants
+        continue-on-error: true
+        run: |
+          cargo mutants --test-tool nextest --shard "${{ matrix.shard }}/4" --output "mutants-shard-${{ matrix.shard }}"
+      - name: Upload shard outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutants-shard-${{ matrix.shard }}/mutants.out/outcomes.json
+          if-no-files-found: warn
+      - name: Fail shard on cargo-mutants exit
+        if: steps.mutants.outcome != 'success'
+        run: exit 1
+
+  mutants-nightly:
+    needs: [mutants-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download shard outcomes
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - name: Aggregate mutant outcomes
+        env:
+          SHARD_RESULT: "${{ needs['mutants-shard'].result }}"
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, sys
+          from pathlib import Path
+
+          expected = [f"mutants-shard-{i}" for i in range(1, 5)]
+          files = {}
+          for path in glob.glob("shards/**/outcomes.json", recursive=True):
+              parts = Path(path).parts
+              for name in expected:
+                  if name in parts:
+                      files[name] = path
+                      break
+          result = os.environ.get("SHARD_RESULT", "")
+          reasons = []
+          if result != "success":
+              reasons.append(f"mutants-shard job result: {result or 'missing'}")
+          keys = ("caught", "missed", "timeout", "unviable")
+          totals = {key: 0 for key in keys}
+          print("| Shard | Mutants | Caught | Missed | Timeout | Unviable |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name in expected:
+              if name not in files:
+                  print(f"| {name} | missing | 0 | 0 | 0 | 0 |")
+                  reasons.append(f"{name}: missing outcomes.json")
+                  continue
+              with open(files[name], encoding="utf-8") as handle:
+                  doc = json.load(handle)
+              row = {key: int(doc.get(key, 0)) for key in keys}
+              total = int(doc.get("total_mutants", sum(row.values())))
+              print(f"| {name} | {total} | {row['caught']} | {row['missed']} | {row['timeout']} | {row['unviable']} |")
+              for key in keys:
+                  totals[key] += row[key]
+              if row["missed"] > 0:
+                  reasons.append(f"{name}: {row['missed']} missed mutant(s)")
+          all_mutants = sum(totals.values())
+          print(f"| **All** | **{all_mutants}** | **{totals['caught']}** | **{totals['missed']}** | **{totals['timeout']}** | **{totals['unviable']}** |")
+          if reasons:
+              print("")
+              for reason in reasons:
+                  print(f"- {reason}")
+              sys.exit(1)
+          PY

@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.6.0  
+**Version:** 1.7.0  
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -22,6 +22,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.5.0:** adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger, with its CRAP and coverage ratchets and `cargo tops baseline` (§16.1, §16.2), then the lint ratchet: `lints` and `suppressions` sections, the suppression census (§16.3), the strict-table lint floor (§2.3) and the `tops-strict` table in `init` (§5.7). `cargo tops` itself judges the `laws` layer, from the table the Lean spec writes (§3.1). The schema adds `enforce`, `advisory` and `baseline`. No default threshold and no part of the CRAP formula changed.
 
 > **1.6.0:** in an instance that declares it, a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have: the layer reports `exempt` and is evidence of nothing (§9.5, §19). A workspace member with no lock, toolchain file or workflows of its own reads the nearest one up to the workspace root (§14.5). The schema adds no key. No default threshold and no part of the CRAP formula changed.
+
+> **1.7.0:** the mutation layer runs `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and needs both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds optional `gates.mutation.pr_budget_seconds` (default 600 seconds); the gate records `mutation_budget` in `report.json` and prints an advisory summary line on overrun without failing (§8.7). The gate-report schema adds the optional `mutation_budget` object. No default threshold and no part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -494,7 +496,7 @@ fn encode_empty_emits_single_zero_block() {
 
 #### 6.5.1 What the gate reads
 
-The gate runs the `acceptance` layer the way it runs `property` (§9.5): the same nextest command, narrowed to the tests it selects by name, with its own filter `gates.acceptance.test_filter` (default `acceptance`). A test counts for the layer when one `::`-separated segment of its nextest name starts with the filter, so `acceptance_encode` and `journeys::acceptance_encode` count and `an_acceptance_helper` does not. When the layer takes the coverage run instead of running itself, it passes only if that run's JUnit report holds a passed test that matches. In an instance that declares 1.6.0, a live `acceptance` record excuses a missing matching test exactly as a `property` record does (§9.5, §19).
+The gate runs the `acceptance` layer the way it runs `property` (§9.5): the same nextest command, narrowed to the tests it selects by name, with its own filter `gates.acceptance.test_filter` (default `acceptance`). A test counts for the layer when one `::`-separated segment of its nextest name starts with the filter, so `acceptance_encode` and `journeys::acceptance_encode` count and `an_acceptance_helper` does not. When the layer takes the coverage run instead of running itself, it passes only if that run's JUnit report holds a passed test that matches. In an instance that declares 1.6.0 or later, a live `acceptance` record excuses a missing matching test exactly as a `property` record does (§9.5, §19).
 
 ### 6.6 Compile-fail / UI (proc-macros, tricky APIs)
 
@@ -587,8 +589,10 @@ On every PR that touches `src/`:
 
 ```bash
 git diff "$(git merge-base "$BASE" HEAD)" HEAD --unified=0 > /tmp/pr.diff
-cargo mutants --in-diff /tmp/pr.diff -j 2 -- --skip ignored
+cargo mutants --test-tool nextest --in-diff /tmp/pr.diff -j 2 -- --skip ignored
 ```
+
+The mutation layer runs nextest's `[profile.default]` and skips doctests. It needs both `cargo-mutants` and `cargo-nextest` on `PATH` before the diff runs, and `rust-tops.lock` pins both. `.cargo/mutants.toml` sets `test_tool = "nextest"`, so a direct `cargo mutants` invocation runs the same test tool as the gate.
 
 `$BASE` is the PR's base ref, such as `origin/main`. `cargo tops gate` takes it, in this order:
 
@@ -600,7 +604,7 @@ The first source that is set wins. A ref that is named by the flag or the key an
 
 `CI` counts as set when it is not empty and is not `0` or `false` (in any case). When no source gives a base, the layer is `fail` if `CI` is set. The report's `detail` and the gate's problem line name `fetch-depth: 0` and `--base`: a checkout that never fetched the base must not read as a clean diff. When `CI` is not set, the layer is `vacuous`, and the detail lists each source tried. A base that resolves but shares no history with `HEAD`, as in a shallow checkout, fails the diff and names `fetch-depth: 0` too. CI workflows pass `--base "origin/${{ github.base_ref || github.event.repository.default_branch }}"` from a checkout with `fetch-depth: 0`, because `actions/checkout` may not create `origin/HEAD`.
 
-How the gate judges the layer: it removes any `mutants.out/outcomes.json` from an earlier run, runs `cargo mutants --output <report dir>`, and reads the `outcomes.json` that run wrote there, whatever `output` an adopter's own `.cargo/mutants.toml` sets. A diff with nothing to mutate (documentation, comments, tests, CI) makes cargo-mutants 27.1.0 exit 0 and write no `mutants.out`; it says `Diff changes no Rust source files` or `No mutants to filter` on stderr. Exit 0 with no file passes as zero mutants only when the run printed one of those lines; any other missing file fails. The file must be in the shape cargo-mutants 27.1.0 writes; another release, a missing field, an outcome the gate does not know, a failed baseline, or totals that disagree with the listed outcomes (`total_mutants` included) fail the layer and name `outcomes.json`. Exit 2 with no missed outcome listed, and exit 3 with no timeout listed, fail too. cargo-mutants exits 2 when mutants were missed and 3 when some timed out; the gate treats 0, 2 and 3 as a finished run and judges it from the file, and any other exit is a failed command. Survivors are explained per function (§19): a missed mutant inside a function is explained only by a live `layer: mutation` exemption whose `symbol` names that function and whose glob covers its file, and one in no function (`function: null`) only by a live record with no `symbol` whose glob covers its file. Timeouts and unviable mutants are counted and reported; they are not survivors. The layer fails when the survivors nothing explains exceed `gates.mutation.unexplained_survivors_max`, and the problem names each of them. `kill_rate_min_pct` is a floor `check` compares with the class profile; the gate does not judge it. The mutation row's `judged` carries `caught`, `missed`, `explained`, `unexplained`, `timeouts`, `unviable` and `unexplained_survivors_max`, beside `base`.
+How the gate judges the layer: it removes any `mutants.out/outcomes.json` from an earlier run, runs `cargo mutants --test-tool nextest --in-diff <diff> -j 2 --output <report dir>`, and reads the `outcomes.json` that run wrote there, whatever `output` an adopter's own `.cargo/mutants.toml` sets. A diff with nothing to mutate (documentation, comments, tests, CI) makes cargo-mutants 27.1.0 exit 0 and write no `mutants.out`; it says `Diff changes no Rust source files` or `No mutants to filter` on stderr. Exit 0 with no file passes as zero mutants only when the run printed one of those lines; any other missing file fails. The file must be in the shape cargo-mutants 27.1.0 writes; another release, a missing field, an outcome the gate does not know, a failed baseline, or totals that disagree with the listed outcomes (`total_mutants` included) fail the layer and name `outcomes.json`. Exit 2 with no missed outcome listed, and exit 3 with no timeout listed, fail too. cargo-mutants exits 2 when mutants were missed and 3 when some timed out; the gate treats 0, 2 and 3 as a finished run and judges it from the file, and any other exit is a failed command. Survivors are explained per function (§19): a missed mutant inside a function is explained only by a live `layer: mutation` exemption whose `symbol` names that function and whose glob covers its file, and one in no function (`function: null`) only by a live record with no `symbol` whose glob covers its file. Timeouts and unviable mutants are counted and reported; they are not survivors. The layer fails when the survivors nothing explains exceed `gates.mutation.unexplained_survivors_max`, and the problem names each of them. `kill_rate_min_pct` is a floor `check` compares with the class profile; the gate does not judge it. The mutation row's `judged` carries `caught`, `missed`, `explained`, `unexplained`, `timeouts`, `unviable` and `unexplained_survivors_max`, beside `base`.
 
 Pass criteria:
 
@@ -619,10 +623,10 @@ Skipping a whole module because “mutation is slow” is not an explanation.
 ### 8.4 Nightly / release
 
 ```bash
-cargo mutants --workspace --jobs 4 --timeout-multiplier 2
+cargo mutants --test-tool nextest --workspace --jobs 4 --timeout-multiplier 2
 ```
 
-Shard large workspaces. Do not require 100% workspace kill rate on UI glue; require it on `hot_paths` and `unsafe`.
+Shard large workspaces with `--shard <i>/<n> --output mutants-shard-<i>`. The drop-in job template `jobs/mutants-nightly.yml` runs four shards on a nightly cron and `workflow_dispatch`, uploads each shard's `outcomes.json`, aggregates caught / missed / timeout / unviable counts in a summary table, and exits non-zero if any shard failed or is missing or any mutant was missed. Do not require 100% workspace kill rate on UI glue; require it on `hot_paths` and `unsafe`.
 
 ### 8.5 Agent rule
 
@@ -645,7 +649,19 @@ Mutation recompiles. Keep it cheap:
 # .cargo/mutants.toml
 exclude_re = ["src/generated/", "/pb\\.rs$"]
 examine_re = ["src/"]
+test_tool = "nextest"
 ```
+
+### 8.7 PR mutation budget (since 1.7.0)
+
+`gates.mutation.pr_budget_seconds` is an optional integer of at least 1, default **600** seconds. `cargo tops gate` times the mutation layer's commands (the diff and `cargo mutants`) and compares the wall seconds with this budget. Exceeding it is advisory: the gate records `mutation_budget` in `report.json` with `budget_seconds`, `elapsed_seconds` and `within_budget` (`false` on an overrun), and prints one summary line when the mutation layer ran:
+
+```text
+mutation budget: 42.3s / 600s (within budget)
+mutation budget: 645.1s / 600s (over budget — advisory; missed mutants still fail)
+```
+
+An overrun never changes the exit code. Missed mutants and kill-rate floors remain hard failures. `mutation_budget` is absent when the mutation layer did not run (a dry run, a disabled layer, or a layer above `--max-tier`). An instance that omits `pr_budget_seconds`, including a 1.6.0 instance, gets the 600-second default and validates unchanged.
 
 ---
 
@@ -708,7 +724,7 @@ A good property kills operator mutants that example tests miss (`<` vs `<=`, off
 - **It runs itself** when no coverage run is credited. Its command is the shared nextest run with `-E 'test(/(^|::)<filter>/)'` and `--no-tests=fail`, so a filter that selects nothing fails the layer. A filter is letters, digits and underscore only (`^[A-Za-z0-9_]+$`), so it is a plain regex literal and needs no escaping. `check` refuses any other value, and the gate exits 2.
 - **It takes the coverage run** when its command carries `--workspace`, `--all-features` and `--profile ci`. The coverage run must also have written a nextest JUnit report, holding at least one passed test that matches. The gate reads the file where nextest wrote it: the workspace root from `cargo metadata`, then nextest's `[store] dir` from `.config/nextest.toml` (default `target/nextest`), then `ci/<path>` with `path` from `[profile.ci.junit]`. `CARGO_TARGET_DIR` and `build.target-dir` do not move it. A report dated before the credited run began, or in the future, was not written by that run, so it is stale and not evidence; the gate never deletes it. No match, only failed or skipped matches, no report, or a stale report is `fail`. The report's `detail`, the failure line and `problems` all name the filter, the path read (relative to the workspace root), and the fix.
 - **The same rule** applies to the whole workspace, not to one crate, so credit equals running.
-- **A dated exemption** (since 1.6.0, §19). In an instance that declares 1.6.0, with a live `property` record, finding no matching test is not a failure: the verdict is `exempt`, and the line on stdout, the row's `detail` and the summary name the record. It is found in the same two places: the layer's own run selects no test (`cargo nextest` exits 4), or the credited run's report holds none that matches. Only absence is excused. A matching test that fails or is skipped, a missing or stale report, and a failed coverage run are `fail` as before. Because the search covers the whole workspace, a matching test in any member passes the layer, and the record then has nothing to excuse.
+- **A dated exemption** (since 1.6.0, §19). In an instance that declares 1.6.0 or later, with a live `property` record, finding no matching test is not a failure: the verdict is `exempt`, and the line on stdout, the row's `detail` and the summary name the record. It is found in the same two places: the layer's own run selects no test (`cargo nextest` exits 4), or the credited run's report holds none that matches. Only absence is excused. A matching test that fails or is skipped, a missing or stale report, and a failed coverage run are `fail` as before. Because the search covers the whole workspace, a matching test in any member passes the layer, and the record then has nothing to excuse.
 
 The same keys exist for `acceptance` under `gates.acceptance` (§6.5.1).
 
@@ -981,7 +997,7 @@ Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner
 **Matching.** A first word after the tool's name that is digits and dots is the version (a trailing dot goes). A pin matches when its dot-separated parts are the first parts of the version found: `0.12` matches `0.12.0` and `0.12.3`, and does not match `0.120.0`; `0.12.3` does not match `0.12`. A pre-release or a build (`0.9.0-rc.1`, `1.99.1-nightly`, `0.9.0+abc`) matches no pin, and the whole word is named as found. A line that does not have the shape above is a mismatch and is named as found; empty output reads `no version line`. A command that cannot be run, does not exit 0, or runs past the limit is a missing tool, and the line names the command and how it failed (`exited 101`, `timed out`).
 
 **In the gate.**
-- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property` and `acceptance` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `crap` (`cargo-crap`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
+- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property` and `acceptance` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `crap` (`cargo-crap`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
 - A tool that prints another version fails its layer with the verdict `tool-mismatch`. The layer's `detail`, its problem and the line on stdout carry the same words: `mismatch <tool>: pin <pin>, found <found>`. The kind is `environment` and the exit code is 3. None of the layer's commands run.
 - A tool that cannot be run is the `tool-missing` verdict, in the same words in the same three places: `missing  <tool>: pin <pin>, `<command>` <how it failed>`.
 - A layer that takes another layer's run takes its verdict, `tool-mismatch` included.
@@ -1241,7 +1257,7 @@ The `symbol` of a `crap` or `mutation` record matches the function name as cargo
 
 A `Cli::twice` record does not match the trait-impl form above, since that name ends in `Cli>::twice`; write it as the table shows. The `path` is what tells two file modules apart.
 
-**`property` and `acceptance` records (since 1.6.0).** This applies to an instance that declares `protocol.version` `1.6.0`. An instance that declares an earlier version reads such a record as before: it may name any path and a `symbol`, and it excuses no missing test. In a 1.6.0 instance such a record is about a test that is not there, so it is for the whole crate: its `path` is `.` or `**`, and it has no `symbol`. Any other shape is a config error, and `check` and `gate` exit 2 naming the record. While it is live, the layer stays enabled and a missing matching test gives the verdict `exempt` instead of `fail` (§9.5). `exempt` does not fail the gate. It is never evidence: no law counts the run, and the `ok:` line does not count it as passed. It excuses nothing else, and on its `expires` date it excuses nothing and is reported like every expired record.
+**`property` and `acceptance` records (since 1.6.0).** This applies to an instance that declares `protocol.version` `1.6.0` or a later additive version such as `1.7.0`. An instance that declares an earlier version reads such a record as before: it may name any path and a `symbol`, and it excuses no missing test. In a 1.6.0 or later instance such a record is about a test that is not there, so it is for the whole crate: its `path` is `.` or `**`, and it has no `symbol`. Any other shape is a config error, and `check` and `gate` exit 2 naming the record. While it is live, the layer stays enabled and a missing matching test gives the verdict `exempt` instead of `fail` (§9.5). `exempt` does not fail the gate. It is never evidence: no law counts the run, and the `ok:` line does not count it as passed. It excuses nothing else, and on its `expires` date it excuses nothing and is reported like every expired record.
 
 ```yaml
 exemptions:
@@ -1322,13 +1338,13 @@ cargo bench --bench hot          # local criterion
 
 **Normative (non-compliance is a failed protocol run):** §§1 A1–A8, 2 (formula + scar-guard + thresholds for new and changed code + the baseline ratchet), 2.3 enforcement modes, the static-lint counting and the strict-table lint floor, and 16.1–16.3 the debt ledger and the suppression census (since 1.5.0), 5.7 the strict table and `init` (since 1.5.0), 4 class minima, 5.4 density rules, 6.5 acceptance-oracle rule, 7 coverage floors, 14.4 the adoption record, 8.3 zero unexplained survivors on the diff, 9.2 required properties, 11.2 Miri on unsafe, 12.1 order of attack, 12.4 Callgrind on listed hot paths, 14.2 agent orders, 19 exemption shape, 3.1 a `Refuse` from an enabled `laws` layer.
 
-**Advisory:** clippy pedantic cherry-picks, dashboard score, Criterion numbers on laptops, `cargo-crappy` idiom penalty, branch coverage until LLVM is stable on the crate.
+**Advisory:** clippy pedantic cherry-picks, dashboard score, Criterion numbers on laptops, `cargo-crappy` idiom penalty, branch coverage until LLVM is stable on the crate, mutation `pr_budget_seconds` overrun notice (§8.7).
 
 ---
 
 ## 23. Versioning
 
-This spec is `1.6.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `1.7.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1341,6 +1357,8 @@ This spec is `1.6.0`. Additive layers bump minor. Changing a default threshold o
 1.5.0 adds the enforcement modes `hard`, `ratchet` and `advisory` (§2.3) and the Baseline v2 debt ledger with `cargo tops baseline` (§16.1, §16.2). The ledger ratchets CRAP scores and, in its `coverage` object, the crate and per-file coverage that is below a floor (§7.5); `baseline --init` records both, so a missed floor does not stop it. It then adds the lint ratchet: under `ratchet` and a live `advisory` with a ledger, static-lint counts clippy diagnostics by file and lint code into `lints.json` and censuses the crate's own suppressions into `suppressions.json` (§2.3, §16.3); the ledger's `lints` and `suppressions` objects ratchet those counts, with `regressions` kinds `lints` and `suppressions`, and `baseline`, `--init` and `--check` write, adopt and hold them (§16.1, §16.2). Every instance that sets `enforce` is held to the class-filtered strict table: a missing or lowered row, a group below a row it contains, a lowering rustflag and a lowering `--cap-lints allow` all fail (§2.3). `cargo tops init` merges that table, format-preserving, into the manifest or the workspace root's `[workspace.lints]` (§5.7). No schema key is added for the ratchet: `lints` and `suppressions` were optional objects in `schema/baseline.schema.json` already, and are read now. `cargo tops init` writes `enforce: ratchet`, so a new instance needs a ledger before its gate passes. The schema adds the optional `enforce`, `advisory` and `baseline`, and the new `schema/baseline.schema.json` describes the ledger; 1.2.0 to 1.4.0 instances still validate, and one that omits `enforce` is judged for CRAP and coverage as before. The gate report adds the optional `enforce`, `enforced`, `advisory_expires` and `warnings`, where unknown lock keys are listed. `cargo tops lock --write` refuses a read-only or hard-linked lock (§14.5). Baseline v1 is deprecated. The `laws` layer is judged by `cargo tops` from the table the Lean spec writes (§3.1): the evaluated laws and the pass rule are as before, `runner` stays a free string, no schema key is added or removed, and a retired runner name is accepted with a warning. `cases.json` names the judge and the table's digest. No default threshold and no part of the formula changed.
 
 1.6.0 adds the dated `property` and `acceptance` exemption with its `exempt` verdict (§9.5, §19), for instances that declare it, and lets a workspace member read the workspace's lock, toolchain file and workflows (§14.5). The schema adds no key.
+
+1.7.0 runs the mutation layer through `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and requires both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds the optional `gates.mutation.pr_budget_seconds` (default 600 seconds, minimum 1); the gate times the mutation layer, records the optional `mutation_budget` object in `report.json`, and prints an advisory summary line on overrun without failing (§8.7). `.cargo/mutants.toml` sets `test_tool = "nextest"`, and the drop-in job template `jobs/mutants-nightly.yml` shards full mutation runs across four nightly shards. A 1.6.0 instance validates and gates unchanged. No default threshold and no part of the CRAP formula changed.
 
 ---
 

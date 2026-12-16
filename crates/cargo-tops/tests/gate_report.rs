@@ -48,6 +48,9 @@ case "$1 $2" in
   "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
 esac
 case "$*" in *--version) echo "stub-tool 1.2.3"; exit 0 ;; esac
+if [ "$1" = "mutants" ]; then
+  echo ' INFO No mutants to filter' >&2
+fi
 if [ -n "${CARGO_STUB_FAIL:-}" ]; then
   case "$*" in *"$CARGO_STUB_FAIL"*) exit 1 ;; esac
 fi
@@ -1105,6 +1108,159 @@ fn report_carries_enforce_and_unknown_lock_warnings() {
             .is_some_and(|w| w.contains("cargo-nexttest")),
         "{warnings:?}"
     );
+}
+
+/// Runs `git <args>` in the fixture repository.
+fn git(fixture: &Fixture, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(&fixture.repo)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Enables `mutation`, stubs `cargo-mutants`, and makes a two-commit git
+/// repository whose last commit adds `src/b.rs` so the diff is non-empty.
+fn mutation_repo(fixture: &Fixture, cargo_stub: &str) {
+    stub(&fixture.bin, "cargo-mutants", "#!/bin/sh\nexit 0\n");
+    stub(&fixture.bin, "cargo", cargo_stub);
+    enable(fixture, &["mutation"]);
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &["commit", "-q", "-m", "adopt"][..],
+    ] {
+        git(fixture, args);
+    }
+    fs::create_dir_all(fixture.repo.join("src")).expect("mkdir src");
+    fs::write(fixture.repo.join("src/b.rs"), "// b\n").expect("write b.rs");
+    git(fixture, &["add", "-A"]);
+    git(fixture, &["commit", "-q", "-m", "b"]);
+}
+
+fn mutation_budget(report: &Value) -> &Value {
+    at(report, "/mutation_budget")
+}
+
+#[test]
+fn mutation_budget_defaults_to_600_when_omitted() {
+    let fixture = fixture("budget-default");
+    mutation_repo(&fixture, CARGO_STUB);
+    let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("mutation budget: ") && text.contains("/ 600s (within budget)"),
+        "{text}"
+    );
+    let log = fs::read_to_string(fixture.root.join("cargo.log")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("mutants --test-tool nextest --in-diff ")),
+        "{log}"
+    );
+    let report = report(&fixture);
+    assert_eq!(at(mutation_budget(&report), "/budget_seconds"), &json!(600));
+    assert_eq!(at(mutation_budget(&report), "/within_budget"), &json!(true));
+    assert!(at(mutation_budget(&report), "/elapsed_seconds")
+        .as_f64()
+        .is_some());
+}
+
+#[test]
+fn mutation_budget_honors_pr_budget_seconds_from_yaml() {
+    let fixture = fixture("budget-custom");
+    edit(&fixture, |doc| {
+        let mutation = doc.pointer_mut("/gates/mutation").expect("gates.mutation");
+        set(mutation, "pr_budget_seconds", json!(1200));
+    });
+    mutation_repo(&fixture, CARGO_STUB);
+    let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("mutation budget: ") && text.contains("/ 1200s (within budget)"),
+        "{text}"
+    );
+    let report = report(&fixture);
+    assert_eq!(
+        at(mutation_budget(&report), "/budget_seconds"),
+        &json!(1200)
+    );
+    assert_eq!(at(mutation_budget(&report), "/within_budget"), &json!(true));
+}
+
+#[test]
+fn an_overrun_mutation_budget_is_advisory_and_never_fails_the_gate() {
+    let fixture = fixture("budget-over");
+    edit(&fixture, |doc| {
+        let mutation = doc.pointer_mut("/gates/mutation").expect("gates.mutation");
+        set(mutation, "pr_budget_seconds", json!(1));
+    });
+    let slow = CARGO_STUB.replace(
+        "if [ \"$1\" = \"mutants\" ]; then",
+        "if [ \"$1\" = \"mutants\" ]; then sleep 2;",
+    );
+    mutation_repo(&fixture, &slow);
+    let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("over budget — advisory; missed mutants still fail"),
+        "{text}"
+    );
+    assert!(text.contains("mutation budget: "), "{text}");
+    let report = report(&fixture);
+    assert_eq!(at(mutation_budget(&report), "/budget_seconds"), &json!(1));
+    assert_eq!(
+        at(mutation_budget(&report), "/within_budget"),
+        &json!(false)
+    );
+    assert!(
+        at(mutation_budget(&report), "/elapsed_seconds")
+            .as_f64()
+            .is_some_and(|seconds| seconds > 1.0),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_protocol_1_6_0_config_omitting_pr_budget_still_checks_and_gates() {
+    let fixture = fixture("compat-1-6");
+    edit(&fixture, |doc| {
+        let protocol = doc.get_mut("protocol").expect("protocol");
+        set(protocol, "version", json!("1.6.0"));
+    });
+    mutation_repo(&fixture, CARGO_STUB);
+    let yaml = fs::read_to_string(fixture.repo.join("rust-tops.yaml")).expect("yaml");
+    assert!(!yaml.contains("pr_budget_seconds"), "{yaml}");
+    lints::write_strict_table(&fixture.repo);
+    let check = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args(["check", "--path"])
+        .arg(&fixture.repo)
+        .env("PATH", path(&fixture))
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("spawn cargo-tops check");
+    let check_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert_eq!(check.status.code(), Some(0), "{check_text}");
+    assert!(
+        check_text.contains("matches rust-tops 1.6.0"),
+        "{check_text}"
+    );
+    let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let report = report(&fixture);
+    assert_eq!(at(&report, "/protocol_version"), &json!("1.7.0"));
+    assert_eq!(at(&report, "/mutation_budget/budget_seconds"), &json!(600));
+    assert_eq!(at(&report, "/mutation_budget/within_budget"), &json!(true));
 }
 
 /// A `cargo` stub that writes each report from the returned directory. The

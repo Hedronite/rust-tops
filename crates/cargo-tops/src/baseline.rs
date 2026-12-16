@@ -1656,6 +1656,7 @@ mod tests {
                 },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
+                    pr_budget_seconds: None,
                 },
                 base_ref: None,
                 property: None,

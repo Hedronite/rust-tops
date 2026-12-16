@@ -750,7 +750,7 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     drop(fs::remove_dir_all(&fresh.root));
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&serde_json::json!("1.6.0"))
+        Some(&serde_json::json!("1.7.0"))
     );
     assert_eq!(
         doc.pointer("/crate/msrv"),
@@ -1771,7 +1771,7 @@ fn a_real_diff_runs_mutants_on_the_report_dir_diff() {
     let log = cargo_log(&fixture);
     let report_dir = diff.parent().expect("the diff is in the report dir");
     let want = format!(
-        "mutants --in-diff {} -j 2 --output {}",
+        "mutants --test-tool nextest --in-diff {} -j 2 --output {}",
         diff.display(),
         report_dir.display()
     );

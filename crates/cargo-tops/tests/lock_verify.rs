@@ -294,6 +294,22 @@ fn max_tier_asks_only_for_the_tools_of_layers_in_range() {
 }
 
 #[test]
+fn mutation_lock_verify_requires_cargo_nextest_too() {
+    let scratch = Scratch::new("mutation-nextest");
+    init(&scratch, "library-core");
+    let pins = pins_of(&scratch.read_lock());
+    shim_all(&scratch, &pins);
+    let ok = scratch.run(&["--verify", "--max-tier", "1"]);
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    fs::remove_file(scratch.bin().join("cargo-nextest")).expect("drop nextest");
+    let out = scratch.run(&["--verify", "--max-tier", "1"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("missing  cargo-nextest"), "{said}");
+    assert!(!said.contains("missing  cargo-mutants"), "{said}");
+}
+
+#[test]
 fn the_lock_every_init_class_writes_passes_verify_against_shims_at_the_pins() {
     // `init_golden` holds every class to these bytes, so this is the lock each
     // of the eight classes gets.

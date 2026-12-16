@@ -1,6 +1,6 @@
 # Adopt the rust-tops floor
 
-Floor for a workspace that adopts protocol 1.6.0 with `cargo-tops` 0.7.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
+Floor for a workspace that adopts protocol 1.7.0 with `cargo-tops` 0.7.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
 
 ## Floor
 
@@ -30,7 +30,7 @@ One `rust-tops.yaml` per crate, protocol 1.5.0, beside that crate. The repo root
 
 ## Adopt with one command
 
-`cargo tops adopt` and `cargo tops doctor` ship in `cargo-tops` 0.7.0. `adopt` writes protocol 1.6.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. A repo that wants only the floor writes its instances as above.
+`cargo tops adopt` and `cargo tops doctor` ship in `cargo-tops` 0.7.0. `adopt` writes protocol 1.7.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. A repo that wants only the floor writes its instances as above.
 
 At the workspace root:
 
@@ -45,7 +45,7 @@ An instance or `.github/workflows/rust-tops.yml` that is already there stops `ad
 
 `cargo tops init` has the same first-gate demand when the `laws` layer is on: commit `rust-tops.lock` and `Cargo.lock` before the gate.
 
-In an instance that declares protocol 1.6.0, as `adopt` writes, a crate with no property or acceptance test takes a dated, owned exemption (PROTOCOL.md §19); a 1.5.0 instance gets no such excuse. The layer reports `exempt`, which does not fail the gate and counts for no law. A matching test that fails still fails.
+In an instance that declares protocol 1.6.0 or later, as `adopt` writes, a crate with no property or acceptance test takes a dated, owned exemption (PROTOCOL.md §19); a 1.5.0 instance gets no such excuse. The layer reports `exempt`, which does not fail the gate and counts for no law. A matching test that fails still fails.
 
 ## Doctor
 

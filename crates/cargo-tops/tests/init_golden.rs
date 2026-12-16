@@ -11,6 +11,9 @@
 //! and `cargo-tops` install pin updated to `v0.5.0` / `0.5.0`.
 //! Re-recorded for protocol 1.6.0: `protocol.version`, the adoption record, the
 //! agent file's title and the lock's `notes.schema` moved to `1.6.0`.
+//! Re-recorded for protocol 1.7.0: `protocol.version`, the adoption record,
+//! the agent file's title, `.cargo/mutants.toml` (`test_tool`) and the lock's
+//! `notes.schema` moved to `1.7.0`.
 //!
 //! Re-recorded for protocol 1.5.0 (G3): `rust-tops.yaml` sets `enforce: ratchet`
 //! and `protocol.version: "1.5.0"`, `rust-tops.lock` `notes.schema = "1.5.0"`,
