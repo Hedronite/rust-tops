@@ -691,12 +691,16 @@ fn law_rows(parts: &Parts<'_>) -> (Vec<Value>, usize, Option<usize>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::execute::{Executed, Timing};
     use super::super::judge::Judgement;
     use super::super::tests::Scratch;
-    use super::{clear, ok_line, put_judged, MutationBudget, REPORT};
+    use super::{
+        clear, mutation_budget, ok_line, put_judged, Mode, MutationBudget, Options, REPORT,
+    };
     use crate::floors;
     use serde_json::{json, Map};
     use std::fs;
+    use std::time::SystemTime;
 
     fn judged_with(commands: usize, vacuous: usize) -> Judgement {
         Judgement {
@@ -750,6 +754,54 @@ mod tests {
         assert_eq!(nums.get("suppressions"), Some(&serde_json::json!(2)));
         assert_eq!(nums.get("lint_problems"), Some(&serde_json::json!(1)));
         assert!(judged_numbers(&parts, "coverage").is_none());
+    }
+
+    fn executed_with(layers: &[(&str, f64)]) -> Executed<'static> {
+        let timing = layers
+            .iter()
+            .map(|(layer, seconds)| Timing {
+                layer: (*layer).to_string(),
+                began: SystemTime::UNIX_EPOCH,
+                seconds: *seconds,
+                tool_version: None,
+            })
+            .collect();
+        Executed {
+            started: SystemTime::UNIX_EPOCH,
+            runs: Vec::new(),
+            timing,
+            shared: Vec::new(),
+            not_run: Vec::new(),
+            listed: 0,
+            found: None,
+            exempt: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mutation_budget_needs_a_live_run_with_a_mutation_timing_row() {
+        let yaml = r#"protocol: { id: rust-tops, version: "1.7.0" }
+crate: { name: demo, class: library-core }
+goals: { tests: "x", errors: "x", invariants: "x", performance: "x" }
+layers: []
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0, pr_budget_seconds: 900 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let live = Options {
+            max_tier: 1,
+            mode: Mode::Run,
+        };
+        let dry = Options {
+            max_tier: 1,
+            mode: Mode::DryRun,
+        };
+        assert!(mutation_budget(&cfg, live, &executed_with(&[])).is_none());
+        assert!(mutation_budget(&cfg, live, &executed_with(&[("static-lint", 1.0)])).is_none());
+        let only = executed_with(&[("mutation", 12.5)]);
+        let budget = mutation_budget(&cfg, live, &only).expect("budget");
+        assert_eq!(budget.budget_seconds, 900);
+        assert!(budget.within_budget);
+        assert!(mutation_budget(&cfg, dry, &only).is_none());
     }
 
     #[test]

@@ -1149,6 +1149,35 @@ fn mutation_budget(report: &Value) -> &Value {
 }
 
 #[test]
+fn mutation_budget_is_absent_for_a_live_run_without_mutation() {
+    let fixture = fixture("budget-no-mutation");
+    let (out, text) = gate(&fixture, &[], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let report = report(&fixture);
+    assert!(report.get("mutation_budget").is_none(), "{report}");
+}
+
+#[test]
+fn mutation_budget_is_absent_when_mutation_is_above_max_tier() {
+    let fixture = fixture("budget-tier0");
+    enable(&fixture, &["mutation"]);
+    let (out, text) = gate(&fixture, &["--max-tier", "0"], None);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let report = report(&fixture);
+    assert!(report.get("mutation_budget").is_none(), "{report}");
+}
+
+#[test]
+fn mutation_budget_is_absent_on_a_dry_run_with_mutation_enabled() {
+    let fixture = fixture("budget-dry");
+    enable(&fixture, &["mutation"]);
+    let (out, text) = gate(&fixture, &["--dry-run"], None);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    let report = report(&fixture);
+    assert!(report.get("mutation_budget").is_none(), "{report}");
+}
+
+#[test]
 fn mutation_budget_defaults_to_600_when_omitted() {
     let fixture = fixture("budget-default");
     mutation_repo(&fixture, CARGO_STUB);
