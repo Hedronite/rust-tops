@@ -170,21 +170,27 @@ pub(crate) fn clippy_toml_keys(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every `clippy.toml` key that configures a lint, and the lint it names.
+#[cfg(test)]
+const LINT_KEYS: &[(&str, &str)] = &[
+    ("allow-expect-in-tests", "expect_used"),
+    ("allow-unwrap-in-tests", "unwrap_used"),
+    ("allow-dbg-in-tests", "dbg_macro"),
+    ("allow-print-in-tests", "print_stdout"),
+    ("max-fn-params-bools", "fn_params_excessive_bools"),
+    ("cognitive-complexity-threshold", "cognitive_complexity"),
+    ("too-many-lines-threshold", "too_many_lines"),
+    ("too-many-arguments-threshold", "too_many_arguments"),
+    ("type-complexity-threshold", "type_complexity"),
+];
+
 /// The lint a `clippy.toml` key configures, when it has one.
 #[cfg(test)]
 pub(crate) fn key_lint_name(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "allow-expect-in-tests" => "expect_used",
-        "allow-unwrap-in-tests" => "unwrap_used",
-        "allow-dbg-in-tests" => "dbg_macro",
-        "allow-print-in-tests" => "print_stdout",
-        "max-fn-params-bools" => "fn_params_excessive_bools",
-        "cognitive-complexity-threshold" => "cognitive_complexity",
-        "too-many-lines-threshold" => "too_many_lines",
-        "too-many-arguments-threshold" => "too_many_arguments",
-        "type-complexity-threshold" => "type_complexity",
-        _ => return None,
-    })
+    LINT_KEYS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, lint)| *lint)
 }
 
 #[expect(
@@ -233,10 +239,9 @@ pub(crate) fn expect_markers(source: &str) -> BTreeMap<usize, BTreeSet<String>> 
     expected
 }
 
-/// Every marker fires on its line, and nothing unmarked fires.
+/// The diagnostics grouped by line and lint.
 #[cfg(test)]
-pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<String>> {
-    let expected = expect_markers(source);
+fn fired_markers(diags: &[Diag]) -> BTreeMap<usize, BTreeSet<String>> {
     let mut fired: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     for diag in diags {
         fired
@@ -244,8 +249,17 @@ pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<Stri
             .or_default()
             .insert(diag.lint.clone());
     }
+    fired
+}
+
+/// Markers that did not fire on their line.
+#[cfg(test)]
+fn missing(
+    expected: &BTreeMap<usize, BTreeSet<String>>,
+    fired: &BTreeMap<usize, BTreeSet<String>>,
+) -> Vec<String> {
     let mut errors = Vec::new();
-    for (line, lints) in &expected {
+    for (line, lints) in expected {
         for lint in lints {
             let hit = fired.get(line).is_some_and(|set| set.contains(lint));
             if !hit {
@@ -253,7 +267,17 @@ pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<Stri
             }
         }
     }
-    for (line, lints) in &fired {
+    errors
+}
+
+/// Diagnostics that fired without a marker on their line.
+#[cfg(test)]
+fn unmarked(
+    expected: &BTreeMap<usize, BTreeSet<String>>,
+    fired: &BTreeMap<usize, BTreeSet<String>>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (line, lints) in fired {
         for lint in lints {
             let marked = expected.get(line).is_some_and(|set| set.contains(lint));
             if !marked {
@@ -261,6 +285,16 @@ pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<Stri
             }
         }
     }
+    errors
+}
+
+/// Every marker fires on its line, and nothing unmarked fires.
+#[cfg(test)]
+pub(crate) fn prove_markers(source: &str, diags: &[Diag]) -> Result<(), Vec<String>> {
+    let expected = expect_markers(source);
+    let fired = fired_markers(diags);
+    let mut errors = missing(&expected, &fired);
+    errors.extend(unmarked(&expected, &fired));
     if errors.is_empty() {
         Ok(())
     } else {

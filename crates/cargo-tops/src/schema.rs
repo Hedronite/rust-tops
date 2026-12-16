@@ -36,78 +36,217 @@ pub(crate) fn validate(schema: &Value, value: &Value) -> Vec<String> {
     errors
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+/// One per-keyword assertion, called when `rules` has that keyword.
+type KeywordCheck = fn(&serde_json::Map<String, Value>, &Value, &str, &mut Vec<String>);
+
+/// Every assertion keyword in the order it runs.
+const KEYWORD_CHECKS: &[(&str, KeywordCheck)] = &[
+    ("const", check_const),
+    ("enum", check_enum),
+    ("minimum", check_minimum),
+    ("maximum", check_maximum),
+    ("minLength", check_min_length),
+    ("pattern", check_pattern),
+    ("minItems", check_min_items),
+    ("items", check_items),
+];
+
 fn check(schema: &Value, value: &Value, at: &str, errors: &mut Vec<String>) {
     let Some(rules) = schema.as_object() else {
         return;
     };
-    let mut fail =
-        |msg: String| errors.push(format!("{}: {msg}", if at.is_empty() { "/" } else { at }));
-    if let Some(types) = rules.get("type") {
-        let names: Vec<&str> = match types {
-            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
-            other => other.as_str().into_iter().collect(),
-        };
-        if !names.iter().any(|name| has_type(value, name)) {
-            fail(format!(
-                "{} is not of type {}",
-                show(value),
-                names.join(" or ")
-            ));
-            return;
-        }
+    if !type_matches(rules, value, at, errors) {
+        return;
     }
-    if let Some(want) = rules.get("const") {
-        if !same(want, value) {
-            fail(format!("{} is not {}", show(value), show(want)));
-        }
-    }
-    if let Some(Value::Array(options)) = rules.get("enum") {
-        if !options.iter().any(|option| same(option, value)) {
-            let list: Vec<String> = options.iter().map(show).collect();
-            fail(format!("{} is not one of {}", show(value), list.join(", ")));
-        }
-    }
-    if let Some(number) = value.as_f64() {
-        if let Some(min) = rules.get("minimum").and_then(Value::as_f64) {
-            if number < min {
-                fail(format!("{number} is below the minimum {min}"));
-            }
-        }
-        if let Some(max) = rules.get("maximum").and_then(Value::as_f64) {
-            if number > max {
-                fail(format!("{number} is above the maximum {max}"));
-            }
-        }
-    }
-    if let Some(text) = value.as_str() {
-        if let Some(min) = rules.get("minLength").and_then(Value::as_u64) {
-            if (text.chars().count() as u64) < min {
-                fail(format!("{} is shorter than {min} characters", show(value)));
-            }
-        }
-        if let Some(pattern) = rules.get("pattern").and_then(Value::as_str) {
-            match regex::Regex::new(pattern) {
-                Ok(re) if re.is_match(text) => {}
-                Ok(_) => fail(format!("{} does not match {pattern}", show(value))),
-                Err(err) => fail(format!("schema pattern {pattern} is invalid: {err}")),
-            }
-        }
-    }
-    if let Some(items) = value.as_array() {
-        if let Some(min) = rules.get("minItems").and_then(Value::as_u64) {
-            if (items.len() as u64) < min {
-                fail(format!("has {} item(s), fewer than {min}", items.len()));
-            }
-        }
-        if let Some(item_schema) = rules.get("items") {
-            for (index, item) in items.iter().enumerate() {
-                check(item_schema, item, &format!("{at}/{index}"), errors);
-            }
+    for &(keyword, validate) in KEYWORD_CHECKS {
+        if rules.contains_key(keyword) {
+            validate(rules, value, at, errors);
         }
     }
     if let Some(map) = value.as_object() {
         object(rules, map, at, errors);
+    }
+}
+
+fn push_error(errors: &mut Vec<String>, at: &str, message: &str) {
+    let here = if at.is_empty() { "/" } else { at };
+    errors.push(format!("{here}: {message}"));
+}
+
+fn type_matches(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) -> bool {
+    let Some(types) = rules.get("type") else {
+        return true;
+    };
+    let names: Vec<&str> = match types {
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        other => other.as_str().into_iter().collect(),
+    };
+    if names.iter().any(|name| has_type(value, name)) {
+        return true;
+    }
+    push_error(
+        errors,
+        at,
+        &format!("{} is not of type {}", show(value), names.join(" or ")),
+    );
+    false
+}
+
+fn check_const(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(want) = rules.get("const") else {
+        return;
+    };
+    if !same(want, value) {
+        push_error(
+            errors,
+            at,
+            &format!("{} is not {}", show(value), show(want)),
+        );
+    }
+}
+
+fn check_enum(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(Value::Array(options)) = rules.get("enum") else {
+        return;
+    };
+    if options.iter().any(|option| same(option, value)) {
+        return;
+    }
+    let list: Vec<String> = options.iter().map(show).collect();
+    push_error(
+        errors,
+        at,
+        &format!("{} is not one of {}", show(value), list.join(", ")),
+    );
+}
+
+fn check_minimum(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(number) = value.as_f64() else {
+        return;
+    };
+    if let Some(min) = rules.get("minimum").and_then(Value::as_f64) {
+        if number < min {
+            push_error(errors, at, &format!("{number} is below the minimum {min}"));
+        }
+    }
+}
+
+fn check_maximum(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(number) = value.as_f64() else {
+        return;
+    };
+    if let Some(max) = rules.get("maximum").and_then(Value::as_f64) {
+        if number > max {
+            push_error(errors, at, &format!("{number} is above the maximum {max}"));
+        }
+    }
+}
+
+fn check_min_length(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(text) = value.as_str() else {
+        return;
+    };
+    if let Some(min) = rules.get("minLength").and_then(Value::as_u64) {
+        if (text.chars().count() as u64) < min {
+            push_error(
+                errors,
+                at,
+                &format!("{} is shorter than {min} characters", show(value)),
+            );
+        }
+    }
+}
+
+fn check_pattern(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(text) = value.as_str() else {
+        return;
+    };
+    let Some(pattern) = rules.get("pattern").and_then(Value::as_str) else {
+        return;
+    };
+    match regex::Regex::new(pattern) {
+        Ok(re) if re.is_match(text) => {}
+        Ok(_) => push_error(
+            errors,
+            at,
+            &format!("{} does not match {pattern}", show(value)),
+        ),
+        Err(err) => push_error(
+            errors,
+            at,
+            &format!("schema pattern {pattern} is invalid: {err}"),
+        ),
+    }
+}
+
+fn check_min_items(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    if let Some(min) = rules.get("minItems").and_then(Value::as_u64) {
+        if (items.len() as u64) < min {
+            push_error(
+                errors,
+                at,
+                &format!("has {} item(s), fewer than {min}", items.len()),
+            );
+        }
+    }
+}
+
+fn check_items(
+    rules: &serde_json::Map<String, Value>,
+    value: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(items) = value.as_array() else {
+        return;
+    };
+    if let Some(item_schema) = rules.get("items") {
+        for (index, item) in items.iter().enumerate() {
+            check(item_schema, item, &format!("{at}/{index}"), errors);
+        }
     }
 }
 
@@ -117,41 +256,80 @@ fn object(
     at: &str,
     errors: &mut Vec<String>,
 ) {
+    errors.extend(required_problems(rules, map, at));
+    property_problems(rules, map, at, errors);
+}
+
+fn required_problems(
+    rules: &serde_json::Map<String, Value>,
+    map: &serde_json::Map<String, Value>,
+    at: &str,
+) -> Vec<String> {
     let here = if at.is_empty() { "/" } else { at };
-    if let Some(Value::Array(required)) = rules.get("required") {
-        for key in required.iter().filter_map(Value::as_str) {
-            if !map.contains_key(key) {
-                errors.push(format!("{here}: missing required key {key}"));
-            }
-        }
-    }
+    let Some(Value::Array(required)) = rules.get("required") else {
+        return Vec::new();
+    };
+    required
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|key| !map.contains_key(*key))
+        .map(|key| format!("{here}: missing required key {key}"))
+        .collect()
+}
+
+fn property_problems(
+    rules: &serde_json::Map<String, Value>,
+    map: &serde_json::Map<String, Value>,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
     let properties = rules.get("properties").and_then(Value::as_object);
     for (key, child) in map {
         let path = format!("{at}/{key}");
         match properties.and_then(|props| props.get(key)) {
             Some(child_schema) => check(child_schema, child, &path, errors),
-            None => match rules.get("additionalProperties") {
-                Some(Value::Bool(false)) => {
-                    errors.push(format!("{here}: key {key} is not allowed"));
-                }
-                Some(extra @ Value::Object(_)) => check(extra, child, &path, errors),
-                _ => {}
-            },
+            None => extra_problem(rules, key, child, at, &path, errors),
         }
     }
 }
 
-fn has_type(value: &Value, name: &str) -> bool {
-    match name {
-        "object" => value.is_object(),
-        "array" => value.is_array(),
-        "string" => value.is_string(),
-        "boolean" => value.is_boolean(),
-        "null" => value.is_null(),
-        "number" => value.is_number(),
-        "integer" => value.as_f64().is_some_and(|n| n.fract() == 0.0),
-        _ => false,
+fn extra_problem(
+    rules: &serde_json::Map<String, Value>,
+    key: &str,
+    child: &Value,
+    at: &str,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    let here = if at.is_empty() { "/" } else { at };
+    match rules.get("additionalProperties") {
+        Some(Value::Bool(false)) => errors.push(format!("{here}: key {key} is not allowed")),
+        Some(extra @ Value::Object(_)) => check(extra, child, path, errors),
+        _ => {}
     }
+}
+
+/// The JSON types a schema `type` name accepts.
+type TypeCheck = fn(&Value) -> bool;
+
+const TYPES: &[(&str, TypeCheck)] = &[
+    ("object", Value::is_object),
+    ("array", Value::is_array),
+    ("string", Value::is_string),
+    ("boolean", Value::is_boolean),
+    ("null", Value::is_null),
+    ("number", Value::is_number),
+    ("integer", is_integer),
+];
+
+fn is_integer(value: &Value) -> bool {
+    value.as_f64().is_some_and(|n| n.fract() == 0.0)
+}
+
+fn has_type(value: &Value, name: &str) -> bool {
+    TYPES
+        .iter()
+        .any(|(type_name, matches)| *type_name == name && matches(value))
 }
 
 /// JSON Schema equality: `30` and `30.0` are the same number.
@@ -233,6 +411,7 @@ mod tests {
             assert_eq!(validate(&rule, &bad).len(), 1, "{rule} accepted {bad}");
         }
         assert!(validate(&json!({"const": 30}), &json!(30.0)).is_empty());
+        assert!(validate(&json!({"minItems": 1}), &json!([1])).is_empty());
         assert!(validate(&json!({"type": "integer"}), &json!(4.0)).is_empty());
         assert!(validate(&json!({"format": "date"}), &json!("not a date")).is_empty());
     }

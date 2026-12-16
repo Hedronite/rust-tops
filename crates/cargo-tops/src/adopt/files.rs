@@ -150,7 +150,7 @@ fn instance(member: &Member, guess: &Guess, rustc: &str) -> Result<(String, Stri
         laws: true,
     })?;
     let yaml = profiles::profile_yaml_with(&guess.class, &member.name, &planned.settings)?;
-    let yaml = profiles::with_every_tier_0_and_1_on(&crate::with_init_exemptions(&yaml));
+    let yaml = profiles::with_every_tier_0_and_1_on(&crate::init::with_init_exemptions(&yaml));
     Ok((member.shown("rust-tops.yaml"), yaml))
 }
 

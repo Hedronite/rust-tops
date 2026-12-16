@@ -62,6 +62,17 @@ pub(crate) enum Workflows {
     Broken(String),
 }
 
+impl Workflows {
+    /// The parsed workflows, `None` when absent, or why they did not parse.
+    fn checked(&self) -> Result<Option<&[Workflow]>, String> {
+        match self {
+            Self::Absent => Ok(None),
+            Self::Broken(err) => Err(format!("workflow did not parse: {err}")),
+            Self::Parsed(wfs) => Ok(Some(wfs)),
+        }
+    }
+}
+
 pub(crate) struct Ctx<'a> {
     pub dir: &'a Path,
     pub cfg: &'a TopsConfig,
@@ -223,42 +234,58 @@ pub(crate) fn find(law: &str) -> Option<&'static LawFact> {
     FACTS.iter().find(|fact| fact.law == law)
 }
 
+const SOURCE_LAW_REASON: &str = "source law: needs a Rust parser (second slice)";
+const NO_READER_YET: &str = "no fact to read yet";
+const CFG_SITES_REASON: &str = "cfg sites live in Rust source; no source scanner in this slice";
+
+/// Why a law with no [`LawFact`] is `not-evaluated`, by law name.
+const NOT_EVALUATED_REASONS: &[(&str, &str)] = &[
+    (
+        "evidence_not_self_served",
+        "intent is not readable: no file shows that a test was taken from the implementation",
+    ),
+    (
+        "report_names_its_argv",
+        "the only gate report is cargo-tops' own; a case chosen from it would grade the grader",
+    ),
+    (
+        "mutant_kill_without_scar",
+        "a scar is an edit to a production fn; reading it needs the diff and a Rust parser",
+    ),
+    ("every_cfg_is_seen_by_ci", CFG_SITES_REASON),
+    ("every_cfg_target_has_a_lane", CFG_SITES_REASON),
+    (
+        "job_declares_merge_semantics",
+        "no written convention names blocks_merge, cadence, or die in a workflow",
+    ),
+    (
+        "sysdeps_before_all_features",
+        "which headers a build.rs probes is not in any file this gate reads",
+    ),
+    ("class_declared_before_edit", NO_READER_YET),
+    ("no_sealed_class_data_in_side_channels", NO_READER_YET),
+    ("measurement_is_isolated", NO_READER_YET),
+    ("no_source_text_assertions", SOURCE_LAW_REASON),
+    ("contract_lives_near_its_owner", SOURCE_LAW_REASON),
+    ("no_write_only_state", SOURCE_LAW_REASON),
+    ("pub_contract_doc_example", SOURCE_LAW_REASON),
+    ("zeroize_confidential_buffers", SOURCE_LAW_REASON),
+    ("constant_time_tag_cmp", SOURCE_LAW_REASON),
+    ("library_public_oracle", SOURCE_LAW_REASON),
+    ("fuzz_untrusted_ingress", SOURCE_LAW_REASON),
+    ("no_unowned_hardening_todo", SOURCE_LAW_REASON),
+    ("cap_is_named_or_it_is_a_bug", SOURCE_LAW_REASON),
+];
+
+/// The default reason for a law with no entry in [`NOT_EVALUATED_REASONS`].
+const NO_FACT_REASON: &str = "no fact for this law in this release";
+
 /// Why a law with no [`LawFact`] is `not-evaluated`.
 pub(crate) fn not_evaluated(law: &str) -> &'static str {
-    match law {
-        "evidence_not_self_served" => {
-            "intent is not readable: no file shows that a test was taken from the implementation"
-        }
-        "report_names_its_argv" => {
-            "the only gate report is cargo-tops' own; a case chosen from it would grade the grader"
-        }
-        "mutant_kill_without_scar" => {
-            "a scar is an edit to a production fn; reading it needs the diff and a Rust parser"
-        }
-        "every_cfg_is_seen_by_ci" | "every_cfg_target_has_a_lane" => {
-            "cfg sites live in Rust source; no source scanner in this slice"
-        }
-        "job_declares_merge_semantics" => {
-            "no written convention names blocks_merge, cadence, or die in a workflow"
-        }
-        "sysdeps_before_all_features" => {
-            "which headers a build.rs probes is not in any file this gate reads"
-        }
-        "class_declared_before_edit"
-        | "no_sealed_class_data_in_side_channels"
-        | "measurement_is_isolated" => "no fact to read yet",
-        "no_source_text_assertions"
-        | "contract_lives_near_its_owner"
-        | "no_write_only_state"
-        | "pub_contract_doc_example"
-        | "zeroize_confidential_buffers"
-        | "constant_time_tag_cmp"
-        | "library_public_oracle"
-        | "fuzz_untrusted_ingress"
-        | "no_unowned_hardening_todo"
-        | "cap_is_named_or_it_is_a_bug" => "source law: needs a Rust parser (second slice)",
-        _ => "no fact for this law in this release",
-    }
+    NOT_EVALUATED_REASONS
+        .iter()
+        .find(|(name, _)| *name == law)
+        .map_or(NO_FACT_REASON, |(_, reason)| *reason)
 }
 
 #[expect(
@@ -398,44 +425,60 @@ fn wf_segments(wfs: &[Workflow]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Shell commands in a `run:` block: comment lines dropped, backslash
-/// continuations joined, then split on `&&`, `||`, `;` and `|`.
-pub(crate) fn segments(run: &str) -> Vec<Vec<String>> {
+fn starts_comment(current: &str, line: &str) -> bool {
+    current.is_empty() && line.starts_with('#')
+}
+
+/// The `run:` lines after dropping comments and joining backslash
+/// continuations.
+fn logical_lines(run: &str) -> Vec<String> {
     let mut logical = Vec::new();
     let mut current = String::new();
     for line in run.lines() {
         let trimmed = line.trim();
-        if current.is_empty() && trimmed.starts_with('#') {
+        if starts_comment(&current, trimmed) {
             continue;
         }
-        match trimmed.strip_suffix('\\') {
-            Some(head) => {
-                current.push_str(head);
-                current.push(' ');
-            }
-            None => {
-                current.push_str(trimmed);
-                logical.push(std::mem::take(&mut current));
-            }
-        }
+        append_line(&mut logical, &mut current, trimmed);
     }
     if !current.is_empty() {
         logical.push(current);
     }
     logical
-        .iter()
-        .flat_map(|line| {
-            line.replace("&&", ";")
-                .replace("||", ";")
-                .split([';', '|'])
-                .map(|part| {
-                    part.split_whitespace()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|tokens| !tokens.is_empty())
+}
+
+fn append_line(logical: &mut Vec<String>, current: &mut String, trimmed: &str) {
+    match trimmed.strip_suffix('\\') {
+        Some(head) => {
+            current.push_str(head);
+            current.push(' ');
+        }
+        None => {
+            current.push_str(trimmed);
+            logical.push(std::mem::take(current));
+        }
+    }
+}
+
+fn split_segments(line: &str) -> Vec<Vec<String>> {
+    line.replace("&&", ";")
+        .replace("||", ";")
+        .split([';', '|'])
+        .map(|part| {
+            part.split_whitespace()
+                .map(str::to_string)
                 .collect::<Vec<_>>()
         })
+        .filter(|tokens| !tokens.is_empty())
+        .collect()
+}
+
+/// Shell commands in a `run:` block: comment lines dropped, backslash
+/// continuations joined, then split on `&&`, `||`, `;` and `|`.
+pub(crate) fn segments(run: &str) -> Vec<Vec<String>> {
+    logical_lines(run)
+        .iter()
+        .flat_map(|line| split_segments(line))
         .collect()
 }
 
@@ -537,20 +580,43 @@ fn layer_ran(ctx: &Ctx, layer: &str) -> bool {
         .any(|run| run.layer == layer && matches!(run.outcome, Outcome::Passed | Outcome::Failed))
 }
 
+const CORE_KEYWORDS: &[&str] = &["clippy", "nextest", "coverage"];
+
+/// Each class's required workflow job keywords.
+const CLASS_KEYWORDS: &[(&str, &[&str])] = &[
+    ("library-core", CORE_KEYWORDS),
+    ("library-util", CORE_KEYWORDS),
+    ("binary-cli", CORE_KEYWORDS),
+    ("binary-service", CORE_KEYWORDS),
+    ("proc-macro", CORE_KEYWORDS),
+    ("workspace-root", CORE_KEYWORDS),
+    ("parser-codec", &["clippy", "nextest", "coverage", "fuzz"]),
+    (
+        "concurrency-runtime",
+        &["clippy", "nextest", "coverage", "miri", "loom"],
+    ),
+    (
+        "unsafe-kernel",
+        &["clippy", "nextest", "coverage", "miri", "kani", "callgrind"],
+    ),
+    (
+        "ffi-bridge",
+        &["clippy", "nextest", "coverage", "fuzz", "miri"],
+    ),
+    (
+        "no-std-embedded",
+        &["clippy", "nextest", "coverage", "miri"],
+    ),
+];
+
 /// H-06. Jobs a class must show, from §4 ("required" in the fuzz, Miri,
 /// Kani and Callgrind columns; loom for concurrency-runtime) on top of the
 /// §17 jobs every PR runs.
 pub(crate) fn class_keywords(class: &str) -> Option<&'static [&'static str]> {
-    Some(match class {
-        "library-core" | "library-util" | "binary-cli" | "binary-service" | "proc-macro"
-        | "workspace-root" => &["clippy", "nextest", "coverage"],
-        "parser-codec" => &["clippy", "nextest", "coverage", "fuzz"],
-        "concurrency-runtime" => &["clippy", "nextest", "coverage", "miri", "loom"],
-        "unsafe-kernel" => &["clippy", "nextest", "coverage", "miri", "kani", "callgrind"],
-        "ffi-bridge" => &["clippy", "nextest", "coverage", "fuzz", "miri"],
-        "no-std-embedded" => &["clippy", "nextest", "coverage", "miri"],
-        _ => return None,
-    })
+    CLASS_KEYWORDS
+        .iter()
+        .find(|(name, _)| *name == class)
+        .map(|(_, keywords)| *keywords)
 }
 
 fn class_jobs(ctx: &Ctx) -> Choice {
@@ -856,6 +922,20 @@ fn toolchain_text(dir: &Path) -> Option<(String, String)> {
     Some((named, raw))
 }
 
+fn clippy_jobs_pinned(wfs: &[Workflow]) -> bool {
+    let clippy_jobs: Vec<&Value> = wfs
+        .iter()
+        .flat_map(jobs)
+        .map(|(_, job)| job)
+        .filter(|job| {
+            job_segments(job)
+                .iter()
+                .any(|seg| cargo_sub(seg) == Some("clippy"))
+        })
+        .collect();
+    !clippy_jobs.is_empty() && clippy_jobs.iter().all(|job| job_pins_toolchain(job))
+}
+
 /// H-25. A rust-toolchain file names a version; without one, every workflow
 /// job that runs clippy installs a versioned toolchain.
 fn clippy_toolchain_pinned(ctx: &Ctx) -> Choice {
@@ -864,27 +944,14 @@ fn clippy_toolchain_pinned(ctx: &Ctx) -> Choice {
         return fact(pinned, vec![name]);
     }
     let absent = "rust-toolchain.toml (absent)".to_string();
-    match &ctx.workflows {
-        Workflows::Absent => fact(false, vec![absent, ".github/workflows (absent)".into()]),
-        Workflows::Broken(err) => not_evaluated_owned(format!("workflow did not parse: {err}")),
-        Workflows::Parsed(wfs) => {
-            let clippy_jobs: Vec<&Value> = wfs
-                .iter()
-                .flat_map(jobs)
-                .map(|(_, job)| job)
-                .filter(|job| {
-                    job_segments(job)
-                        .iter()
-                        .any(|seg| cargo_sub(seg) == Some("clippy"))
-                })
-                .collect();
-            let pinned =
-                !clippy_jobs.is_empty() && clippy_jobs.iter().all(|job| job_pins_toolchain(job));
-            let mut read = vec![absent];
-            read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-            fact(pinned, read)
-        }
-    }
+    let wfs = match ctx.workflows.checked() {
+        Ok(Some(wfs)) => wfs,
+        Ok(None) => return fact(false, vec![absent, ".github/workflows (absent)".into()]),
+        Err(reason) => return not_evaluated_owned(reason),
+    };
+    let mut read = vec![absent];
+    read.extend(wfs.iter().map(|wf| wf.rel.clone()));
+    fact(clippy_jobs_pinned(wfs), read)
 }
 
 const GROUPS: [&str; 2] = ["clippy::pedantic", "clippy::restriction"];
@@ -940,10 +1007,8 @@ fn skips_baseline(tokens: &[String]) -> bool {
     }) || tokens.iter().any(|token| token == "--baseline=skip")
 }
 
-/// H-30. No `cargo mutants` argv this gate ran or a workflow runs skips the
-/// baseline. A vacuous mutation run never reached `cargo mutants`.
-fn baseline_green(ctx: &Ctx) -> Choice {
-    let mut argvs: Vec<Vec<String>> = ctx
+fn gate_mutant_argvs(ctx: &Ctx) -> (Vec<Vec<String>>, Vec<String>) {
+    let argvs: Vec<Vec<String>> = ctx
         .runs
         .iter()
         .filter(|run| run.layer == "mutation" && counted(run))
@@ -951,25 +1016,43 @@ fn baseline_green(ctx: &Ctx) -> Choice {
         .filter(|seg| cargo_sub(seg) == Some("mutants"))
         .map(|seg| flag_tokens(&seg.join(" ")))
         .collect();
-    let mut read = Vec::new();
-    if !argvs.is_empty() {
-        read.push("gate: mutation layer".to_string());
+    let read = match argvs.is_empty() {
+        true => Vec::new(),
+        false => vec!["gate: mutation layer".to_string()],
+    };
+    (argvs, read)
+}
+
+fn workflow_mutant_argvs(wfs: &[Workflow]) -> Vec<Vec<String>> {
+    wf_segments(wfs)
+        .into_iter()
+        .filter(|seg| cargo_sub(seg) == Some("mutants"))
+        .collect()
+}
+
+fn append_workflow_mutant_argvs(
+    ctx: &Ctx,
+    argvs: &mut Vec<Vec<String>>,
+    read: &mut Vec<String>,
+) -> Result<(), String> {
+    let Some(wfs) = ctx.workflows.checked()? else {
+        return Ok(());
+    };
+    let found = workflow_mutant_argvs(wfs);
+    if found.is_empty() {
+        return Ok(());
     }
-    match &ctx.workflows {
-        Workflows::Absent => {}
-        Workflows::Broken(err) => {
-            return not_evaluated_owned(format!("workflow did not parse: {err}"))
-        }
-        Workflows::Parsed(wfs) => {
-            let found: Vec<Vec<String>> = wf_segments(wfs)
-                .into_iter()
-                .filter(|seg| cargo_sub(seg) == Some("mutants"))
-                .collect();
-            if !found.is_empty() {
-                read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-                argvs.extend(found);
-            }
-        }
+    read.extend(wfs.iter().map(|wf| wf.rel.clone()));
+    argvs.extend(found);
+    Ok(())
+}
+
+/// H-30. No `cargo mutants` argv this gate ran or a workflow runs skips the
+/// baseline. A vacuous mutation run never reached `cargo mutants`.
+fn baseline_green(ctx: &Ctx) -> Choice {
+    let (mut argvs, mut read) = gate_mutant_argvs(ctx);
+    if let Err(reason) = append_workflow_mutant_argvs(ctx, &mut argvs, &mut read) {
+        return not_evaluated_owned(reason);
     }
     if argvs.is_empty() {
         return not_evaluated_because("no cargo mutants command ran or appears in a workflow");
@@ -1149,28 +1232,33 @@ fn env_values<'v>(wf: &'v Workflow, key: &'v str) -> impl Iterator<Item = &'v st
         .filter_map(Value::as_str)
 }
 
+fn manifest_denies_warnings(ctx: &Ctx, read: &mut Vec<String>) -> bool {
+    let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", read) else {
+        return false;
+    };
+    applied_level(ctx.dir, &manifest, "rust", "warnings", read)
+        .is_some_and(|level| matches!(level.as_str(), "deny" | "forbid"))
+}
+
+fn workflow_rustflags_deny_warnings(ctx: &Ctx, read: &mut Vec<String>) -> Result<bool, String> {
+    let Some(wfs) = ctx.workflows.checked()? else {
+        return Ok(false);
+    };
+    read.extend(wfs.iter().map(|wf| wf.rel.clone()));
+    Ok(wfs.iter().any(|wf| {
+        env_values(wf, "RUSTFLAGS").any(|flags| sets_level(&flag_tokens(flags), DENY, "warnings"))
+    }))
+}
+
 /// H-53. `-D warnings` has no second site: not in workflow `RUSTFLAGS`, Cargo
 /// config rustflags, or `Cargo.toml` `[lints.rust] warnings`.
 fn single_deny_site(ctx: &Ctx) -> Choice {
     let mut read = Vec::new();
-    let mut extra = false;
-    if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
-        extra |= applied_level(ctx.dir, &manifest, "rust", "warnings", &mut read)
-            .is_some_and(|level| matches!(level.as_str(), "deny" | "forbid"));
-    }
+    let mut extra = manifest_denies_warnings(ctx, &mut read);
     extra |= sets_level(&cargo_config_tokens(ctx.dir, &mut read), DENY, "warnings");
-    match &ctx.workflows {
-        Workflows::Absent => {}
-        Workflows::Broken(err) => {
-            return not_evaluated_owned(format!("workflow did not parse: {err}"))
-        }
-        Workflows::Parsed(wfs) => {
-            read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-            extra |= wfs.iter().any(|wf| {
-                env_values(wf, "RUSTFLAGS")
-                    .any(|flags| sets_level(&flag_tokens(flags), DENY, "warnings"))
-            });
-        }
+    match workflow_rustflags_deny_warnings(ctx, &mut read) {
+        Ok(workflow_extra) => extra |= workflow_extra,
+        Err(reason) => return not_evaluated_owned(reason),
     }
     if read.is_empty() {
         return not_evaluated_because("no Cargo.toml, Cargo config, or workflow to read");
@@ -2439,6 +2527,95 @@ mod tests {
             Choice::Fact { met: false, .. }
         ));
         assert!(!layer_ran(&ctx, "coverage"));
+    }
+
+    fn workflow(yaml: &str) -> Workflow {
+        Workflow {
+            rel: ".github/workflows/ci.yml".to_string(),
+            doc: parse_yaml(yaml).expect("workflow yaml parses"),
+        }
+    }
+
+    #[test]
+    fn checked_workflows_read_every_state() {
+        assert!(matches!(Workflows::Absent.checked(), Ok(None)));
+        assert!(Workflows::Broken("bad".into()).checked().is_err());
+        assert!(Workflows::Parsed(vec![workflow("jobs: {}")])
+            .checked()
+            .is_ok_and(|parsed| parsed.is_some_and(|wfs| wfs.len() == 1)));
+    }
+
+    #[test]
+    fn clippy_jobs_need_a_versioned_toolchain() {
+        let pinned = workflow(
+            "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy -- -D warnings\n",
+        );
+        assert!(clippy_jobs_pinned(&[pinned]));
+        let unpinned =
+            workflow("jobs:\n  lint:\n    steps:\n      - run: cargo clippy -- -D warnings\n");
+        assert!(!clippy_jobs_pinned(&[unpinned]));
+        let no_clippy = workflow(
+            "jobs:\n  test:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo test\n",
+        );
+        assert!(!clippy_jobs_pinned(&[no_clippy]));
+    }
+
+    #[test]
+    fn parsed_workflows_pin_clippy_and_state_their_rustflags() {
+        let dir = crate::scratch::Scratch::temp("cargo-tops-wf-facts").expect("scratch");
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).expect("dir");
+        let cfg = cfg();
+        let pinned = workflow(
+            "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy\n",
+        );
+        let ctx = Ctx {
+            dir: &dir,
+            workflows: Workflows::Parsed(vec![pinned]),
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: true, .. } = clippy_toolchain_pinned(&ctx) else {
+            panic!("a versioned clippy workflow toolchain is pinned");
+        };
+        let deny = workflow(
+            "jobs:\n  test:\n    env:\n      RUSTFLAGS: \"-D warnings\"\n    steps:\n      - run: cargo test\n",
+        );
+        let ctx = Ctx {
+            dir: &dir,
+            workflows: Workflows::Parsed(vec![deny]),
+            ..ctx_with(&cfg, &[])
+        };
+        let Choice::Fact { met: false, .. } = single_deny_site(&ctx) else {
+            panic!("a workflow RUSTFLAGS deny is a second deny site");
+        };
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn baseline_green_reads_workflow_mutants_too() {
+        let cfg = cfg();
+        let green = workflow(
+            "jobs:\n  mutation:\n    steps:\n      - run: cargo mutants --in-diff d -j 2\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![green]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(matches!(
+            baseline_green(&ctx),
+            Choice::Fact { met: true, .. }
+        ));
+        let skip = workflow(
+            "jobs:\n  mutation:\n    steps:\n      - run: cargo mutants --baseline skip --in-diff d\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![skip]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(matches!(
+            baseline_green(&ctx),
+            Choice::Fact { met: false, .. }
+        ));
     }
 
     #[test]
