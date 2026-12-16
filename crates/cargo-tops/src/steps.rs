@@ -1331,3 +1331,110 @@ mod base {
         }
     }
 }
+
+#[cfg(test)]
+mod shell {
+    use super::{
+        cargo_binary, cargo_subcommand, command_word, is_cargo_operand, parse_ymd, sh_c_argv,
+        subcommand_token, tokenize, tokens_from_argv, valid_expiry,
+    };
+
+    fn args(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| (*part).to_string()).collect()
+    }
+
+    #[test]
+    fn dates_must_be_ten_dashed_digits_in_calendar_range() {
+        assert_eq!(parse_ymd("2026-12-01"), Some((2026, 12, 1)));
+        for bad in [
+            "2026-12-01x",
+            "2026x12-01",
+            "2024/02/29",
+            "2026-12-1",
+            "2026-1-01",
+            "2026-12-00",
+            "2026-13-01",
+            "2026-04-31",
+        ] {
+            assert!(!valid_expiry(bad), "{bad}");
+        }
+        assert!(valid_expiry("2024-02-29"));
+        assert!(valid_expiry("2000-02-29"));
+        assert!(!valid_expiry("2023-02-29"));
+        assert!(!valid_expiry("2100-02-29"));
+        assert!(valid_expiry("2024-01-31"));
+    }
+
+    #[test]
+    fn sh_c_takes_only_the_sh_c_form_and_keeps_trailing_args() {
+        assert_eq!(
+            sh_c_argv(&args(&["sh", "-c", "cargo test", "tail"])),
+            Some(args(&["cargo", "test", "tail"]))
+        );
+        assert_eq!(sh_c_argv(&args(&["bash", "-c", "cargo test"])), None);
+        assert_eq!(sh_c_argv(&args(&["sh", "-q", "cargo test"])), None);
+        assert_eq!(sh_c_argv(&args(&["sh", "-c"])), None);
+    }
+
+    #[test]
+    fn argv_tokens_unwrap_sh_c_and_split_shell_syntax() {
+        assert_eq!(
+            tokens_from_argv(&args(&["sh", "-c", "cargo nextest run"])),
+            args(&["cargo", "nextest", "run"])
+        );
+        assert_eq!(
+            tokens_from_argv(&args(&["echo", "hello world", "&&", "true"])),
+            args(&["echo", "hello", "world", "&&", "true"])
+        );
+        assert_eq!(
+            tokens_from_argv(&args(&["sh", "-c", "sh -c 'cargo test'"])),
+            args(&["cargo", "test"])
+        );
+    }
+
+    #[test]
+    fn tokenize_reads_quotes_operators_and_plain_words() {
+        let input = "cargo test && cargo clippy || echo 'a b' | cat; echo \"x y\"";
+        assert_eq!(
+            tokenize(input),
+            args(&[
+                "cargo", "test", "&&", "cargo", "clippy", "||", "echo", "a b", "|", "cat", ";",
+                "echo", "x y",
+            ])
+        );
+        assert_eq!(tokenize("echo a&b"), args(&["echo", "a&b"]));
+        assert_eq!(tokenize("echo a|b"), args(&["echo", "a", "|", "b"]));
+        assert_eq!(tokenize("a&&b"), args(&["a", "&&", "b"]));
+        assert_eq!(tokenize("a||b"), args(&["a", "||", "b"]));
+    }
+
+    #[test]
+    fn cargo_operands_skip_empty_redirects_and_env_assignments() {
+        assert!(is_cargo_operand("cargo"));
+        assert!(!is_cargo_operand(""));
+        assert!(!is_cargo_operand(">log"));
+        assert!(!is_cargo_operand("2>log"));
+        assert!(!is_cargo_operand("CC=1"));
+        assert_eq!(
+            command_word(&args(&["CC=1", ">log", "cargo", "test"])).as_deref(),
+            Some("cargo")
+        );
+        assert_eq!(command_word(&args(&["CC=1", ">log"])), None);
+    }
+
+    #[test]
+    fn cargo_subcommand_skips_toolchain_and_cargo_flags() {
+        let segment = args(&["CC=1", "cargo", "+nightly", "--locked", "nextest", "run"]);
+        assert_eq!(subcommand_token(&segment), Some("nextest"));
+        assert_eq!(
+            cargo_subcommand(&args(&["cargo", "test"])),
+            Some("test".to_string())
+        );
+        assert_eq!(cargo_subcommand(&args(&["cargo"])), None);
+        assert_eq!(cargo_binary(Some("nextest")), "cargo-nextest");
+        assert_eq!(cargo_binary(Some("kani")), "cargo-kani");
+        assert_eq!(cargo_binary(Some("fmt")), "cargo");
+        assert_eq!(cargo_binary(Some("unknown")), "cargo");
+        assert_eq!(cargo_binary(None), "cargo");
+    }
+}
