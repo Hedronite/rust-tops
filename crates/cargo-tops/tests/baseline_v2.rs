@@ -1389,7 +1389,7 @@ fn check_rejects_non_canonical_layout_zero_counts_and_unknown_keys() {
 }
 
 #[test]
-fn kit_ledger_adopts_both_sections_and_keeps_its_crap_entries() {
+fn kit_ledger_has_no_crap_entries_and_keeps_both_sections() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let raw = fs::read_to_string(root.join("rust-tops-baseline.json")).expect("kit ledger");
     let doc: Value = serde_json::from_str(&raw).expect("json");
@@ -1397,12 +1397,9 @@ fn kit_ledger_adopts_both_sections_and_keeps_its_crap_entries() {
         .get("functions")
         .and_then(Value::as_object)
         .expect("functions");
-    assert_eq!(functions.len(), 25, "the kit's CRAP entries stay at 25");
     assert!(
-        functions
-            .values()
-            .all(|value| value.as_f64().is_some_and(|score| score > 6.0)),
-        "every CRAP entry stays over the cap"
+        functions.is_empty(),
+        "the kit has no CRAP entries over the cap"
     );
     let lints = doc
         .get("lints")
