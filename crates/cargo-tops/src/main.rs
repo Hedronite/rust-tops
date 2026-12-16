@@ -79,9 +79,10 @@ fn version_text(lock: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// `cargo tops version`: reads `./rust-tops.lock` from the current directory.
+/// `cargo tops version`: reads the nearest `rust-tops.lock` from the current
+/// directory, its own or one inherited up to the workspace root.
 fn print_version() {
-    let lock = fs::read_to_string("rust-tops.lock").ok();
+    let lock = lock::nearest_lock(Path::new(".")).and_then(|path| fs::read_to_string(path).ok());
     print!("{}", version_text(lock.as_deref()));
 }
 
@@ -173,7 +174,10 @@ fn baseline_cmd(args: &BaselineArgs) -> Result<ExitCode> {
 }
 
 fn check_lock(path: &Path) -> Result<()> {
-    lock::lock_file_pins(path).map(|_| ())
+    match lock::nearest_lock(path) {
+        Some(lock) => lock::lock_file_pins_at(&lock).map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// `cargo tops check`: an expired exemption is a warning here and a failure
@@ -354,5 +358,27 @@ mod tests {
             )
         );
         assert!(version_text(Some("[tools\n")).contains("is not valid TOML"));
+    }
+
+    #[test]
+    fn check_lock_reads_the_root_lock_from_a_member_and_ignores_none() {
+        let outer = crate::scratch::Scratch::temp("cargo-tops-check-lock").expect("scratch");
+        std::fs::remove_dir_all(&outer).ok();
+        let root = outer.join("ws");
+        let member = root.join("crates/a");
+        std::fs::create_dir_all(&member).expect("mkdir");
+        std::fs::create_dir_all(root.join(".git")).expect("git");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\"]\n",
+        )
+        .expect("manifest");
+        assert!(check_lock(&member).is_ok());
+        let lock = root.join(crate::TOOL_LOCK);
+        std::fs::write(&lock, "[tools]\nrustc = \"1.99.1\"\n").expect("lock");
+        assert!(check_lock(&member).is_ok());
+        std::fs::write(&lock, "[tools\n").expect("bad lock");
+        assert!(check_lock(&member).is_err());
+        std::fs::remove_dir_all(&outer).ok();
     }
 }

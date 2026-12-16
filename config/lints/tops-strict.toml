@@ -7,9 +7,8 @@
 # Paste this into your Cargo.toml (or replace [lints] with [workspace.lints] in a
 # workspace root and add `[lints] workspace = true` to each member). It makes clippy
 # enforce the rules from the rust-best-practices skill that a machine can check.
-# Everything is "warn"; make CI strict with:
-#
-#     cargo clippy --all-targets --all-features -- -D warnings
+# Most rows are "warn" (`expect_used` is "deny"); `cargo tops gate` enforces
+# them under `enforce: hard` (with `-D warnings` on the clippy command).
 #
 # Silence a lint locally with a reason, which the config below requires:
 #

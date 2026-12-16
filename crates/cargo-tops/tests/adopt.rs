@@ -765,6 +765,10 @@ fn the_strict_rows_go_to_the_workspace_table_and_to_a_members_own() {
     let root = fixture.read("Cargo.toml");
     assert!(root.contains("[workspace.lints.clippy]"), "{root}");
     assert!(root.contains("unwrap_used = \"warn\""), "{root}");
+    assert!(
+        root.contains("all = { level = \"warn\", priority = -1 }"),
+        "{root}"
+    );
     let own = fixture.read("crates/os/Cargo.toml");
     assert!(own.contains("unwrap_used = \"warn\""), "{own}");
     assert!(own.contains("unsafe_code = \"allow\""), "{own}");
@@ -772,6 +776,26 @@ fn the_strict_rows_go_to_the_workspace_table_and_to_a_members_own() {
     assert!(!inheriting.contains("unwrap_used"), "{inheriting}");
     let deferred = fixture.read("crates/ffi/Cargo.toml");
     assert!(deferred.contains("workspace = true\n"), "{deferred}");
+}
+
+#[test]
+fn a_bare_clippy_all_at_the_root_or_in_a_member_gains_priority_minus_one() {
+    let fixture = Fixture::new("all-priority");
+    let root = format!("{ROOT}\n[workspace.lints.clippy]\nall = \"warn\"\n");
+    fixture.write("Cargo.toml", &root);
+    let own = format!("{}[lints.clippy]\nall = \"deny\"\n", manifest("os-x", ""));
+    fixture.write("crates/os/Cargo.toml", &own);
+    fixture.written(&["--yes"]);
+    let root = fixture.read("Cargo.toml");
+    assert!(
+        root.contains("all = { level = \"warn\", priority = -1 }"),
+        "{root}"
+    );
+    let os = fixture.read("crates/os/Cargo.toml");
+    assert!(
+        os.contains("all = { level = \"deny\", priority = -1 }"),
+        "{os}"
+    );
 }
 
 #[test]

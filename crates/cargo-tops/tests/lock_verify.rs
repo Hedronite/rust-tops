@@ -79,6 +79,19 @@ impl Scratch {
             .output()
             .expect("spawn cargo-tops lock")
     }
+
+    /// Runs `lock <args>` with `cwd` as the working directory and no
+    /// `--path` added, so a test can pass its own or rely on the default.
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        lints::write_strict_table(cwd);
+        Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .arg("lock")
+            .args(args)
+            .current_dir(cwd)
+            .env("PATH", self.bin())
+            .output()
+            .expect("spawn cargo-tops lock")
+    }
 }
 
 impl Drop for Scratch {
@@ -600,6 +613,182 @@ fn check_reads_the_lock_the_way_the_gate_does() {
     fs::create_dir(&lock).expect("mkdir lock");
     let dir = check(&scratch);
     assert_eq!(dir.status.code(), Some(2), "{}", text(&dir));
+}
+
+/// A one-member workspace at `scratch.repo()`, with a `.git` marker and an
+/// optional root `rust-tops.lock`.
+fn workspace(scratch: &Scratch, lock: Option<&str>) {
+    let root = scratch.repo();
+    let member = root.join("crates/a");
+    fs::create_dir_all(&member).expect("mkdir member");
+    fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/a\"]\n",
+    )
+    .expect("root manifest");
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .expect("member manifest");
+    if let Some(text) = lock {
+        fs::write(root.join("rust-tops.lock"), text).expect("root lock");
+    }
+}
+
+/// Gives the member the library-core init instance, which enables tier 0 and
+/// tier 1 layers.
+fn member_config(scratch: &Scratch) {
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/init/library-core/rust-tops.yaml");
+    fs::copy(golden, scratch.repo().join("crates/a/rust-tops.yaml")).expect("member config");
+}
+
+fn shim_toolchain(scratch: &Scratch) {
+    scratch.tool("rustc", "rustc 1.99.1 (58cf8f9c3 2026-10-13)");
+    scratch.tool("cargo-clippy", "clippy 0.1.99 (stub)");
+    scratch.tool("cargo-fmt", "rustfmt 1.10.0-stable (stub)");
+}
+
+#[test]
+fn a_member_path_and_cwd_inherit_the_root_lock() {
+    let scratch = Scratch::new("member-root-lock");
+    workspace(
+        &scratch,
+        Some("[tools]\nrustc = \"1.99.1\"\ncargo-mutants = \"27.1.0\"\n"),
+    );
+    member_config(&scratch);
+    shim_toolchain(&scratch);
+    scratch.tool("cargo-mutants", "cargo-mutants 27.1.0");
+    let member = scratch.repo().join("crates/a");
+    let member_arg = member.to_string_lossy().into_owned();
+    let out = scratch.run_in(
+        &scratch.repo(),
+        &["--verify", "--max-tier", "1", "--path", &member_arg],
+    );
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("ok       rustc 1.99.1"), "{said}");
+    assert!(said.contains("ok       cargo-mutants 27.1.0"), "{said}");
+    let out = scratch.run_in(&member, &["--verify", "--max-tier", "1"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("ok       rustc 1.99.1"), "{said}");
+    assert!(said.contains("ok       cargo-mutants 27.1.0"), "{said}");
+    lints::write_strict_table(&member);
+    let check = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args(["check", "--path"])
+        .arg(&member)
+        .env("PATH", scratch.bin())
+        .output()
+        .expect("spawn check");
+    assert_eq!(check.status.code(), Some(0), "{}", text(&check));
+}
+
+#[test]
+fn check_at_a_member_reads_the_root_lock() {
+    let scratch = Scratch::new("check-member-root-lock");
+    workspace(&scratch, Some("[tools]\nrustc = \"1.99.1\"\n"));
+    member_config(&scratch);
+    let member = scratch.repo().join("crates/a");
+    lints::write_strict_table(&member);
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+            .args(["check", "--path"])
+            .arg(&member)
+            .env("PATH", scratch.bin())
+            .output()
+            .expect("spawn check")
+    };
+    assert_eq!(check().status.code(), Some(0));
+    fs::write(scratch.repo().join("rust-tops.lock"), "[tools\n").expect("broken lock");
+    let out = check();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+}
+
+#[test]
+fn a_members_own_lock_wins_over_the_root_lock() {
+    let scratch = Scratch::new("own-lock-wins");
+    workspace(&scratch, Some("[tools]\ncargo-crap = \"0.9.1\"\n"));
+    let member = scratch.repo().join("crates/a");
+    fs::write(
+        member.join("rust-tops.lock"),
+        "[tools]\ncargo-crap = \"0.9.0\"\n",
+    )
+    .expect("member lock");
+    scratch.tool("cargo-crap", "cargo-crap 0.9.0");
+    let member_arg = member.to_string_lossy().into_owned();
+    let out = scratch.run_in(&scratch.repo(), &["--verify", "--path", &member_arg]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("ok       cargo-crap 0.9.0 (pin 0.9.0)"),
+        "{said}"
+    );
+    let out = scratch.run(&["--verify"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains("mismatch cargo-crap: pin 0.9.1, found 0.9.0"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_workspace_root_without_config_verifies_the_lock_and_honors_max_tier() {
+    let scratch = Scratch::new("root-no-config");
+    let lock = "[tools]\nrustc = \"1.99.1\"\nclippy = \"1.99.1\"\nrustfmt = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\ncargo-llvm-cov = \"0.9.1\"\ncargo-crap = \"0.9.0\"\ncargo-deny = \"0.18.9\"\ncargo-mutants = \"27.1.0\"\ncargo-fuzz = \"0.12.0\"\n";
+    workspace(&scratch, Some(lock));
+    shim_toolchain(&scratch);
+    scratch.tool(
+        "cargo-nextest",
+        "cargo-nextest 0.9.145 (00af4550e 2026-09-16)",
+    );
+    scratch.tool("cargo-llvm-cov", "cargo-llvm-cov 0.9.1");
+    scratch.tool("cargo-crap", "cargo-crap 0.9.0");
+    scratch.tool("cargo-deny", "cargo-deny 0.18.9");
+    let root = scratch.repo();
+    let out = scratch.run_in(&root, &["--verify", "--max-tier", "0"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("ok       rustc 1.99.1"), "{said}");
+    assert!(said.contains("ok       cargo-crap 0.9.0"), "{said}");
+    assert!(!said.contains("cargo-mutants"), "{said}");
+    assert!(!said.contains("cargo-fuzz"), "{said}");
+    let out = scratch.run_in(&root, &["--verify", "--max-tier", "1"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("missing  cargo-mutants"), "{said}");
+    assert!(!said.contains("cargo-fuzz"), "{said}");
+    scratch.tool("cargo-mutants", "cargo-mutants 27.1.0");
+    let out = scratch.run_in(&root, &["--verify", "--max-tier", "1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let out = scratch.run_in(&root, &["--verify"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("missing  cargo-fuzz"), "{said}");
+    scratch.tool("cargo-fuzz", "cargo-fuzz 0.12.0");
+    let out = scratch.run_in(&root, &["--verify"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+#[test]
+fn a_member_with_no_lock_anywhere_exits_2() {
+    let scratch = Scratch::new("member-no-lock");
+    workspace(&scratch, None);
+    member_config(&scratch);
+    let member = scratch.repo().join("crates/a");
+    let member_arg = member.to_string_lossy().into_owned();
+    let out = scratch.run_in(
+        &scratch.repo(),
+        &["--verify", "--max-tier", "1", "--path", &member_arg],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("rust-tops.lock"), "{}", text(&out));
+    let out = scratch.run_in(&member, &["--verify", "--max-tier", "1"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("rust-tops.lock"), "{}", text(&out));
 }
 
 #[test]

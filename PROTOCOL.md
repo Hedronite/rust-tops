@@ -388,7 +388,7 @@ CRAP is never below CC, and equals it at 100% coverage. So a function that meets
 
 **The merge is a TOML edit, not a text append.**
 
-- Every legal spelling of a lints table is found: spaced, dotted, quoted, `x.level`, and a table under a header comment. An inline table — `lints = { … }` or a nested inline `clippy = { … }` — is found and refused with exit 2: the merge edits a table, and it does not rewrite one. A key the crate already sets is never rewritten; a present key below the table's level is reported, and left for its owner.
+- Every legal spelling of a lints table is found: spaced, dotted, quoted, `x.level`, and a table under a header comment. An inline table — `lints = { … }` or a nested inline `clippy = { … }` — is found and refused with exit 2: the merge edits a table, and it does not rewrite one. A key the crate already sets is never rewritten, except a bare `clippy::all` group (a string level, or an inline table with no `priority`), which gains `priority = -1` while keeping its exact level so the merged explicit rows do not collide with Cargo's lint priority check; a present key below the table's level is reported, and left for its owner.
 - The file's comments and line endings survive, a leading byte-order mark is kept, and the merged text is parsed before it is written. A manifest that cannot be read or merged into is refused, with nothing written.
 - Rows the class filter drops for an application class (`missing_docs`, `print_stdout` and the other `[lib]` rows) are not merged; the library-only rows are merged whole for a library class.
 
@@ -418,7 +418,7 @@ Why nextest: per-test process isolation, retries, slow-test detection, JUnit, ar
 [profile.ci]
 retries = 0
 fail-fast = false
-slow-timeout = { period = "10s", terminate-after = 2 }
+slow-timeout = { period = "30s", terminate-after = 3 }
 status-level = "fail"
 
 [profile.ci.junit]
@@ -957,7 +957,7 @@ The template is [`config/drop-in/RUST-TOPS.md`](config/drop-in/RUST-TOPS.md). `c
 
 `rust-tops.lock` pins the tools the gate runs, under `[tools]`. A pin the gate does not check is only a comment, so the gate asks each tool for its version and compares the answer with the pin.
 
-**Which file (since 1.6.0).** The gate reads the `rust-tops.lock` in the crate's directory. A workspace member with none reads the nearest one above it, up to the workspace root and never above. The laws find a toolchain file and `.github/workflows` the same way, and `cases.json` names the file each law read. A directory's own file always wins.
+**Which file (since 1.6.0).** The gate reads the `rust-tops.lock` in the crate's directory. A workspace member with none reads the nearest one above it, up to the workspace root and never above; `cargo tops lock`, `cargo tops check` and `cargo tops version` resolve the nearest lock the same way. The laws find a toolchain file and `.github/workflows` the same way, and `cases.json` names the file each law read. A directory's own file always wins.
 
 **The lock.** A pin is a string of dot-separated digits, such as `0.9.0` or `0.9`. A `[tools]` value that is not a string, a `tools` that is not a table, a pin of a tool that is not dot-separated digits, and a lock with no `[tools]` table (a misspelt `[tool]` header, say) are errors that name the key or the table: exit 2 in `cargo tops lock`, in `cargo tops check` and in the gate. So is a lock file that cannot be read (a directory, not UTF-8, no permission). A lock file that is not there pins nothing.
 
@@ -988,7 +988,7 @@ Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner
 - A layer above `--max-tier`, or one that is off, asks nothing. A tool with no pin in the lock is not asked. With no lock file the gate asks nothing.
 - A `rust-tops.lock` that cannot be read or parsed, that has no `[tools]` table, or that holds a pin that cannot be read, when a layer in range needs a pinned tool, is a config error: exit 2.
 
-**`cargo tops lock --verify [--max-tier N] [--path P]`.** Asks every tool in the lock, or, with `--max-tier`, only the tools that the enabled layers at or below `N` need (this includes `cargo-fuzz` from tier 3 and `kani-verifier` from tier 4, which the gate does not ask), and prints one line per tool: `ok`, `mismatch`, `missing`, `skipped` or `unknown`. A lock with an empty `[tools]` prints `nothing pinned in [tools]`. Exit 0 when none is a mismatch or missing, 2 when the lock is not there, cannot be read, has no `[tools]` table or holds a pin that cannot be read (or the config cannot be loaded for `--max-tier`), 3 otherwise. It never writes a file.
+**`cargo tops lock --verify [--max-tier N] [--path P]`.** Reads the nearest `rust-tops.lock` at or above `P`, up to the workspace root (`P`'s own wins). It asks every tool in the lock, or, with `--max-tier`, only the tools that the enabled layers at or below `N` need (this includes `cargo-fuzz` from tier 3 and `kani-verifier` from tier 4, which the gate does not ask); with `--max-tier` and no `rust-tops.yaml` at `P`, it asks the tools of every layer in the layer table at or below `N`, so a workspace root holding only `rust-tops.lock` still verifies. It prints one line per tool: `ok`, `mismatch`, `missing`, `skipped` or `unknown`. A lock with an empty `[tools]` prints `nothing pinned in [tools]`. Exit 0 when none is a mismatch or missing, 2 when no lock applies, the lock cannot be read, has no `[tools]` table or holds a pin that cannot be read (or the config beside `P` exists and cannot be loaded for `--max-tier`), 3 otherwise. It never writes a file.
 
 **`cargo tops lock --write [--path P]`.** Replaces the value of each pinned tool whose pin does not match what the tool prints now, with that release version; a partial pin that already matches is left alone, and a tool that cannot be run or prints a pre-release keeps its value. Only a plain `key = "value"` line under `[tools]` is rewritten, and comments, order, spacing and other tables are kept. Any other form of a key to be written (a quoted or dotted key, an inline table, a literal or multi-line string, a header written `[ tools ]`) is exit 2 naming the key, and the lock is not changed. A lock that is read-only (no write permission bit, such as mode `0444`) or hard-linked (`nlink > 1`) is refused with exit 2 before any tool is asked, and is not changed. The edited lock is read back before it is written, and it is written through a new temporary file of its own in the same directory, opened only if no file has that name, which is then renamed into place. It prints `wrote` only for a value it changed.
 

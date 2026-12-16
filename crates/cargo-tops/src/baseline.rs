@@ -2246,4 +2246,37 @@ mod tests {
         ]);
         assert!(super::compare_coverage(&cur, &old).is_empty());
     }
+
+    #[test]
+    fn write_v2_round_trips_ulp_sensitive_crap_floats_through_check_ledger() {
+        let cfg = cfg_for("demo");
+        let functions = BTreeMap::from([
+            ("src/a.rs::first".to_string(), 86.27280625543005),
+            ("src/a.rs::second".to_string(), 58.60215053763441),
+            ("src/b.rs::third".to_string(), 82.28191489361703),
+            ("src/b.rs::fourth".to_string(), 0.30000000000000004),
+        ]);
+        let v2 = super::BaselineV2 {
+            version: 2,
+            crate_name: "demo".into(),
+            functions: functions.clone(),
+            coverage: None,
+            lints: None,
+            suppressions: None,
+            exemptions: None,
+            regressions: None,
+        };
+        let dir = crate::scratch::Scratch::temp("cargo-tops-v2-float-roundtrip").expect("scratch");
+        let out = dir.join("rust-tops-baseline.json");
+        super::write_v2(&out, &v2).expect("write v2");
+        let raw = std::fs::read_to_string(&out).expect("read back");
+        let parsed = super::check_ledger(&raw, &cfg).expect("canonical ledger round-trips");
+        assert_eq!(parsed.functions, functions, "{raw}");
+        let canonical = super::canonical_bytes(&parsed).expect("canonical bytes");
+        assert_eq!(raw, canonical);
+        assert!(raw.contains("86.27280625543005"), "{raw}");
+        assert!(raw.contains("58.60215053763441"), "{raw}");
+        assert!(raw.contains("82.28191489361703"), "{raw}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
