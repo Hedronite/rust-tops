@@ -1054,7 +1054,7 @@ mod tests {
                 layers
                     .iter()
                     .find(|l| field(l, "id").as_str() == Some(id))
-                    .unwrap_or_else(|| panic!("{class}: no {id} layer"))
+                    .expect("named layer")
             };
             assert_eq!(
                 field(layer("acceptance"), "enabled").as_bool(),

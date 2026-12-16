@@ -91,7 +91,10 @@ pub(crate) struct Judged {
 
 /// Every coverage floor and CRAP rule this gate's reports miss. `report`
 /// is the gate's artifact directory.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "judge assembles coverage, CRAP and static-lint floors in gate order"
+)]
 pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -> Judged {
     let coverage = layer_passed(runs, "coverage");
     let crap = layer_passed(runs, "crap");
@@ -791,7 +794,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture proves lint and suppression ledger sections fail independently"
+    )]
     fn judge_static_lint_ratchet_uses_either_ledger_section() {
         use crate::baseline::BaselineV2;
         use crate::facts::{Outcome, Run};
@@ -963,7 +969,10 @@ mod tests {
         assert_eq!(judged3.static_lint_problems, 2, "{:?}", judged3.problems);
     }
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture checks absent ledger sections and lint floor failure together"
+    )]
     fn absent_sections_are_reported_and_a_floor_failure_fails_the_row() {
         use crate::facts::{Outcome, Run};
         use std::fs;

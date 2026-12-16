@@ -17,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use crate::expiry;
 use crate::scope::glob_matches;
-use crate::steps;
 
 /// One `exemptions` entry for the layer being judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,7 +45,7 @@ impl Exemption {
     /// Whether the record still counts on `today` (`YYYY-MM-DD`). A date
     /// that is not a real day never counts.
     pub(crate) fn live(&self, today: &str) -> bool {
-        steps::valid_expiry(&self.expires) && self.expires.as_str() > today
+        expiry::valid_expiry(&self.expires) && self.expires.as_str() > today
     }
 
     /// The problem line for a record that no longer counts.
@@ -427,7 +427,7 @@ mod tests {
         const BASE_DAY: u64 = 20_000;
         const INVALID_EXPIRY: &str = "not-a-day";
         assert!(
-            !super::steps::valid_expiry(INVALID_EXPIRY),
+            !super::expiry::valid_expiry(INVALID_EXPIRY),
             "invalid sentinel must fail valid_expiry"
         );
         let raw = include_str!("../../../conformance/tops_core.json");

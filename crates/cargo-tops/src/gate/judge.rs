@@ -4,8 +4,6 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use std::fmt::Write as _;
-
 use super::execute::Executed;
 use super::plan::GatePlan;
 use super::{Fault, Mode};
@@ -437,12 +435,12 @@ pub(crate) fn ran_commands(runs: &[Run], shared: &[(&str, &str)]) -> usize {
 /// The `count:` line, and whether it is short: an enabled layer in range
 /// ran no command (NotRun, a missing tool, or a dry run). Every run belongs
 /// to one enabled layer, so fewer commands than layers is always short. A
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// short count fails the gate. The judged laws layer is covered without a
 /// command, and the line says so.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "command_count reports the in-process judged laws layer with one flag"
+)]
 pub(crate) fn command_count(
     ran: usize,
     enabled: &[&config::Layer],
@@ -475,11 +473,7 @@ pub(crate) fn command_count(
             .map(|(layer, _)| *layer)
             .collect();
         if !took.is_empty() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let _ = write!(line, "; {} took the {from} run", took.join(", "));
+            line.push_str(&format!("; {} took the {from} run", took.join(", ")));
         }
     }
     if laws_judged {
@@ -497,12 +491,12 @@ pub(crate) fn command_count(
 pub(crate) fn laws_evaluated(cases: &Path) -> Option<(usize, usize)> {
     let raw = fs::read_to_string(cases).ok()?;
     let report: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let laws = report["laws"].as_array()?;
-    let checked = laws.iter().filter(|law| law["status"] == "checked").count();
+
+    let laws = report.get("laws").and_then(serde_json::Value::as_array)?;
+    let checked = laws
+        .iter()
+        .filter(|law| law.get("status").and_then(serde_json::Value::as_str) == Some("checked"))
+        .count();
     Some((checked, laws.len()))
 }
 
@@ -557,7 +551,7 @@ mod tests {
         let cases = scratch.0.join("cases.json");
         fs::create_dir_all(cases.join("inside")).expect("mkdir");
         let Err(fault) = clear_cases(&cases) else {
-            panic!("a directory is not a report");
+            unreachable!("a directory is not a report");
         };
         assert!(!fault.config);
         assert!(

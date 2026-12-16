@@ -93,7 +93,10 @@ fn cargo_tops(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one integration fixture checks help, init, check and direct binary argv"
+)]
 fn cargo_tops_help_and_check_use_the_built_binary() {
     let scratch = Scratch::new();
     let help = cargo_tops(&scratch, &["--help"], None);

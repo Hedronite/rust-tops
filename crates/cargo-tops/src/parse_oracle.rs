@@ -37,11 +37,7 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
             keys.sort();
             let mut out = serde_json::Map::new();
             for key in keys {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                let child = canonical(map[&key].clone());
+                let child = canonical(map.get(&key).cloned().expect("canonical key from map.keys"));
                 out.insert(key, child);
             }
             serde_json::Value::Object(out)
@@ -56,21 +52,14 @@ fn config_json(cfg: &TopsConfig) -> serde_json::Value {
 
 fn load_yaml(label: &str, yaml: &str) -> TopsConfig {
     let dir = crate::scratch::Scratch::temp(&format!("cargo-tops-parse-{label}")).expect("scratch");
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("mkdir {label}: {err}"));
-    fs::write(dir.join("rust-tops.yaml"), yaml)
-        .unwrap_or_else(|err| panic!("write {label}: {err}"));
-    let cfg = load_config(&dir).unwrap_or_else(|err| panic!("parse {label}: {err:#}"));
-    check(&cfg).unwrap_or_else(|err| panic!("check {label}: {err:#}"));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
+
+    drop(fs::remove_dir_all(&dir));
+    fs::create_dir_all(&dir).expect("mkdir fixture");
+    fs::write(dir.join("rust-tops.yaml"), yaml).expect("write fixture yaml");
+    let cfg = load_config(&dir).expect("parse fixture");
+    check(&cfg).expect("check fixture");
+
+    drop(fs::remove_dir_all(&dir));
     cfg
 }
 
@@ -80,26 +69,21 @@ fn load_yaml(label: &str, yaml: &str) -> TopsConfig {
 /// both, then undo them so the rest still compares to the `968c390`
 /// serde_yaml oracle.
 fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_86_16 = value["protocol"]["version"].clone();
-    assert_eq!(tops_idx_86_16, "1.6.0");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_slot_90 = &mut value["protocol"]["version"];
-    *tops_slot_90 = serde_json::Value::from("1.0.0");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let layers = value["layers"].as_array_mut().expect("layers array");
+    let version = value
+        .pointer("/protocol/version")
+        .cloned()
+        .expect("protocol.version");
+    assert_eq!(version, "1.6.0");
+    *value
+        .pointer_mut("/protocol/version")
+        .expect("protocol.version") = serde_json::Value::from("1.0.0");
+    let layers = value
+        .get_mut("layers")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("layers array");
     let laws: Vec<serde_json::Value> = layers
         .iter()
-        .filter(|layer| layer["id"] == "laws")
+        .filter(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some("laws"))
         .cloned()
         .collect();
     assert_eq!(
@@ -107,7 +91,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         [serde_json::json!({"enabled": false, "id": "laws", "runner": "cargo-tops", "tier": 0})],
         "template must carry one disabled tier-0 laws layer"
     );
-    layers.retain(|layer| layer["id"] != "laws");
+    layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
     if let Some(map) = value.as_object_mut() {
         assert_eq!(map.remove("enforce"), Some(serde_json::json!("ratchet")));
     }
@@ -143,20 +127,20 @@ fn without_judged_floors(mut value: serde_json::Value) -> serde_json::Value {
 /// it has no command, and an enabled layer with none fails the gate. Check
 /// that, then undo it so the rest still compares to the `968c390` oracle.
 fn with_acceptance_restored(mut value: serde_json::Value) -> serde_json::Value {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let layers = value["layers"].as_array_mut().expect("layers array");
+    let layers = value
+        .get_mut("layers")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("layers array");
     let acceptance = layers
         .iter_mut()
-        .find(|layer| layer["id"] == "acceptance")
+        .find(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some("acceptance"))
         .expect("template has an acceptance layer");
     assert_eq!(
-        acceptance["enabled"], false,
+        acceptance.get("enabled"),
+        Some(&serde_json::Value::from(false)),
         "template must write acceptance off"
     );
-    acceptance["enabled"] = serde_json::Value::from(true);
+    *acceptance.get_mut("enabled").expect("acceptance enabled") = serde_json::Value::from(true);
     value
 }
 
@@ -165,11 +149,9 @@ fn with_acceptance_restored(mut value: serde_json::Value) -> serde_json::Value {
 /// Check that, then undo it so the rest still compares to the `968c390` oracle.
 fn with_template_crap(class: &str, mut value: serde_json::Value) -> serde_json::Value {
     if class == "binary-cli" {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let agent = &mut value["gates"]["crap"]["threshold_agent"];
+        let agent = value
+            .pointer_mut("/gates/crap/threshold_agent")
+            .expect("threshold_agent");
         assert_eq!(*agent, serde_json::json!(8.0), "binary-cli agent CRAP");
         *agent = serde_json::json!(6.0);
     }
@@ -180,28 +162,26 @@ fn with_template_crap(class: &str, mut value: serde_json::Value) -> serde_json::
 /// 1.1.0 (1.4.0 since the honest pack), `laws` on, `acceptance` off, no `release_profile`, and no
 /// `src/generated/**` exemption. Check that, then undo it so the rest still
 /// compares to the `968c390` oracle.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "drop-in oracle transform checks and restores every kit-specific field"
+)]
 fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_158_16 = value["protocol"]["version"].clone();
-    assert_eq!(tops_idx_158_16, "1.5.0");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_slot_161 = &mut value["protocol"]["version"];
-    *tops_slot_161 = serde_json::Value::from("1.0.0");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let layers = value["layers"].as_array_mut().expect("layers array");
+    let version = value
+        .pointer("/protocol/version")
+        .cloned()
+        .expect("protocol.version");
+    assert_eq!(version, "1.5.0");
+    *value
+        .pointer_mut("/protocol/version")
+        .expect("protocol.version") = serde_json::Value::from("1.0.0");
+    let layers = value
+        .get_mut("layers")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("layers array");
     let laws: Vec<serde_json::Value> = layers
         .iter()
-        .filter(|layer| layer["id"] == "laws")
+        .filter(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some("laws"))
         .cloned()
         .collect();
     assert_eq!(
@@ -209,33 +189,32 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         [serde_json::json!({"enabled": true, "id": "laws", "runner": "cargo-tops", "tier": 0})],
         "the kit must judge its own laws"
     );
-    layers.retain(|layer| layer["id"] != "laws");
+    layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
     let mut value = with_acceptance_restored(value);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_187_9 = value["performance"].clone();
     assert_eq!(
-        tops_idx_187_9.get("release_profile"),
+        value
+            .get("performance")
+            .and_then(|performance| performance.get("release_profile")),
         None,
         "Cargo.toml has no [profile.release]"
     );
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_slot_192 = &mut value["performance"]["release_profile"];
-    *tops_slot_192 = serde_json::json!({
-        "codegen-units": 1, "debug": 0, "lto": "thin", "opt-level": 3, "panic": "abort",
-    });
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_203_16 = value["exemptions"].clone();
+    let performance = value
+        .as_object_mut()
+        .expect("config is an object")
+        .entry("performance")
+        .or_insert_with(|| serde_json::json!({}));
+    performance
+        .as_object_mut()
+        .expect("performance is an object")
+        .insert(
+            "release_profile".to_owned(),
+            serde_json::json!({
+                "codegen-units": 1, "debug": 0, "lto": "thin", "opt-level": 3, "panic": "abort",
+            }),
+        );
+    let exemptions = value.get("exemptions").cloned().expect("exemptions");
     assert_eq!(
-        tops_idx_203_16,
+        exemptions,
         serde_json::json!([{
             "expires": "2027-06-01",
             "layer": "crap",
@@ -245,12 +224,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
             "symbol": "run_project",
         }])
     );
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_slot_204 = &mut value["exemptions"];
-    *tops_slot_204 = serde_json::json!([{
+    *value.get_mut("exemptions").expect("exemptions") = serde_json::json!([{
         "expires": "2027-09-24", "layer": "crap", "owner": "platform",
         "path": "src/generated/**",
         "reason": "generated protobuf; public decode roundtrip is the oracle",
@@ -265,24 +239,22 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
-fn expect_value(name: &str, value: serde_json::Value) {
+fn expect_value(name: &str, value: &serde_json::Value) {
     let path = golden_dir().join(format!("{name}.json"));
     if std::env::var_os("RUST_TOPS_BLESS").is_some() {
-        fs::create_dir_all(golden_dir()).unwrap_or_else(|err| panic!("mkdir golden: {err}"));
-        #[expect(
-            clippy::string_add,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let pretty = serde_json::to_string_pretty(&value).expect("pretty json") + "\n";
-        fs::write(&path, pretty).unwrap_or_else(|err| panic!("write {}: {err}", path.display()));
+        fs::create_dir_all(golden_dir()).expect("mkdir golden");
+
+        let pretty = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&value).expect("pretty json")
+        );
+        fs::write(&path, pretty).expect("write golden");
         return;
     }
-    let expected = fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("missing golden {}: {err}", path.display()));
-    let expected_value: serde_json::Value =
-        serde_json::from_str(&expected).unwrap_or_else(|err| panic!("golden {name} json: {err}"));
+    let expected = fs::read_to_string(&path).expect("read golden");
+    let expected_value: serde_json::Value = serde_json::from_str(&expected).expect("golden json");
     assert_eq!(
-        value, expected_value,
+        *value, expected_value,
         "bundled profile {name} no longer parses to the pre-migration config"
     );
 }
@@ -297,7 +269,7 @@ fn bundled_profile_templates_parse_to_pre_migration_config() {
         assert_eq!(cfg.protocol.id, "rust-tops");
         expect_value(
             class,
-            with_template_crap(
+            &with_template_crap(
                 class,
                 with_acceptance_restored(without_protocol_1_1(without_judged_floors(config_json(
                     &cfg,
@@ -316,22 +288,22 @@ fn workspace_instance_parses_to_pre_migration_config() {
         "workspace golden requires {}",
         instance.display()
     );
-    let cfg = load_config(&root).unwrap_or_else(|err| panic!("parse workspace instance: {err:#}"));
-    check(&cfg).unwrap_or_else(|err| panic!("check workspace instance: {err:#}"));
+    let cfg = load_config(&root).expect("parse workspace instance");
+    check(&cfg).expect("check workspace instance");
     assert_eq!(cfg.crate_.name, "cargo-tops");
     assert_eq!(cfg.crate_.class, "binary-cli");
     // `unsafe_policy` is not a config field; the workspace forbids unsafe.
     let raw = fs::read_to_string(&instance).expect("read workspace instance");
     let doc = super::facts::parse_yaml(&raw).expect("workspace instance parses");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_277_16 = doc["crate"]["unsafe_policy"].clone();
-    assert_eq!(tops_idx_277_16, "forbid");
+
+    let unsafe_policy = doc
+        .pointer("/crate/unsafe_policy")
+        .cloned()
+        .expect("crate.unsafe_policy");
+    assert_eq!(unsafe_policy, "forbid");
     expect_value(
         "workspace",
-        without_kit_drop_in(without_judged_floors(config_json(&cfg))),
+        &without_kit_drop_in(without_judged_floors(config_json(&cfg))),
     );
 }
 
@@ -363,25 +335,19 @@ fn strict_bool_yaml() -> String {
 #[test]
 fn strict_booleans_keep_yaml11_words_as_strings() {
     let path = PathBuf::from("strict-bool/rust-tops.yaml");
-    let cfg = super::parse_config(&path, &strict_bool_yaml())
-        .unwrap_or_else(|err| panic!("parse strict-bool: {err:#}"));
+    let cfg = super::parse_config(&path, &strict_bool_yaml()).expect("parse strict-bool");
     let goals = config_json(&cfg)
         .get("goals")
         .cloned()
         .expect("goals present");
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/strict-bool/goals.json");
-    let expected: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display())),
-    )
-    .expect("strict-bool goals golden");
+    let expected: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("read goals golden"))
+            .expect("strict-bool goals golden");
     assert_eq!(goals, expected);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_309_13 = &cfg.layers[0];
-    assert!(tops_idx_309_13.enabled);
+
+    assert!(cfg.layers.first().expect("one layer").enabled);
 }
 
 #[test]
@@ -391,27 +357,20 @@ fn strict_booleans_reject_yaml11_words_on_typed_bool() {
         let yaml = base.replace("enabled: true", &format!("enabled: {word}"));
         let dir =
             crate::scratch::Scratch::temp(&format!("cargo-tops-bool-{word}")).expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("mkdir {word}: {err}"));
-        fs::write(dir.join("rust-tops.yaml"), yaml)
-            .unwrap_or_else(|err| panic!("write {word}: {err}"));
+
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("mkdir bool fixture");
+        fs::write(dir.join("rust-tops.yaml"), yaml).expect("write bool fixture yaml");
         let err = match load_config(&dir) {
             Err(err) => err,
-            Ok(_) => panic!("typed bool accepted {word}"),
+            Ok(_) => unreachable!("typed bool accepted {word}"),
         };
         let message = format!("{err:#}");
         assert!(
             message.contains("invalid boolean"),
             "enabled: {word} did not reject as a strict bool: {message}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 }

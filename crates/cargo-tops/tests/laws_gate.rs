@@ -5,11 +5,7 @@
 //! and its plugins are stubs that pass and leave the artifacts a real run
 //! records. Fresh-init fixtures are git repos with one commit and no remote;
 //! the mutation tests add a local `origin` where a case needs one.
-#![expect(
-    clippy::missing_assert_message,
-    reason = "this crate already violates the strict table"
-)]
-#![expect(clippy::panic, reason = "this crate already violates the strict table")]
+
 #[path = "support/lints.rs"]
 mod lints;
 mod support;
@@ -102,22 +98,17 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&self.root);
+        drop(fs::remove_dir_all(&self.root));
     }
 }
 
 fn stub(bin: &Path, name: &str, body: &str) {
     let path = bin.join(name);
-    fs::write(&path, body).unwrap_or_else(|err| panic!("write stub {name}: {err}"));
+    fs::write(&path, body).expect("write stub");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .unwrap_or_else(|err| panic!("chmod stub {name}: {err}"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
     }
 }
 
@@ -144,7 +135,7 @@ fn init_with(name: &str, class: &str, extra: &[&str]) -> Fixture {
         _scratch: scratch,
     };
     for dir in [&fixture.bin, &fixture.home] {
-        fs::create_dir_all(dir).unwrap_or_else(|err| panic!("mkdir {}: {err}", dir.display()));
+        fs::create_dir_all(dir).expect("mkdir fixture dir");
     }
     let init = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["init", "--class", class, "--name", "fixture", "--path"])
@@ -210,11 +201,7 @@ fn edit_yaml(fixture: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut doc: serde_json::Value = serde_saphyr::from_str(&raw).expect("rust-tops.yaml parses");
     edit(&mut doc);
     let json = serde_json::to_string_pretty(&doc).expect("json");
-    #[expect(
-        clippy::string_add,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    fs::write(&path, json + "\n").expect("write rust-tops.yaml");
+    fs::write(&path, format!("{json}\n")).expect("write rust-tops.yaml");
 }
 
 fn yaml_doc(fixture: &Fixture) -> serde_json::Value {
@@ -224,25 +211,34 @@ fn yaml_doc(fixture: &Fixture) -> serde_json::Value {
 
 /// The line the gate prints for the layers the yaml turns off, in yaml order.
 fn disabled_line(fixture: &Fixture) -> String {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let off: Vec<String> = yaml_doc(fixture)["layers"]
-        .as_array()
-        .expect("layers")
+    let doc = yaml_doc(fixture);
+    let layers = doc
+        .get("layers")
+        .and_then(serde_json::Value::as_array)
+        .expect("layers");
+    let off: Vec<String> = layers
         .iter()
-        .filter(|layer| layer["enabled"] == false)
-        .map(|layer| layer["id"].as_str().expect("layer id").to_string())
+        .filter(|layer| layer.get("enabled") == Some(&serde_json::Value::Bool(false)))
+        .map(|layer| {
+            layer
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .expect("layer id")
+                .to_string()
+        })
         .collect();
     format!("\nnot run (enabled: false): {}\n", off.join(", "))
 }
 
 fn layer<'a>(doc: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
-    doc["layers"]
-        .as_array()
-        .and_then(|layers| layers.iter().find(|layer| layer["id"] == id))
-        .unwrap_or_else(|| panic!("no {id} layer"))
+    doc.get("layers")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|layers| {
+            layers
+                .iter()
+                .find(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        })
+        .expect("named layer")
 }
 
 fn git(fixture: &Fixture, dir: &Path, args: &[&str]) {
@@ -455,7 +451,7 @@ fn laws_evaluated(text: &str) -> (usize, usize) {
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix("laws evaluated: "))
-        .unwrap_or_else(|| panic!("no `laws evaluated` line: {text}"));
+        .expect("laws evaluated line");
     let ratio = line.split_whitespace().next().expect("N/M");
     let (n, m) = ratio.split_once('/').expect("N/M");
     (n.parse().expect("N"), m.parse().expect("M"))
@@ -467,7 +463,7 @@ fn count(text: &str) -> (usize, usize) {
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix("count: "))
-        .unwrap_or_else(|| panic!("no `count` line: {text}"));
+        .expect("count line");
     let (_, layers) = line
         .split_once("; ")
         .expect("count: N command(s) ran; K of M");
@@ -572,10 +568,14 @@ fn cases_json(fixture: &Fixture) -> serde_json::Value {
 }
 
 fn law<'v>(cases: &'v serde_json::Value, name: &str) -> &'v serde_json::Value {
-    cases["laws"]
-        .as_array()
-        .and_then(|laws| laws.iter().find(|entry| entry["law"] == name))
-        .unwrap_or_else(|| panic!("{name} missing from cases.json"))
+    cases
+        .get("laws")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|laws| {
+            laws.iter()
+                .find(|entry| entry.get("law").and_then(serde_json::Value::as_str) == Some(name))
+        })
+        .expect("named law case")
 }
 
 /// What every fresh-init gate run says, laws on or off: nothing NotRun,
@@ -663,7 +663,10 @@ fn expect_fresh_init_passes(class: &str) {
 
 /// A fresh init repo for `class` with `laws` turned on before the one
 /// commit passes `gate`, and the self-fail laws chose their passing facts.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fresh-init fixture checks every self-fail law fact and gate line"
+)]
 fn expect_fresh_init_with_laws_passes(class: &str) {
     let fixture = init_fixture_laws(&format!("fresh-laws-{class}"), class);
     assert_eq!(
@@ -684,21 +687,17 @@ fn expect_fresh_init_with_laws_passes(class: &str) {
         "{class}: {text}"
     );
     let cases = cases_json(&fixture);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_743_16 = cases["passed"].clone();
-    assert_eq!(tops_idx_743_16, true, "{class}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let checked = cases["laws"]
-        .as_array()
+    assert_eq!(
+        cases.get("passed"),
+        Some(&serde_json::json!(true)),
+        "{class}"
+    );
+    let checked = cases
+        .get("laws")
+        .and_then(serde_json::Value::as_array)
         .expect("laws")
         .iter()
-        .filter(|law| law["status"] == "checked")
+        .filter(|law| law.get("status").and_then(serde_json::Value::as_str) == Some("checked"))
         .count();
     assert_eq!(laws_evaluated(&text), (checked, 53), "{class}: {text}");
     assert!(checked > 0, "{class}");
@@ -725,12 +724,16 @@ fn expect_fresh_init_with_laws_passes(class: &str) {
     }
     assert_eq!(
         law(&cases, "evidence_not_self_served")["status"],
-        "not-evaluated"
+        "not-evaluated",
+        "{class}"
     );
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one init fixture checks laws and acceptance defaults plus the toolchain pin"
+)]
 fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin() {
     let fresh = init_fixture("init-fresh", "library-core");
     let with_laws = init_fixture_laws("init-laws", "library-core");
@@ -744,24 +747,14 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
         ),
         (&serde_json::json!(true), &serde_json::json!("cargo-tops"))
     );
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&fresh.root);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_798_16 = doc["protocol"]["version"].clone();
-    assert_eq!(tops_idx_798_16, "1.6.0");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_803_16 = doc["crate"]["msrv"].clone();
+    drop(fs::remove_dir_all(&fresh.root));
     assert_eq!(
-        tops_idx_803_16, "1.99.1",
+        doc.pointer("/protocol/version"),
+        Some(&serde_json::json!("1.6.0"))
+    );
+    assert_eq!(
+        doc.pointer("/crate/msrv"),
+        Some(&serde_json::json!("1.99.1")),
         "a bare directory takes the lock rustc"
     );
     let laws = layer(&doc, "laws");
@@ -785,26 +778,21 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
         (&serde_json::json!(4), &serde_json::json!("cargo-kani")),
         "formal-kani left tier 4"
     );
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_830_9 = doc["exemptions"].clone();
     assert_eq!(
-        tops_idx_830_9,
-        serde_json::json!([]),
+        doc.get("exemptions"),
+        Some(&serde_json::json!([])),
         "init wrote an exemption"
     );
     let toolchain: toml::Table = fs::read_to_string(with_laws.repo.join("rust-toolchain.toml"))
         .expect("rust-toolchain.toml")
         .parse()
         .expect("toml");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_845_16 = toolchain["toolchain"]["channel"].clone();
-    assert_eq!(tops_idx_845_16.as_str(), Some("1.99.1"));
+    let channel = toolchain
+        .get("toolchain")
+        .and_then(toml::Value::as_table)
+        .and_then(|table| table.get("channel"))
+        .and_then(toml::Value::as_str);
+    assert_eq!(channel, Some("1.99.1"));
 }
 
 #[test]
@@ -914,7 +902,7 @@ fn expect_laws_match_cases(cases: &serde_json::Value, report: &serde_json::Value
         from_cases.as_array().expect("cases laws"),
         in_report.as_array().expect("report laws"),
     );
-    assert_eq!(in_report.len(), from_cases.len());
+    assert_eq!(in_report.len(), from_cases.len(), "{report}");
     for (mine, theirs) in in_report.iter().zip(from_cases) {
         for key in ["law", "status", "verdict", "reason_code", "reason"] {
             let pointer = format!("/{key}");
@@ -923,13 +911,18 @@ fn expect_laws_match_cases(cases: &serde_json::Value, report: &serde_json::Value
     }
     assert_eq!(
         at(report, "/laws_total"),
-        serde_json::json!(from_cases.len())
+        serde_json::json!(from_cases.len()),
+        "{report}"
     );
     let checked = from_cases
         .iter()
         .filter(|law| at(law, "/status") == "checked")
         .count();
-    assert_eq!(at(report, "/laws_checked"), serde_json::json!(checked));
+    assert_eq!(
+        at(report, "/laws_checked"),
+        serde_json::json!(checked),
+        "{report}"
+    );
     assert!(
         checked > 0 && checked < from_cases.len(),
         "the fixture should hold both checked and unchecked laws: {cases}"
@@ -1053,12 +1046,11 @@ fn a_non_refusing_case_passes_and_lists_not_evaluated_laws() {
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     let cases = cases_json(&fixture);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1132_16 = cases["passed"].clone();
-    assert_eq!(tops_idx_1132_16, true);
+    assert_eq!(
+        cases.get("passed"),
+        Some(&serde_json::json!(true)),
+        "{cases}"
+    );
     assert_eq!(
         law(&cases, "clippy_toolchain_pinned")["case"],
         "ClippyPinned"
@@ -1090,7 +1082,10 @@ fn a_non_refusing_case_passes_and_lists_not_evaluated_laws() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gate fixture checks unit, integration and property share coverage"
+)]
 fn coverage_in_range_is_the_one_test_run_of_unit_integration_and_property() {
     let fixture = fixture_with("one-run", &TEST_LAYERS);
     let (out, text) = gate(&fixture, path_with_only_stubs(&fixture.bin));
@@ -1138,7 +1133,10 @@ fn coverage_in_range_is_the_one_test_run_of_unit_integration_and_property() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture checks both missing and failed shared coverage verdicts"
+)]
 fn a_missing_or_failed_coverage_run_is_no_pass_for_the_layers_that_took_it() {
     // Missing: no cargo-llvm-cov, so nothing runs the suite.
     let missing = fixture_with("one-run-missing", &TEST_LAYERS);
@@ -1192,7 +1190,10 @@ fn a_missing_or_failed_coverage_run_is_no_pass_for_the_layers_that_took_it() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture checks coverage off and above-range downstream test behavior"
+)]
 fn below_coverage_unit_runs_once_integration_takes_it_and_property_runs_itself() {
     // Coverage off: no coverage run. (Tiers are fixed since 1.3.0, so an
     // instance can no longer lift coverage above --max-tier.)
@@ -1426,16 +1427,18 @@ fn laws_report_follows_cargo_target_dir() {
     assert!(!fixture.repo.join("target/rust-tops").exists());
     let parsed: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(cases).expect("read")).expect("json");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1510_16 = parsed["passed"].clone();
-    assert_eq!(tops_idx_1510_16, true);
+    assert_eq!(
+        parsed.get("passed"),
+        Some(&serde_json::json!(true)),
+        "{parsed}"
+    );
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture checks every gate artifact lands under CARGO_TARGET_DIR"
+)]
 fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     let fixture = fixture_with("artifact-dir", &["static-lint", "coverage", "crap", "laws"]);
     let custom = fixture.root.join("custom-target");
@@ -1809,12 +1812,7 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
     assert!(text.contains("none ran for: miri"), "{text}");
     let yaml = fs::read_to_string(fixture.repo.join("rust-tops.yaml")).expect("yaml");
     let doc: serde_json::Value = serde_saphyr::from_str(&yaml).expect("yaml parses");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_1773_16 = doc["exemptions"].clone();
-    assert_eq!(tops_idx_1773_16, serde_json::json!([]));
+    assert_eq!(doc.get("exemptions"), Some(&serde_json::json!([])), "{doc}");
 
     // A dry run lists it and exits 1 too.
     let (out, text) = gate_with(
@@ -2083,8 +2081,11 @@ fn a_rust_tops_lock_that_cannot_be_read_or_parsed_stops_the_gate() {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture checks missing, untracked, committed and edited lock honesty"
+)]
 fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     let fixture = fixture_with("tool-lock-honesty", &["static-lint", "laws"]);
     // No rust-tops.lock before the commit, so a lock written later is untracked.
@@ -2098,40 +2099,28 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     // No rust-tops.lock: that is no drift.
     let (code, entry, text) = honesty(&fixture);
     assert_eq!(code, Some(0), "{text}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2051_16 = entry["case"].clone();
-    assert_eq!(tops_idx_2051_16, "LockHonest", "{entry}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2056_16 = entry["read"].clone();
     assert_eq!(
-        tops_idx_2056_16,
-        serde_json::json!(["Cargo.lock"]),
+        entry.get("case"),
+        Some(&serde_json::json!("LockHonest")),
+        "{entry}"
+    );
+    assert_eq!(
+        entry.get("read"),
+        Some(&serde_json::json!(["Cargo.lock"])),
         "{entry}"
     );
 
     pin_crap(&fixture, "0.9.0");
     let (code, entry, text) = honesty(&fixture);
     assert_eq!(code, Some(1), "an untracked rust-tops.lock passed: {text}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2065_16 = entry["case"].clone();
-    assert_eq!(tops_idx_2065_16, "LockDrift", "{entry}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2071_9 = entry["read"].clone();
     assert_eq!(
-        tops_idx_2071_9,
-        serde_json::json!(["Cargo.lock", "rust-tops.lock"]),
+        entry.get("case"),
+        Some(&serde_json::json!("LockDrift")),
+        "{entry}"
+    );
+    assert_eq!(
+        entry.get("read"),
+        Some(&serde_json::json!(["Cargo.lock", "rust-tops.lock"])),
         "{entry}"
     );
     assert!(text.contains("laws: refused lock_honesty"), "{text}");
@@ -2144,22 +2133,20 @@ fn lock_honesty_holds_a_rust_tops_lock_to_head_and_a_missing_one_is_honest() {
     );
     let (code, entry, text) = honesty(&fixture);
     assert_eq!(code, Some(0), "{text}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2089_16 = entry["case"].clone();
-    assert_eq!(tops_idx_2089_16, "LockHonest", "{entry}");
+    assert_eq!(
+        entry.get("case"),
+        Some(&serde_json::json!("LockHonest")),
+        "{entry}"
+    );
 
     pin_crap(&fixture, "0.9.1");
     let (code, entry, text) = honesty(&fixture);
     assert_eq!(code, Some(1), "an edited rust-tops.lock passed: {text}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_2098_16 = entry["case"].clone();
-    assert_eq!(tops_idx_2098_16, "LockDrift", "{entry}");
+    assert_eq!(
+        entry.get("case"),
+        Some(&serde_json::json!("LockDrift")),
+        "{entry}"
+    );
 }
 
 /// An adopter's committed repo, judged with nothing but cargo-tops: the

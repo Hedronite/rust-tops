@@ -5,27 +5,31 @@
 //! - `len == 0` is invalid.
 //! - Payload is opaque bytes; the codec does not interpret it.
 //! - `decode` returns the payload and any remaining unparsed input.
-
-#![expect(
-    clippy::exhaustive_enums,
-    reason = "this crate already violates the strict table"
-)]
-#![expect(
-    clippy::missing_errors_doc,
-    reason = "this crate already violates the strict table"
-)]
-#![expect(missing_docs, reason = "this crate already violates the strict table")]
 mod varint;
 
 pub use varint::{decode_varint, encode_varint, VarIntError};
 
+/// A frame decoding or encoding failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FrameError {
+    /// The frame was empty or its length byte was zero.
     Empty,
-    Truncated { expected: usize, actual: usize },
+    /// The input ended before the declared payload length.
+    Truncated {
+        /// Declared payload length in bytes.
+        expected: usize,
+        /// Remaining input length in bytes.
+        actual: usize,
+    },
 }
 
 /// Decode one frame. `Ok((payload, rest))` borrows from `input`.
+///
+/// # Errors
+///
+/// Returns [`FrameError::Empty`] for an empty input or zero length byte, and
+/// [`FrameError::Truncated`] when fewer than the declared bytes remain.
 pub fn decode_frame(input: &[u8]) -> Result<(&[u8], &[u8]), FrameError> {
     let (len, rest) = input.split_first().ok_or(FrameError::Empty)?;
     let len = *len as usize;
@@ -44,16 +48,15 @@ pub fn decode_frame(input: &[u8]) -> Result<(&[u8], &[u8]), FrameError> {
 
 /// Encode `payload` as a single frame into `out`.
 ///
-/// Returns `FrameError::Empty` if `payload` is empty or longer than 255 bytes.
+/// # Errors
+///
+/// Returns [`FrameError::Empty`] if `payload` is empty or longer than 255 bytes.
 pub fn encode_frame(out: &mut Vec<u8>, payload: &[u8]) -> Result<(), FrameError> {
     if payload.is_empty() || payload.len() > 255 {
         return Err(FrameError::Empty);
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    out.push(payload.len() as u8);
+    let len = u8::try_from(payload.len()).map_err(|_| FrameError::Empty)?;
+    out.push(len);
     out.extend_from_slice(payload);
     Ok(())
 }

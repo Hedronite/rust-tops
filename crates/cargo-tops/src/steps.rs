@@ -9,10 +9,8 @@
 //! it. A diff that succeeded and is empty is [`Outcome::Vacuous`]: print it,
 //! and count it for no law. [`init_exemptions`] is empty; `init` writes none.
 //!
-//! `main.rs` is the caller. This allow holds until that wiring references
-//! the items.
+//! `main.rs` is the caller.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
-#![allow(dead_code, reason = "main.rs wires these items")]
 
 use std::fmt;
 use std::fs;
@@ -289,6 +287,7 @@ pub(crate) struct Exemption {
 }
 
 /// Why [`Exemption::new`] refused a value.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExemptionError {
     /// Missing layer id, or more than one.
@@ -297,6 +296,7 @@ pub(crate) enum ExemptionError {
     Expiry,
 }
 
+#[cfg(test)]
 impl fmt::Display for ExemptionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -306,8 +306,10 @@ impl fmt::Display for ExemptionError {
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for ExemptionError {}
 
+#[cfg(test)]
 impl Exemption {
     /// `layer` is one id such as `mutation`. `expires` is `YYYY-MM-DD`.
     pub(crate) fn new(
@@ -319,7 +321,7 @@ impl Exemption {
             return Err(ExemptionError::Layer);
         }
         let expires = expires.as_ref();
-        if !valid_expiry(expires) {
+        if !crate::expiry::valid_expiry(expires) {
             return Err(ExemptionError::Expiry);
         }
         Ok(Self {
@@ -335,14 +337,14 @@ pub(crate) fn init_exemptions() -> &'static [Exemption] {
     &[]
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// Classify a mutation diff. A failed command is [`Outcome::Failed`] even
 /// when the diff is empty. There is no waiver parameter and no config key
 /// is read. A successful empty diff is [`Outcome::Vacuous`].
 #[must_use]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "diff_outcome names the two boolean mutation diff inputs in its signature"
+)]
 pub(crate) fn diff_outcome(command_ok: bool, empty: bool) -> Outcome {
     if !command_ok {
         return Outcome::Failed;
@@ -354,15 +356,15 @@ pub(crate) fn diff_outcome(command_ok: bool, empty: bool) -> Outcome {
     }
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// Read the diff file only after the command succeeded.
 ///
 /// A failed command is [`Outcome::Failed`] even if a stale diff is sitting
 /// at `diff_path`. A successful empty file is [`Outcome::Vacuous`].
 #[must_use]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "judge_diff takes the command success flag and reads the diff path"
+)]
 pub(crate) fn judge_diff(command_ok: bool, diff_path: &Path) -> Outcome {
     if !command_ok {
         return diff_outcome(false, false);
@@ -709,6 +711,7 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+#[cfg(test)]
 fn one_layer(layer: &str) -> bool {
     !layer.is_empty()
         && !layer.starts_with('-')
@@ -717,47 +720,6 @@ fn one_layer(layer: &str) -> bool {
         && layer
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-const DAYS_IN_MONTH: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-/// Whether `text` is a real `YYYY-MM-DD` day.
-pub(crate) fn valid_expiry(text: &str) -> bool {
-    let Some((year, month, day)) = parse_ymd(text) else {
-        return false;
-    };
-    let Some(max) = days_in_month(year, month) else {
-        return false;
-    };
-    (1..=max).contains(&day)
-}
-
-fn parse_ymd(text: &str) -> Option<(i32, u8, u8)> {
-    let bytes = text.as_bytes();
-    let dashed = bytes.len() == 10 && bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-');
-    if !dashed {
-        return None;
-    }
-    let year = text.get(0..4)?.parse().ok()?;
-    let month = text.get(5..7)?.parse().ok()?;
-    let day = text.get(8..10)?.parse().ok()?;
-    Some((year, month, day))
-}
-
-fn days_in_month(year: i32, month: u8) -> Option<u8> {
-    let index = usize::from(month.checked_sub(1)?);
-    let normal = *DAYS_IN_MONTH.get(index)?;
-    match month == 2 && leap(year) {
-        true => Some(29),
-        false => Some(normal),
-    }
-}
-
-fn leap(year: i32) -> bool {
-    let by4 = year % 4 == 0;
-    let by100 = year % 100 == 0;
-    let by400 = year % 400 == 0;
-    by4 && (!by100 || by400)
 }
 
 fn binary_present(binary: &str) -> bool {
@@ -843,31 +805,18 @@ fn unwrap_all(mut tokens: Vec<String>) -> Vec<String> {
 fn unwrap_once(tokens: &[String]) -> (Vec<String>, bool) {
     let mut out = Vec::new();
     let mut changed = false;
-    let mut index = 0;
-    while index < tokens.len() {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let is_shell = tokens[index] == "sh"
-            && tokens.get(index + 1).map(String::as_str) == Some("-c")
-            && index + 2 < tokens.len();
-        if is_shell {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            out.extend(tokenize(&tokens[index + 2]));
-            index += 3;
-            changed = true;
-        } else {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            out.push(tokens[index].clone());
-            index += 1;
+    let mut rest = tokens;
+    while let [head, tail @ ..] = rest {
+        if let [flag, command, after @ ..] = tail {
+            if head == "sh" && flag == "-c" {
+                out.extend(tokenize(command));
+                rest = after;
+                changed = true;
+                continue;
+            }
         }
+        out.push(head.clone());
+        rest = tail;
     }
     (out, changed)
 }
@@ -1335,9 +1284,10 @@ mod base {
 #[cfg(test)]
 mod shell {
     use super::{
-        cargo_binary, cargo_subcommand, command_word, is_cargo_operand, parse_ymd, sh_c_argv,
-        subcommand_token, tokenize, tokens_from_argv, valid_expiry,
+        cargo_binary, cargo_subcommand, command_word, is_cargo_operand, sh_c_argv,
+        subcommand_token, tokenize, tokens_from_argv,
     };
+    use crate::expiry::{parse_ymd, valid_expiry};
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_string()).collect()
@@ -1389,6 +1339,10 @@ mod shell {
         assert_eq!(
             tokens_from_argv(&args(&["sh", "-c", "sh -c 'cargo test'"])),
             args(&["cargo", "test"])
+        );
+        assert_eq!(
+            tokens_from_argv(&args(&["sh", "script.sh", "arg"])),
+            args(&["sh", "script.sh", "arg"])
         );
     }
 

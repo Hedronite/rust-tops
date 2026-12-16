@@ -1,11 +1,7 @@
 //! The port skill: its SKILL.md shape, `inventory` on the fixtures, and each
 //! `verify` plant. The script tests need Nushell; with `RUST_TOPS_REQUIRE_NU`
 //! set a missing `nu` fails the test.
-#![expect(clippy::panic, reason = "this crate already violates the strict table")]
-#![expect(
-    clippy::unwrap_used,
-    reason = "this crate already violates the strict table"
-)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,14 +45,14 @@ fn require_nu() -> Option<PathBuf> {
 }
 
 fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
+    fs::create_dir_all(to).expect("mkdir copy tree");
+    for entry in fs::read_dir(from).expect("read source tree") {
+        let entry = entry.expect("dir entry");
         let dest = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
+        if entry.file_type().expect("file type").is_dir() {
             copy_tree(&entry.path(), &dest);
         } else {
-            fs::copy(entry.path(), dest).unwrap();
+            fs::copy(entry.path(), dest).expect("copy fixture file");
         }
     }
 }
@@ -99,8 +95,7 @@ impl Rig {
             String::from_utf8_lossy(&out.stderr)
         );
         let text = String::from_utf8_lossy(&out.stdout);
-        let json =
-            serde_json::from_str(text.trim()).unwrap_or_else(|err| panic!("json ({err}): {text}"));
+        let json = serde_json::from_str(text.trim()).expect("nu output is json");
         (json, out.stdout)
     }
 
@@ -116,7 +111,7 @@ impl Drop for Rig {
 }
 
 fn ok(v: &Value) -> bool {
-    v.pointer("/ok").and_then(Value::as_bool).unwrap()
+    v.pointer("/ok").and_then(Value::as_bool).expect("ok bool")
 }
 
 fn messages(v: &Value) -> Vec<String> {
@@ -134,9 +129,14 @@ fn messages(v: &Value) -> Vec<String> {
 fn ids(v: &Value) -> Vec<String> {
     v.pointer("/data/tests")
         .and_then(Value::as_array)
-        .unwrap()
+        .expect("tests array")
         .iter()
-        .map(|t| t.pointer("/id").and_then(Value::as_str).unwrap().to_owned())
+        .map(|t| {
+            t.pointer("/id")
+                .and_then(Value::as_str)
+                .expect("test id")
+                .to_owned()
+        })
         .collect()
 }
 

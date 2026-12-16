@@ -1,8 +1,5 @@
-#![expect(missing_docs, reason = "this crate already violates the strict table")]
-#![expect(
-    clippy::expect_used,
-    reason = "this crate already violates the strict table"
-)]
+//! Acceptance and property tests for the parser-codec fixture.
+
 use parser_codec::{
     decode_frame, decode_varint, encode_frame, encode_varint, FrameError, VarIntError,
 };
@@ -11,7 +8,7 @@ use parser_codec::{
 fn acceptance_varint_max() {
     let mut buf = Vec::new();
     encode_varint(&mut buf, u64::MAX);
-    let (got, rest) = decode_varint(&buf).expect("decode max");
+    let (got, rest) = decode_varint(&buf).unwrap();
     assert_eq!(got, u64::MAX);
     assert!(rest.is_empty());
 }

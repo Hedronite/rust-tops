@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 use serde::{Deserialize, Serialize};
 
-use crate::steps;
+use crate::expiry;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -57,7 +57,7 @@ impl TopsConfig {
         let Some(adv) = &self.advisory else {
             return Err("enforce: advisory requires an advisory block".to_string());
         };
-        if !steps::valid_expiry(&adv.expires) {
+        if !expiry::valid_expiry(&adv.expires) {
             return Err(format!(
                 "advisory.expires {:?} is not a real YYYY-MM-DD calendar day",
                 adv.expires
@@ -88,7 +88,7 @@ impl TopsConfig {
     pub(crate) fn live_advisory(&self, today: &str) -> bool {
         self.enforce == Some(Enforce::Advisory)
             && self.advisory.as_ref().is_some_and(|adv| {
-                steps::valid_expiry(&adv.expires) && adv.expires.as_str() > today
+                expiry::valid_expiry(&adv.expires) && adv.expires.as_str() > today
             })
     }
 

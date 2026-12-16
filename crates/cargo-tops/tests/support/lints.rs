@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../src/strict_lints.rs"]
-mod strict_lints;
+pub(crate) mod strict_lints;
 
 const TOPS_STRICT: &str = include_str!("../../templates/lints/tops-strict.toml");
 
@@ -20,29 +20,9 @@ pub(crate) fn write_strict_table(dir: &Path) {
     );
 }
 
-/// The lints the table names itself, without the `all` group members: the two
-/// the table relies on `all` for are the point of the group tests.
-#[expect(
-    clippy::allow_attributes,
-    reason = "only the lint-floor test binary calls the named-only writer"
-)]
-#[allow(
-    dead_code,
-    reason = "only the lint-floor test binary calls the named-only writer"
-)]
-pub(crate) fn write_named_table(dir: &Path) {
-    let named = strict_lints::named_clippy_lints(TOPS_STRICT, strict_lints::ClassLints::Library);
-    let rows: Vec<strict_lints::TableRow> =
-        strict_lints::table_rows(TOPS_STRICT, strict_lints::ClassLints::Library)
-            .into_iter()
-            .filter(|row| named.contains(&row.key) || row.tool == strict_lints::LintTool::Rust)
-            .collect();
-    write_rows(dir, &rows);
-}
-
 /// Writes the table's rows: every clippy row that is turned on, plus every
 /// rust row, into the manifest that owns them.
-fn write_rows(dir: &Path, rows: &[strict_lints::TableRow]) {
+pub(crate) fn write_rows(dir: &Path, rows: &[strict_lints::TableRow]) {
     let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
         return;
     };

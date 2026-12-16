@@ -28,7 +28,7 @@ use files::{Chosen, Force, Writes};
 use presence::{Fix, NewLock, Terms};
 use workspace::{Guess, Workspace};
 
-use crate::{exemptions, profiles, steps};
+use crate::{exemptions, expiry, profiles};
 
 /// How long an exemption lasts when `--expires` is not given.
 const DAYS: u64 = 90;
@@ -163,7 +163,7 @@ fn adopt(
 fn terms<'a>(request: &Request<'a>) -> Result<Terms<'a>> {
     let today = exemptions::today();
     let expires = match request.expires {
-        Some(day) if steps::valid_expiry(day) && day > today.as_str() => day.to_string(),
+        Some(day) if expiry::valid_expiry(day) && day > today.as_str() => day.to_string(),
         Some(day) => bail!("--expires {day}: give a real day after {today}, as YYYY-MM-DD"),
         None => days_from_today(DAYS),
     };

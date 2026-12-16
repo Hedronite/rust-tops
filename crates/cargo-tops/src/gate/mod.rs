@@ -205,7 +205,7 @@ mod tests {
             &Filters::default(),
         ) {
             Some(Plan::Chains(chains)) => chains,
-            _ => panic!("{id} has no chains"),
+            _ => unreachable!("{id} has no chains"),
         }
     }
 
@@ -234,52 +234,32 @@ mod tests {
     fn coverage_and_crap_check_their_own_binary() {
         let coverage = chains("coverage");
         assert_eq!(coverage.len(), 1);
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let tops_idx_1285_44 = coverage[0].clone();
+        let coverage = coverage.first().expect("coverage chain");
         assert_eq!(
-            steps::tool_binary(&tool_step(&tops_idx_1285_44).argv).as_deref(),
+            steps::tool_binary(&tool_step(coverage).argv).as_deref(),
             Some("cargo-llvm-cov")
         );
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let tops_idx_1293_13 = coverage[0].clone();
-        assert_eq!(
-            tops_idx_1293_13.last().map(|step| step.kind),
-            Some(Kind::Artifact)
-        );
+        assert_eq!(coverage.last().map(|step| step.kind), Some(Kind::Artifact));
         let crap = chains("crap");
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let tops_idx_1302_44 = crap[0].clone();
+        let crap = crap.first().expect("crap chain");
         assert_eq!(
-            steps::tool_binary(&tool_step(&tops_idx_1302_44).argv).as_deref(),
+            steps::tool_binary(&tool_step(crap).argv).as_deref(),
             Some("cargo-crap")
         );
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let tops_idx_1310_13 = crap[0].clone();
         assert_eq!(
-            tops_idx_1310_13.last().and_then(Step::artifact_path),
+            crap.last().and_then(Step::artifact_path),
             Some(Path::new("/r/crap.json"))
         );
     }
 
     #[test]
     fn coverage_and_crap_write_under_the_artifact_dir() {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let coverage: Vec<String> = chains("coverage")[0].iter().map(Step::display).collect();
+        let coverage: Vec<String> = chains("coverage")
+            .first()
+            .expect("coverage chain")
+            .iter()
+            .map(Step::display)
+            .collect();
         assert_eq!(
             coverage,
             [
@@ -290,11 +270,12 @@ mod tests {
                 "test -s /r/coverage.json",
             ]
         );
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let crap: Vec<String> = chains("crap")[0].iter().map(Step::display).collect();
+        let crap: Vec<String> = chains("crap")
+            .first()
+            .expect("crap chain")
+            .iter()
+            .map(Step::display)
+            .collect();
         assert_eq!(
             crap,
             [
@@ -313,7 +294,7 @@ mod tests {
 
     #[expect(
         clippy::fn_params_excessive_bools,
-        reason = "already in this crate when the strict table was turned on"
+        reason = "tests_with builds TestCommands around the coverage-range flag"
     )]
     fn tests_with(in_range: bool, coverage: &str, integration: &str) -> TestCommands {
         TestCommands {
@@ -335,7 +316,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shipped command fixture checks every shared layer in one table"
+    )]
     fn the_shipped_test_commands_share_one_coverage_run() {
         let layers: Vec<config::Layer> = ["unit", "integration", "coverage", "property"]
             .into_iter()
@@ -450,22 +434,14 @@ mod tests {
             line,
             "count: 1 command(s) ran; 2 of 3 enabled layer(s) at tier <= 1 ran one; unit took the coverage run; none ran for: doc"
         );
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let (line, short) =
-            command_count(2, &enabled[..2], &runs, false, 1, &[("unit", "coverage")]);
+        let two: Vec<&config::Layer> = enabled.iter().copied().take(2).collect();
+        let (line, short) = command_count(2, &two, &runs, false, 1, &[("unit", "coverage")]);
         assert!(!short);
         assert!(
             line.ends_with("ran one; unit took the coverage run"),
             "{line}"
         );
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let (line, _) = command_count(2, &enabled[..2], &runs, false, 1, &[("unit", "unit")]);
+        let (line, _) = command_count(2, &two, &runs, false, 1, &[("unit", "unit")]);
         assert!(line.ends_with("ran one; unit took the unit run"), "{line}");
     }
 
@@ -506,7 +482,7 @@ mod tests {
             &base,
             &Filters::default(),
         ) else {
-            panic!("mutation has no plan");
+            unreachable!("mutation has no plan");
         };
         assert_eq!(plan.diff_path, report.join("rust-tops.diff"));
         let script = plan.diff.argv.join(" ");
@@ -578,11 +554,7 @@ mod tests {
     fn formal_kani_runs_cargo_kani() {
         let kani = chains("formal-kani");
         assert_eq!(kani.len(), 1);
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let step = tool_step(&kani[0]);
+        let step = tool_step(kani.first().expect("kani chain"));
         assert_eq!(step.argv, ["cargo", "kani", "--workspace"]);
         assert_eq!(
             steps::tool_binary(&step.argv).as_deref(),

@@ -1,4 +1,4 @@
-#![expect(missing_docs, reason = "this crate already violates the strict table")]
+//! Read bytes from stdin and print the fixture varint encoding.
 use parser_codec::{decode_varint, encode_varint};
 use std::io::{self, Read, Write};
 
