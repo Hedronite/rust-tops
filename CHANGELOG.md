@@ -13,6 +13,11 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Changed
+
+- Phase 2 closeout (slices 2.5 and 2.6): split `crates/cargo-tops/src/main.rs` into `cli.rs` and `init.rs`, removed the dead non-Unix `PathParent` writer, burned the CRAP debt down to zero functions over the cap, and burned down the Q14 legacy suppression boilerplate across `crates/`, `xtask/` and `examples/`.
+- The kit now runs under `enforce: hard` with no debt ledger: `rust-tops-baseline.json` is removed, the root `rust-tops.yaml` declares protocol 1.6.0 with the real gate entrypoint in `crate.hot_paths`, and every non-exempt function and coverage floor binds directly.
+
 ## [0.7.0] - 2026-12-07
 
 **Breaking 0.x minor.** `crap` with `coverage` off now fails; a workspace member with no `rust-tops.lock`, toolchain file or workflows now reads the nearest one up to the workspace root; and a 1.6.0 instance restricts `property` and `acceptance` exemptions to `path` `.` or `**` with no `symbol`.

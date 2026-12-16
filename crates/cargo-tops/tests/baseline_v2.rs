@@ -1391,26 +1391,12 @@ fn check_rejects_non_canonical_layout_zero_counts_and_unknown_keys() {
 #[test]
 fn kit_ledger_has_no_crap_entries_and_keeps_both_sections() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let raw = fs::read_to_string(root.join("rust-tops-baseline.json")).expect("kit ledger");
-    let doc: Value = serde_json::from_str(&raw).expect("json");
-    let functions = doc
-        .get("functions")
-        .and_then(Value::as_object)
-        .expect("functions");
     assert!(
-        functions.is_empty(),
-        "the kit has no CRAP entries over the cap"
+        !root.join("rust-tops-baseline.json").exists(),
+        "the kit runs under enforce: hard with no debt ledger"
     );
-    let lints = doc
-        .get("lints")
-        .and_then(Value::as_object)
-        .expect("an adopted lints section");
-    assert!(lints.values().all(|v| v.as_u64().is_some_and(|c| c >= 1)));
-    let suppressions = doc
-        .get("suppressions")
-        .and_then(Value::as_object)
-        .expect("an adopted suppressions section");
-    assert!(!suppressions.is_empty(), "the kit's census is recorded");
+    let yaml = fs::read_to_string(root.join("rust-tops.yaml")).expect("kit config");
+    assert!(yaml.contains("enforce: hard"), "{yaml}");
 }
 
 fn suppressed(section: &str, entry: &str) -> String {
