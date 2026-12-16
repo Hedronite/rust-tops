@@ -2711,6 +2711,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test covers the direct fmt, gate, absent, disabled, and fmt_check-off paths"
+    )]
     fn fmt_is_tier0_accepts_a_gate_segment_when_static_lint_is_enabled() {
         let base_cfg = cfg();
         let gate = "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n";
@@ -2726,6 +2730,16 @@ mod tests {
         let none = "jobs:\n  test:\n    steps:\n      - run: cargo test\n";
         assert!(matches!(
             fmt_is_tier0(&ctx_for_workflows(&base_cfg, none)),
+            Choice::Fact { met: false, .. }
+        ));
+        let no_check = "jobs:\n  fmt:\n    steps:\n      - run: cargo fmt --all\n";
+        assert!(matches!(
+            fmt_is_tier0(&ctx_for_workflows(&base_cfg, no_check)),
+            Choice::Fact { met: false, .. }
+        ));
+        let other_check = "jobs:\n  other:\n    steps:\n      - run: cargo check --check\n";
+        assert!(matches!(
+            fmt_is_tier0(&ctx_for_workflows(&base_cfg, other_check)),
             Choice::Fact { met: false, .. }
         ));
         let mut off = cfg();
@@ -2839,6 +2853,9 @@ mod tests {
         assert!(!chains_cargo_test_s("test -s y && echo hi"));
         assert!(!chains_cargo_test_s("cargo llvm-cov x && echo hi"));
         assert!(!chains_cargo_test_s("cargo llvm-cov x"));
+        assert!(!chains_cargo_test_s("cargo llvm-cov x && test -f y"));
+        assert!(!chains_cargo_test_s("cargo llvm-cov x && foo -s y"));
+        assert!(!chains_cargo_test_s("cargo llvm-cov x test -s y"));
     }
 
     #[test]
