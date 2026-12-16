@@ -1,19 +1,7 @@
 //! `cargo tops init --skills` writes the same skill bytes under every harness
 //! path, as ordinary files. Default `init` does not. The drift check fails
 //! when any copy differs.
-#![expect(
-    clippy::needless_collect,
-    reason = "this crate already violates the strict table"
-)]
-#![expect(
-    clippy::missing_assert_message,
-    reason = "this crate already violates the strict table"
-)]
-#![expect(clippy::panic, reason = "this crate already violates the strict table")]
-#![expect(
-    clippy::unwrap_used,
-    reason = "this crate already violates the strict table"
-)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -110,11 +98,7 @@ fn default_init_does_not_write_skills() {
     assert!(!dir.join(".grok").exists());
     assert!(!dir.join("CLAUDE.md").exists());
     assert!(!dir.join("docs/REVIEW.md").exists());
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[test]
@@ -130,26 +114,23 @@ fn init_skills_matches_the_golden_layout() {
 
     assert_skill_copies(&dir, &manifest().join("templates/skills"));
     assert_eq!(
-        fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
-        fs::read_to_string(manifest().join("templates/CLAUDE.md")).unwrap()
+        fs::read_to_string(dir.join("CLAUDE.md")).expect("fixture"),
+        fs::read_to_string(manifest().join("templates/CLAUDE.md")).expect("fixture")
     );
     // The template with its one relative link pointed at the kit: no adopter
     // has `PROTOCOL.md` beside `docs/`.
-    let template = fs::read_to_string(manifest().join("templates/docs/REVIEW.md")).unwrap();
+    let template =
+        fs::read_to_string(manifest().join("templates/docs/REVIEW.md")).expect("fixture");
     let pinned = format!(
         "](https://github.com/Hedronite/rust-tops/blob/v{}/PROTOCOL.md)",
         env!("CARGO_PKG_VERSION")
     );
     assert!(template.contains("](../PROTOCOL.md)"), "{template}");
     assert_eq!(
-        fs::read_to_string(dir.join("docs/REVIEW.md")).unwrap(),
+        fs::read_to_string(dir.join("docs/REVIEW.md")).expect("fixture"),
         template.replace("](../PROTOCOL.md)", &pinned)
     );
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[test]
@@ -169,7 +150,7 @@ fn init_skills_skips_existing_copies() {
         .arg("--skills")
         .output()
         .expect("second init");
-    let stdout = String::from_utf8(again.stdout).unwrap();
+    let stdout = String::from_utf8(again.stdout).expect("fixture");
     assert!(
         again.status.success(),
         "{}",
@@ -186,11 +167,7 @@ fn init_skills_skips_existing_copies() {
             "{stdout}"
         );
     }
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }
 
 #[test]
@@ -199,20 +176,24 @@ fn repo_skill_trees_match_the_templates() {
     assert_skill_copies(&root, &manifest().join("templates/skills"));
     assert_eq!(
         fs::read(root.join("CLAUDE.md")).expect("CLAUDE.md"),
-        fs::read(manifest().join("templates/CLAUDE.md")).unwrap()
+        fs::read(manifest().join("templates/CLAUDE.md")).expect("fixture")
     );
     assert_eq!(
         fs::read(root.join("docs/REVIEW.md")).expect("docs/REVIEW.md"),
-        fs::read(manifest().join("templates/docs/REVIEW.md")).unwrap()
+        fs::read(manifest().join("templates/docs/REVIEW.md")).expect("fixture")
     );
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one integration test checks every shipped skill phrase and script envelope"
+)]
 fn skill_text_is_portable_and_the_gate_remedies_match_agents_md() {
     let templates = manifest().join("templates/skills");
-    let agents = fs::read_to_string(manifest().join("templates/AGENTS.md")).unwrap();
-    let gate = fs::read_to_string(templates.join("rust-tops-gate/rust-tops-gate.nu")).unwrap();
+    let agents = fs::read_to_string(manifest().join("templates/AGENTS.md")).expect("fixture");
+    let gate =
+        fs::read_to_string(templates.join("rust-tops-gate/rust-tops-gate.nu")).expect("fixture");
     for phrase in PHRASES {
         assert!(agents.contains(phrase), "AGENTS.md missing {phrase}");
         assert!(gate.contains(phrase), "gate.nu missing {phrase}");
@@ -237,14 +218,15 @@ fn skill_text_is_portable_and_the_gate_remedies_match_agents_md() {
         "gate.nu must use Nushell's rm, not coreutils"
     );
     assert!(gate.contains("rm -f "));
-    let review =
-        fs::read_to_string(templates.join("rust-tops-review/rust-tops-review.nu")).unwrap();
+    let review = fs::read_to_string(templates.join("rust-tops-review/rust-tops-review.nu"))
+        .expect("fixture");
     assert!(review.contains("committed-only"));
     assert!(review.contains("includes_worktree"));
     assert!(review.contains("\"HEAD\""));
     for name in NAMES {
-        let skill = fs::read_to_string(templates.join(name).join("SKILL.md")).unwrap();
-        let script = fs::read_to_string(templates.join(name).join(format!("{name}.nu"))).unwrap();
+        let skill = fs::read_to_string(templates.join(name).join("SKILL.md")).expect("fixture");
+        let script =
+            fs::read_to_string(templates.join(name).join(format!("{name}.nu"))).expect("fixture");
         assert!(script.starts_with("#!/usr/bin/env nu\n"), "{name}");
         assert!(skill.contains("Run"), "{name}");
         assert!(skill.contains("nu: command not found"), "{name}");
@@ -271,19 +253,16 @@ fn assert_skill_copies(root: &Path, templates: &Path) {
         let mut files = vec!["SKILL.md".to_string(), format!("{name}.nu")];
         files.extend(data_files(name).iter().map(|f| (*f).to_string()));
         for file in &files {
-            let expected = fs::read(templates.join(name).join(file))
-                .unwrap_or_else(|err| panic!("template {name}/{file}: {err}"));
+            let expected = fs::read(templates.join(name).join(file)).expect("template file");
             for copy in COPIES {
                 let path = root.join(copy).join(name).join(file);
-                let meta = fs::symlink_metadata(&path)
-                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                let meta = fs::symlink_metadata(&path).expect("copy metadata");
                 assert!(
                     meta.file_type().is_file(),
                     "{} must be a regular file with the template bytes",
                     path.display()
                 );
-                let actual =
-                    fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                let actual = fs::read(&path).expect("copy bytes");
                 assert_eq!(actual, expected, "{}", path.display());
             }
         }
@@ -330,15 +309,16 @@ fn at<'a>(doc: &'a serde_json::Value, pointer: &str) -> &'a serde_json::Value {
 
 fn parse_json(stdout: &[u8]) -> serde_json::Value {
     let text = String::from_utf8_lossy(stdout);
-    serde_json::from_str(text.trim()).unwrap_or_else(|err| panic!("json ({err}): {text}"))
+    serde_json::from_str(text.trim()).expect("json output")
 }
 
 #[test]
 fn nu_scripts_honor_the_envelope_when_nu_is_installed() {
     let Some(nu) = nu_bin() else {
-        if std::env::var_os("RUST_TOPS_REQUIRE_NU").is_some() {
-            panic!("nu is not installed; RUST_TOPS_REQUIRE_NU is set");
-        }
+        assert!(
+            std::env::var_os("RUST_TOPS_REQUIRE_NU").is_none(),
+            "nu is not installed; RUST_TOPS_REQUIRE_NU is set"
+        );
         eprintln!("nu is not installed; skill smoke skipped");
         return;
     };
@@ -364,17 +344,20 @@ fn nu_scripts_honor_the_envelope_when_nu_is_installed() {
     smoke_review(&nu);
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Nushell smoke checks every gate envelope mode against the script stub"
+)]
 fn smoke_gate(nu: &Path) {
     let root = support::scratch::Scratch::temp("cargo-tops-nu-gate").expect("scratch");
     let bin = root.join("bin");
     let target = root.join("target");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("cargo"), include_str!("skills_cargo_stub.sh")).unwrap();
+    fs::create_dir_all(&bin).expect("fixture");
+    fs::write(bin.join("cargo"), include_str!("skills_cargo_stub.sh")).expect("fixture");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).expect("fixture");
     }
     let script = manifest().join("templates/skills/rust-tops-gate/rust-tops-gate.nu");
     let mut path = std::ffi::OsString::from(&bin);
@@ -413,138 +396,78 @@ fn smoke_gate(nu: &Path) {
     );
 
     let pass = run("pass");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_373_16 = pass["ok"].clone();
-    assert_eq!(tops_idx_373_16, true, "{pass}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_378_16 = pass["data"]["gate_green"].clone();
-    assert_eq!(tops_idx_378_16, true, "{pass}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_383_13 = pass["command"].clone();
-    assert!(tops_idx_383_13
-        .as_str()
-        .unwrap()
-        .contains("cargo tops gate"));
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_391_16 = pass["data"]["fixes"].clone();
-    assert_eq!(tops_idx_391_16.as_array().unwrap().len(), 0);
+    assert_eq!(at(&pass, "/ok"), true, "{pass}");
+    assert_eq!(at(&pass, "/data/gate_green"), true, "{pass}");
+    assert!(
+        at(&pass, "/command")
+            .as_str()
+            .expect("command")
+            .contains("cargo tops gate"),
+        "{pass}"
+    );
+    assert_eq!(
+        at(&pass, "/data/fixes").as_array().expect("fixes").len(),
+        0,
+        "{pass}"
+    );
 
     let missed = run("not-evaluated");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_398_16 = missed["ok"].clone();
-    assert_eq!(tops_idx_398_16, false, "{missed}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_403_16 = missed["data"]["gate_green"].clone();
-    assert_eq!(tops_idx_403_16, true, "{missed}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_408_13 = missed["data"]["fixes"].clone();
-    assert!(tops_idx_408_13.as_array().unwrap().is_empty());
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let gaps = missed["data"]["gaps"].as_array().unwrap();
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_418_16 = gaps[0]["law"].clone();
-    assert_eq!(tops_idx_418_16, "evidence_not_self_served");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_423_16 = gaps[0]["reason_code"].clone();
-    assert_eq!(tops_idx_423_16, "no_fact_reader");
+    assert_eq!(at(&missed, "/ok"), false, "{missed}");
+    assert_eq!(at(&missed, "/data/gate_green"), true, "{missed}");
+    assert!(
+        at(&missed, "/data/fixes")
+            .as_array()
+            .expect("fixes")
+            .is_empty(),
+        "{missed}"
+    );
+    assert_eq!(
+        at(&missed, "/data/gaps/0/law"),
+        "evidence_not_self_served",
+        "{missed}"
+    );
+    assert_eq!(
+        at(&missed, "/data/gaps/0/reason_code"),
+        "no_fact_reader",
+        "{missed}"
+    );
 
     let dependent = run("run-dependent");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_430_16 = dependent["ok"].clone();
-    assert_eq!(tops_idx_430_16, false, "{dependent}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_435_16 = dependent["data"]["gate_green"].clone();
-    assert_eq!(tops_idx_435_16, true, "{dependent}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_440_13 = dependent["data"]["gaps"].clone();
-    assert!(tops_idx_440_13.as_array().unwrap().is_empty());
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_446_9 = dependent["data"]["fixes"][0]["reason_code"].clone();
-    assert_eq!(tops_idx_446_9, "run_dependent");
+    assert_eq!(at(&dependent, "/ok"), false, "{dependent}");
+    assert_eq!(at(&dependent, "/data/gate_green"), true, "{dependent}");
+    assert!(
+        at(&dependent, "/data/gaps")
+            .as_array()
+            .expect("gaps")
+            .is_empty(),
+        "{dependent}"
+    );
+    assert_eq!(
+        at(&dependent, "/data/fixes/0/reason_code"),
+        "run_dependent",
+        "{dependent}"
+    );
 
     let refused = run("refuse");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_455_16 = refused["ok"].clone();
-    assert_eq!(tops_idx_455_16, false, "{refused}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_460_13 = refused["data"]["fixes"][0]["remedy"].clone();
-    assert!(tops_idx_460_13
-        .as_str()
-        .unwrap()
-        .contains("fix the fact it read"));
+    assert_eq!(at(&refused, "/ok"), false, "{refused}");
+    assert!(
+        at(&refused, "/data/fixes/0/remedy")
+            .as_str()
+            .expect("remedy")
+            .contains("fix the fact it read"),
+        "{refused}"
+    );
 
-    fs::create_dir_all(target.join("rust-tops")).unwrap();
+    fs::create_dir_all(target.join("rust-tops")).expect("fixture");
     fs::write(
         target.join("rust-tops/report.json"),
         r#"{"exit_code":0,"ok":true,"layers":[],"laws":[{"law":"old","status":"checked","verdict":"Allow"}]}"#,
     )
-    .unwrap();
+    .expect("fixture");
     let stale = run("missing");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_476_16 = stale["ok"].clone();
-    assert_eq!(tops_idx_476_16, false, "{stale}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_481_16 = stale["exit"].clone();
-    assert_eq!(tops_idx_481_16, 1, "{stale}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let stale_error = stale["error"].as_str().unwrap();
+    assert_eq!(at(&stale, "/ok"), false, "{stale}");
+    assert_eq!(at(&stale, "/exit"), 1, "{stale}");
+    let stale_error = at(&stale, "/error").as_str().expect("error");
     assert!(stale_error.contains("exited"), "{stale}");
     assert!(
         !stale_error.contains("report.json is missing"),
@@ -552,23 +475,9 @@ fn smoke_gate(nu: &Path) {
     );
 
     let no_tops = run("no-tops");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_498_16 = no_tops["ok"].clone();
-    assert_eq!(tops_idx_498_16, false, "{no_tops}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_503_16 = no_tops["exit"].clone();
-    assert_eq!(tops_idx_503_16, 1, "{no_tops}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let no_tops_error = no_tops["error"].as_str().unwrap();
+    assert_eq!(at(&no_tops, "/ok"), false, "{no_tops}");
+    assert_eq!(at(&no_tops, "/exit"), 1, "{no_tops}");
+    let no_tops_error = at(&no_tops, "/error").as_str().expect("error");
     assert!(no_tops_error.contains("no such command"), "{no_tops}");
     assert!(
         !no_tops_error.contains("report.json is missing"),
@@ -576,47 +485,37 @@ fn smoke_gate(nu: &Path) {
     );
 
     let bad = run("bad-json");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_520_16 = bad["ok"].clone();
-    assert_eq!(tops_idx_520_16, false, "{bad}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_525_13 = bad["error"].clone();
-    assert!(tops_idx_525_13
-        .as_str()
-        .unwrap()
-        .contains("missing or not JSON"));
+    assert_eq!(at(&bad, "/ok"), false, "{bad}");
+    assert!(
+        at(&bad, "/error")
+            .as_str()
+            .expect("error")
+            .contains("missing or not JSON"),
+        "{bad}"
+    );
 
     let coverage = run("coverage");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_535_16 = coverage["ok"].clone();
-    assert_eq!(tops_idx_535_16, false, "{coverage}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let layers = coverage["data"]["layers"].as_array().unwrap();
+    assert_eq!(at(&coverage, "/ok"), false, "{coverage}");
+    let layers = at(&coverage, "/data/layers").as_array().expect("layers");
     let static_lint = layers
         .iter()
-        .find(|row| row["id"] == "static-lint")
-        .unwrap();
-    let cov = layers.iter().find(|row| row["id"] == "coverage").unwrap();
-    assert_eq!(static_lint["ok"], true);
-    assert_eq!(cov["ok"], false);
-    assert!(cov["remedy"]
-        .as_str()
-        .unwrap()
-        .contains("specified missing branch"));
-    assert_eq!(at(cov, "/seconds"), 2.25);
-    assert_eq!(at(cov, "/tier"), 1);
+        .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some("static-lint"))
+        .expect("static-lint row");
+    let cov = layers
+        .iter()
+        .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some("coverage"))
+        .expect("coverage row");
+    assert_eq!(at(static_lint, "/ok"), true, "{coverage}");
+    assert_eq!(at(cov, "/ok"), false, "{coverage}");
+    assert!(
+        at(cov, "/remedy")
+            .as_str()
+            .expect("remedy")
+            .contains("specified missing branch"),
+        "{coverage}"
+    );
+    assert_eq!(at(cov, "/seconds"), 2.25, "{coverage}");
+    assert_eq!(at(cov, "/tier"), 1, "{coverage}");
 
     let config = run("config-invalid");
     assert_eq!(at(&config, "/ok"), false, "{config}");
@@ -624,7 +523,7 @@ fn smoke_gate(nu: &Path) {
     assert!(
         at(&config, "/error")
             .as_str()
-            .unwrap()
+            .expect("fixture")
             .contains("the config is invalid"),
         "{config}"
     );
@@ -634,18 +533,21 @@ fn smoke_gate(nu: &Path) {
     assert!(
         at(&env, "/error")
             .as_str()
-            .unwrap()
+            .expect("fixture")
             .contains("environment lacks a required tool"),
         "{env}"
     );
     assert_eq!(at(&env, "/data/layers/0/verdict"), "tool-missing", "{env}");
-    assert!(at(&env, "/data/layers/0/remedy")
-        .as_str()
-        .unwrap()
-        .contains("install it"));
+    assert!(
+        at(&env, "/data/layers/0/remedy")
+            .as_str()
+            .expect("remedy")
+            .contains("install it"),
+        "{env}"
+    );
 
     let empty = root.join("no-bins");
-    fs::create_dir_all(&empty).unwrap();
+    fs::create_dir_all(&empty).expect("fixture");
     let mut bare_path = std::ffi::OsString::from(&empty);
     bare_path.push(":");
     bare_path.push(nu.parent().expect("nu lives in a directory"));
@@ -663,23 +565,13 @@ fn smoke_gate(nu: &Path) {
         String::from_utf8_lossy(&bare.stderr)
     );
     let missing_cargo = parse_json(&bare.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_576_16 = missing_cargo["ok"].clone();
-    assert_eq!(tops_idx_576_16, false, "{missing_cargo}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_582_9 = missing_cargo["exit"].clone();
-    assert_ne!(tops_idx_582_9.as_i64().unwrap_or(0), 0, "{missing_cargo}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let missing_error = missing_cargo["error"].as_str().unwrap_or("");
+    assert_eq!(at(&missing_cargo, "/ok"), false, "{missing_cargo}");
+    assert_ne!(
+        at(&missing_cargo, "/exit").as_i64().unwrap_or(0),
+        0,
+        "{missing_cargo}"
+    );
+    let missing_error = at(&missing_cargo, "/error").as_str().unwrap_or("");
     assert!(
         missing_error.contains("command not found"),
         "expected the missing-command kind, got {missing_cargo}"
@@ -687,12 +579,12 @@ fn smoke_gate(nu: &Path) {
 
     // PATH has the stub cargo and nu, and no coreutils. Built-in `rm`
     // must still delete the previous report and print JSON.
-    fs::create_dir_all(target.join("rust-tops")).unwrap();
+    fs::create_dir_all(target.join("rust-tops")).expect("fixture");
     fs::write(
         target.join("rust-tops/report.json"),
         r#"{"exit_code":0,"layers":[],"laws":[{"law":"stale-sentinel"}]}"#,
     )
-    .unwrap();
+    .expect("fixture");
     let mut narrow = std::ffi::OsString::from(&bin);
     narrow.push(":");
     narrow.push(nu.parent().expect("nu lives in a directory"));
@@ -712,22 +604,14 @@ fn smoke_gate(nu: &Path) {
         String::from_utf8_lossy(&no_rm.stdout)
     );
     let no_rm_json = parse_json(&no_rm.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_627_16 = no_rm_json["ok"].clone();
-    assert_eq!(tops_idx_627_16, true, "{no_rm_json}");
+    assert_eq!(at(&no_rm_json, "/ok"), true, "{no_rm_json}");
     let leftover = fs::read_to_string(target.join("rust-tops/report.json")).unwrap_or_default();
     assert!(
         !leftover.contains("stale-sentinel"),
         "previous report.json survived: {leftover}"
     );
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+
+    drop(fs::remove_dir_all(&root));
 }
 
 /// The gate script against the real `cargo-tops`, not the test double: a broken
@@ -772,20 +656,19 @@ fn smoke_real_report(nu: &Path) {
     fs::remove_dir_all(&dir).expect("remove the real-report fixture");
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
 fn smoke_adopt(nu: &Path) {
     let root = support::scratch::Scratch::temp("cargo-tops-nu-adopt").expect("scratch");
     let bin = root.join("bin");
-    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&bin).expect("fixture");
     fs::write(
         bin.join("cargo"),
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CARGO_LOG\"\nexit 0\n",
     )
-    .unwrap();
+    .expect("fixture");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).expect("fixture");
     }
     let log = root.join("cargo.log");
     let script = manifest().join("templates/skills/rust-tops-adopt/rust-tops-adopt.nu");
@@ -808,31 +691,22 @@ fn smoke_adopt(nu: &Path) {
         String::from_utf8_lossy(&out.stderr)
     );
     let body = parse_json(&out.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_685_16 = body["ok"].clone();
-    assert_eq!(tops_idx_685_16, true, "{body}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let command = body["command"].as_str().unwrap();
-    assert!(command.contains("cargo tops init"));
+    assert_eq!(at(&body, "/ok"), true, "{body}");
+    let command = at(&body, "/command").as_str().expect("command");
+    assert!(command.contains("cargo tops init"), "{command}");
     assert!(command.contains("--skills"), "{command}");
-    assert!(command.contains("cargo tops check"));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    assert!(command.contains("cargo tops check"), "{command}");
+
+    drop(fs::remove_dir_all(&root));
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Nushell smoke checks review files, diff, worktree and committed modes"
+)]
 fn smoke_review(nu: &Path) {
     let root = support::scratch::Scratch::temp("cargo-tops-nu-review").expect("scratch");
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&root).expect("fixture");
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .args(args)
@@ -851,7 +725,7 @@ fn smoke_review(nu: &Path) {
     };
     git(&["init", "-b", "main"]);
     git(&["commit", "--allow-empty", "-m", "base"]);
-    fs::write(root.join("note.txt"), "hello from the diff\n").unwrap();
+    fs::write(root.join("note.txt"), "hello from the diff\n").expect("fixture");
     git(&["add", "note.txt"]);
     git(&["commit", "-m", "add note"]);
     let script = manifest().join("templates/skills/rust-tops-review/rust-tops-review.nu");
@@ -867,28 +741,16 @@ fn smoke_review(nu: &Path) {
         String::from_utf8_lossy(&files.stderr)
     );
     let files_json = parse_json(&files.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_748_16 = files_json["ok"].clone();
-    assert_eq!(tops_idx_748_16, true, "{files_json}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_753_16 = files_json["data"]["read_diff"].clone();
-    assert_eq!(tops_idx_753_16, false);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_758_16 = files_json["data"]["files"][0].clone();
-    assert_eq!(tops_idx_758_16, "note.txt");
-    assert!(!files
-        .stdout
-        .windows(b"hello from the diff".len())
-        .any(|w| w == b"hello from the diff"));
+    assert_eq!(at(&files_json, "/ok"), true, "{files_json}");
+    assert_eq!(at(&files_json, "/data/read_diff"), false, "{files_json}");
+    assert_eq!(at(&files_json, "/data/files/0"), "note.txt", "{files_json}");
+    assert!(
+        !files
+            .stdout
+            .windows(b"hello from the diff".len())
+            .any(|w| w == b"hello from the diff"),
+        "files command leaked diff text"
+    );
     let diff = Command::new(nu)
         .arg(&script)
         .args(["diff", "--base", "HEAD~1", "--path", "."])
@@ -896,39 +758,26 @@ fn smoke_review(nu: &Path) {
         .output()
         .expect("nu diff");
     let diff_json = parse_json(&diff.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_774_16 = diff_json["ok"].clone();
-    assert_eq!(tops_idx_774_16, true, "{diff_json}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_779_16 = diff_json["data"]["read_diff"].clone();
-    assert_eq!(tops_idx_779_16, true);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_784_13 = diff_json["data"]["diff"].clone();
-    assert!(tops_idx_784_13
-        .as_str()
-        .unwrap()
-        .contains("hello from the diff"));
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_792_16 = diff_json["data"]["includes_worktree"].clone();
-    assert_eq!(tops_idx_792_16, true);
+    assert_eq!(at(&diff_json, "/ok"), true, "{diff_json}");
+    assert_eq!(at(&diff_json, "/data/read_diff"), true, "{diff_json}");
+    assert!(
+        at(&diff_json, "/data/diff")
+            .as_str()
+            .expect("diff")
+            .contains("hello from the diff"),
+        "{diff_json}"
+    );
+    assert_eq!(
+        at(&diff_json, "/data/includes_worktree"),
+        true,
+        "{diff_json}"
+    );
     fs::write(
         root.join("note.txt"),
         "hello from the diff\nuncommitted line\n",
     )
-    .unwrap();
-    fs::write(root.join("brand-new.txt"), "untracked body\n").unwrap();
+    .expect("fixture");
+    fs::write(root.join("brand-new.txt"), "untracked body\n").expect("fixture");
     let dirty = Command::new(nu)
         .arg(&script)
         .args(["files", "--base", "HEAD~1", "--path", "."])
@@ -936,19 +785,10 @@ fn smoke_review(nu: &Path) {
         .output()
         .expect("nu files with worktree");
     let dirty_json = parse_json(&dirty.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_810_16 = dirty_json["ok"].clone();
-    assert_eq!(tops_idx_810_16, true, "{dirty_json}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let names: Vec<&str> = dirty_json["data"]["files"]
+    assert_eq!(at(&dirty_json, "/ok"), true, "{dirty_json}");
+    let names: Vec<&str> = at(&dirty_json, "/data/files")
         .as_array()
-        .unwrap()
+        .expect("files")
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
@@ -961,25 +801,16 @@ fn smoke_review(nu: &Path) {
         .output()
         .expect("nu diff with worktree");
     let dirty_diff_json = parse_json(&dirty_diff.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let patch = dirty_diff_json["data"]["diff"].as_str().unwrap();
+    let patch = at(&dirty_diff_json, "/data/diff").as_str().expect("diff");
     assert!(patch.contains("uncommitted line"), "{dirty_diff_json}");
     assert!(!patch.contains("untracked body"), "{dirty_diff_json}");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let diff_untracked: Vec<&str> = dirty_diff_json["data"]["untracked"]
+    let diff_untracked = at(&dirty_diff_json, "/data/untracked")
         .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
+        .expect("untracked");
     assert!(
-        diff_untracked.contains(&"brand-new.txt"),
+        diff_untracked
+            .iter()
+            .any(|v| v.as_str() == Some("brand-new.txt")),
         "{dirty_diff_json}"
     );
     let committed = Command::new(nu)
@@ -996,25 +827,24 @@ fn smoke_review(nu: &Path) {
         .output()
         .expect("nu files committed only");
     let committed_json = parse_json(&committed.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_869_16 = committed_json["data"]["includes_worktree"].clone();
-    assert_eq!(tops_idx_869_16, false);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let committed_names: Vec<&str> = committed_json["data"]["files"]
+    assert_eq!(
+        at(&committed_json, "/data/includes_worktree"),
+        false,
+        "{committed_json}"
+    );
+    let committed_names = at(&committed_json, "/data/files")
         .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert!(committed_names.contains(&"note.txt"), "{committed_json}");
+        .expect("files");
     assert!(
-        !committed_names.contains(&"brand-new.txt"),
+        committed_names
+            .iter()
+            .any(|v| v.as_str() == Some("note.txt")),
+        "{committed_json}"
+    );
+    assert!(
+        !committed_names
+            .iter()
+            .any(|v| v.as_str() == Some("brand-new.txt")),
         "{committed_json}"
     );
     let committed_diff = Command::new(nu)
@@ -1031,21 +861,18 @@ fn smoke_review(nu: &Path) {
         .output()
         .expect("nu diff committed only");
     let committed_diff_json = parse_json(&committed_diff.stdout);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_903_16 = committed_diff_json["data"]["includes_worktree"].clone();
-    assert_eq!(tops_idx_903_16, false);
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let tops_idx_908_13 = committed_diff_json["data"]["untracked"].clone();
-    assert!(tops_idx_908_13.as_array().unwrap().is_empty());
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+    assert_eq!(
+        at(&committed_diff_json, "/data/includes_worktree"),
+        false,
+        "{committed_diff_json}"
+    );
+    assert!(
+        at(&committed_diff_json, "/data/untracked")
+            .as_array()
+            .expect("untracked")
+            .is_empty(),
+        "{committed_diff_json}"
+    );
+
+    drop(fs::remove_dir_all(&root));
 }

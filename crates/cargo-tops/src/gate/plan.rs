@@ -447,7 +447,10 @@ fn base_for(enabled: &[&config::Layer], dir: &Path, flag: Option<&str>, key: Opt
 }
 
 /// What each enabled layer other than `laws` does.
-#[expect(clippy::too_many_arguments, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "units_of carries every plan input needed to classify enabled layers"
+)]
 fn units_of<'a>(
     enabled: &[&'a config::Layer],
     dir: &Path,
@@ -670,7 +673,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "property and acceptance filters share one plan assertion table"
+    )]
     fn the_selecting_layers_run_only_tests_with_a_name_prefix() {
         let filters = Filters {
             property: "prop_".to_string(),
@@ -729,7 +735,7 @@ mod tests {
                 &Base::unused(),
                 &filters,
             ) else {
-                panic!("{id} has no plan");
+                unreachable!("{id} has no plan");
             };
             let argv: Vec<String> = chains
                 .into_iter()

@@ -193,17 +193,9 @@ pub(crate) fn key_lint_name(key: &str) -> Option<&'static str> {
         .map(|(_, lint)| *lint)
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// Keys that do not name an enabled lint for this class.
 #[cfg(test)]
-pub(crate) fn unexplained_keys(table: &str, clippy_toml: &str, library_only: bool) -> Vec<String> {
-    let class = match library_only {
-        true => ClassLints::Library,
-        false => ClassLints::Application,
-    };
+pub(crate) fn unexplained_keys(table: &str, clippy_toml: &str, class: ClassLints) -> Vec<String> {
     let enabled = enabled_clippy_lints(table, class);
     clippy_toml_keys(clippy_toml)
         .into_iter()
@@ -514,18 +506,18 @@ mod tests {
 
     #[test]
     fn shipped_clippy_toml_keys_name_enabled_lints_in_every_class() {
-        for (name, library_only) in [
-            ("library-core", true),
-            ("library-util", true),
-            ("ffi-bridge", true),
-            ("no-std-embedded", true),
-            ("parser-codec", true),
-            ("unsafe-kernel", true),
-            ("binary-cli", false),
-            ("workspace-root", false),
+        for (name, class) in [
+            ("library-core", ClassLints::Library),
+            ("library-util", ClassLints::Library),
+            ("ffi-bridge", ClassLints::Library),
+            ("no-std-embedded", ClassLints::Library),
+            ("parser-codec", ClassLints::Library),
+            ("unsafe-kernel", ClassLints::Library),
+            ("binary-cli", ClassLints::Application),
+            ("workspace-root", ClassLints::Application),
         ] {
             assert_eq!(
-                unexplained_keys(TABLE, CLIPPY, library_only),
+                unexplained_keys(TABLE, CLIPPY, class),
                 Vec::<String>::new(),
                 "{name}"
             );
@@ -537,7 +529,7 @@ mod tests {
     fn a_planted_inert_key_fails_the_check() {
         let planted = format!("{CLIPPY}\nnot-a-real-lint = 1\n");
         assert_eq!(
-            unexplained_keys(TABLE, &planted, true),
+            unexplained_keys(TABLE, &planted, ClassLints::Library),
             vec!["not-a-real-lint".to_string()]
         );
         eprintln!("a_planted_inert_key_fails_the_check ok (planted not-a-real-lint)");
@@ -714,11 +706,8 @@ mod tests {
     /// the table nor `clippy::all`.
     fn run_probe(source: &str, catalog_checks: &[String]) -> Vec<Diag> {
         let dir = crate::scratch::Scratch::temp("tops-strict-probe").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = std::fs::remove_dir_all(&dir);
+
+        drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let manifest = format!(
             "[package]\nname = \"tops-strict-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n{TABLE}"
@@ -742,11 +731,8 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = std::fs::remove_dir_all(&dir);
+
+        drop(std::fs::remove_dir_all(&dir));
         parse_diags(&text)
     }
 
@@ -944,12 +930,11 @@ mod tests {
             let Some(line_no) = span.get("line_start").and_then(|n| n.as_u64()) else {
                 continue;
             };
+            let Ok(line) = usize::try_from(line_no) else {
+                continue;
+            };
             diags.push(Diag {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                line: line_no as usize,
+                line,
                 lint: lint_of(message, code),
             });
         }

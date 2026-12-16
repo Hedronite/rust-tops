@@ -1226,9 +1226,8 @@ mod tests {
         for (name, body, level) in SPELLINGS {
             let (dir, report) = merged("spelling", &format!("{}{body}", package("m")));
             let text = text_of(&dir);
-            text.parse::<toml::Table>().unwrap_or_else(|err| {
-                panic!("{name}: the merged manifest is not TOML: {err}\n{text}")
-            });
+            text.parse::<toml::Table>()
+                .expect("merged manifest is TOML");
             assert!(!report.bare, "{name}");
             assert!(
                 table_keys(&text, "clippy").iter().any(|key| key == "panic"),
@@ -1444,7 +1443,7 @@ mod tests {
             .notes
             .iter()
             .find(|note| note.contains("[lints] workspace = true"))
-            .unwrap_or_else(|| panic!("{report:?}"));
+            .expect("workspace root note");
         assert!(
             note.contains("run `init` in the root first"),
             "the note leads with the root run: {note}"

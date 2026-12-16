@@ -7,9 +7,8 @@
 //! numbers into the template tree. It does not search-and-replace template
 //! text. An unknown class is an error, not a library-core document.
 //!
-//! `profiles.rs` is the caller. This allow holds until that call lands.
+//! `profiles.rs` is the caller.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
-#![allow(dead_code, reason = "profiles.rs calls merge_profile")]
 
 use serde_json::{Map, Number, Value};
 
@@ -391,14 +390,14 @@ fn write_scalar(out: &mut String, value: &Value) {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "integerish checks finite whole value inside the i64 range before cast"
+)]
 fn integerish(value: f64) -> Option<i64> {
     if !value.is_finite() || value.fract() != 0.0 || value.abs() >= i64::MAX as f64 {
         return None;
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "already in this crate when the strict table was turned on"
-    )]
     Some(value as i64)
 }
 

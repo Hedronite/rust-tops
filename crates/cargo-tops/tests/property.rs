@@ -15,10 +15,10 @@ pub(crate) use support::scratch;
 
 #[path = "../src/exemptions.rs"]
 mod exemptions;
+#[path = "../src/expiry.rs"]
+mod expiry;
 #[path = "../src/scope.rs"]
 mod scope;
-#[path = "../src/steps.rs"]
-mod steps;
 
 use exemptions::{civil_date, Exemption};
 use proptest::prelude::*;
@@ -52,7 +52,7 @@ proptest! {
     ) {
         let text = format!("{year:04}-{month:02}-{day:02}");
         let real = (1..=12).contains(&month) && (1..=days_in(year, month)).contains(&day);
-        prop_assert_eq!(steps::valid_expiry(&text), real, "{}", text);
+        prop_assert_eq!(expiry::valid_expiry(&text), real, "{}", text);
     }
 
     // Text that is not `YYYY-MM-DD` is never a day.
@@ -65,7 +65,7 @@ proptest! {
                 if at == 4 || at == 7 { ch == '-' } else { ch.is_ascii_digit() }
             });
         if !shaped {
-            prop_assert!(!steps::valid_expiry(&text), "{}", text);
+            prop_assert!(!expiry::valid_expiry(&text), "{}", text);
         }
     }
 
@@ -75,7 +75,7 @@ proptest! {
     fn property_the_calendar_gives_real_days_in_order(days in 0u64..2_000_000) {
         let today = civil_date(days);
         let tomorrow = civil_date(days + 1);
-        prop_assert!(steps::valid_expiry(&today), "{}", today);
+        prop_assert!(expiry::valid_expiry(&today), "{}", today);
         prop_assert!(tomorrow > today, "{} then {}", today, tomorrow);
     }
 

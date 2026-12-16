@@ -29,7 +29,7 @@
 //!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
-#![expect(clippy::panic, reason = "this crate already violates the strict table")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,7 +98,7 @@ fn tops(args: &[&str], dir: &Path) -> (bool, String, String) {
         .arg("--path")
         .arg(dir)
         .output()
-        .unwrap_or_else(|err| panic!("spawn cargo-tops {args:?}: {err}"));
+        .expect("spawn cargo-tops");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -113,7 +113,7 @@ fn run_init(class: &str) -> (support::scratch::Scratch, String) {
         .args(["init", "--class", class, "--name", "golden-crate", "--path"])
         .arg(&*dir)
         .output()
-        .unwrap_or_else(|err| panic!("spawn cargo-tops init: {err}"));
+        .expect("spawn cargo-tops init");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
@@ -138,14 +138,12 @@ fn run_init(class: &str) -> (support::scratch::Scratch, String) {
 fn expect_bytes(golden: &Path, actual: &[u8]) {
     if recording() {
         if let Some(parent) = golden.parent() {
-            fs::create_dir_all(parent)
-                .unwrap_or_else(|err| panic!("mkdir {}: {err}", parent.display()));
+            fs::create_dir_all(parent).expect("mkdir golden parent");
         }
-        fs::write(golden, actual).unwrap_or_else(|err| panic!("write {}: {err}", golden.display()));
+        fs::write(golden, actual).expect("write golden");
         return;
     }
-    let expected =
-        fs::read(golden).unwrap_or_else(|err| panic!("read {}: {err}", golden.display()));
+    let expected = fs::read(golden).expect("read golden");
     if actual == expected.as_slice() {
         return;
     }
@@ -154,7 +152,8 @@ fn expect_bytes(golden: &Path, actual: &[u8]) {
         .zip(expected.iter())
         .position(|(left, right)| left != right)
         .unwrap_or_else(|| actual.len().min(expected.len()));
-    panic!(
+    assert!(
+        actual == expected.as_slice(),
         "{} differs from init output (golden {} bytes, actual {} bytes, first byte {at})",
         golden.display(),
         expected.len(),
@@ -371,20 +370,15 @@ fn init_output_matches_main_bytes() {
         let (dir, stdout) = run_init(class);
         expect_text(&golden_root().join(class).join("stdout.txt"), &stdout);
         for rel in PER_CLASS {
-            let bytes =
-                fs::read(dir.join(rel)).unwrap_or_else(|err| panic!("read {class} {rel}: {err}"));
+            let bytes = fs::read(dir.join(rel)).expect("read class golden");
             expect_bytes(&golden_root().join(class).join(rel), &bytes);
         }
         for rel in SHARED {
-            let bytes =
-                fs::read(dir.join(rel)).unwrap_or_else(|err| panic!("read {class} {rel}: {err}"));
+            let bytes = fs::read(dir.join(rel)).expect("read class golden");
             expect_bytes(&golden_root().join("shared").join(rel), &bytes);
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 }
 
@@ -580,7 +574,7 @@ fn a_bare_directory_takes_defaults_and_names_each_one() {
         .into_owned();
     let notes: Vec<&str> = out.lines().filter(|l| l.starts_with("note:")).collect();
     let [name, edition, msrv, policy, table] = notes.as_slice() else {
-        panic!("want five notes: {out}");
+        unreachable!("want five notes: {out}");
     };
     assert!(table.contains("no Cargo.toml here"), "{out}");
     assert!(name.contains(&format!("crate.name {base}")), "{out}");

@@ -370,7 +370,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "count predicate test changes enforce on one typed config fixture"
+    )]
     fn the_counting_predicate_follows_enforce_and_the_ledger() {
         let mut cfg = TopsConfig {
             protocol: Protocol {
@@ -706,7 +709,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture checks lint and suppression ledger sections independently"
+    )]
     fn judge_static_ledger_splits_lint_and_suppression_sections() {
         use crate::baseline::BaselineV2;
         use crate::scope::{crate_root, Scope};
@@ -894,7 +900,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture proves compile errors and warning stream both build ledgers"
+    )]
     fn build_artifacts_turns_a_nonempty_stream_into_a_ledger() {
         use std::fs;
 
@@ -1076,7 +1085,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "judged layers predicate test builds the full typed gate config"
+    )]
     fn judged_layers_use_one_predicate() {
         let cfg = TopsConfig {
             protocol: Protocol {
@@ -1131,7 +1143,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exemption fixture covers live and expired static-lint records"
+    )]
     fn live_exemptions_keep_only_live_static_lint_records() {
         use crate::config::{
             CoverageGate, CrapGate, Crate, Enforce, Gates, MutationGate, Protocol, TopsConfig,

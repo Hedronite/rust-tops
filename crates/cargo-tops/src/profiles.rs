@@ -296,8 +296,7 @@ mod tests {
             );
             return;
         }
-        let body = std::fs::read_to_string(&source)
-            .unwrap_or_else(|err| panic!("cannot read {}: {err}", source.display()));
+        let body = std::fs::read_to_string(&source).expect("read template file");
         assert_eq!(
             template, body,
             "template drift ({workspace_rel} != crates/cargo-tops/templates/{template_name})"
@@ -319,12 +318,12 @@ mod tests {
     fn every_init_class_workflow_has_a_job_per_required_keyword() {
         for class in INIT_CLASSES {
             let doc = crate::facts::parse_yaml(&super::workflow_yml(class))
-                .unwrap_or_else(|err| panic!("{class} workflow: {err}"));
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let jobs = doc["jobs"].as_object().expect("jobs");
+                .expect("parse class workflow");
+
+            let jobs = doc
+                .get("jobs")
+                .and_then(serde_json::Value::as_object)
+                .expect("jobs");
             let keywords = crate::facts::class_keywords(class).expect("init class has a §4 row");
             for keyword in keywords {
                 assert!(
@@ -361,37 +360,35 @@ mod tests {
         let read = r#"echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT""#;
         let doc = crate::facts::parse_yaml(&super::workflow_yml("unsafe-kernel")).expect("yaml");
         let mut pinned_jobs = 0;
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let jobs = doc["jobs"].as_object().expect("jobs").clone();
+
+        let jobs = doc
+            .get("jobs")
+            .and_then(serde_json::Value::as_object)
+            .expect("jobs")
+            .clone();
         for (id, job) in jobs {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "already in this crate when the strict table was turned on"
-            )]
-            let steps_val = job["steps"].clone();
-            let steps = steps_val.as_array().expect("steps");
+            let steps = job
+                .get("steps")
+                .and_then(serde_json::Value::as_array)
+                .expect("steps");
             for (i, step) in steps.iter().enumerate() {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "already in this crate when the strict table was turned on"
-                )]
-                let toolchain = step["with"]["toolchain"].clone();
-                if toolchain == "${{ steps.toolchain.outputs.channel }}" {
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "already in this crate when the strict table was turned on"
-                    )]
-                    let prev_id = steps[i - 1]["id"].clone();
-                    assert_eq!(prev_id, "toolchain", "{id}");
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "already in this crate when the strict table was turned on"
-                    )]
-                    let prev_run = steps[i - 1]["run"].clone();
-                    assert_eq!(prev_run, read, "{id}");
+                let toolchain = step
+                    .pointer("/with/toolchain")
+                    .and_then(serde_json::Value::as_str);
+                if toolchain == Some("${{ steps.toolchain.outputs.channel }}") {
+                    let prev = steps
+                        .get(i.checked_sub(1).expect("toolchain step has a predecessor"))
+                        .expect("predecessor step");
+                    assert_eq!(
+                        prev.get("id"),
+                        Some(&serde_json::Value::from("toolchain")),
+                        "{id}"
+                    );
+                    assert_eq!(
+                        prev.get("run"),
+                        Some(&serde_json::Value::from(read)),
+                        "{id}"
+                    );
                     pinned_jobs += 1;
                 }
             }
@@ -420,12 +417,13 @@ mod tests {
     fn rust_toolchain_toml_pins_the_msrv() {
         let text = super::rust_toolchain_toml("1.88");
         let table: toml::Table = text.parse().expect("toml");
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let tops_idx_217_20 = table["toolchain"]["channel"].clone();
-        assert_eq!(tops_idx_217_20.as_str(), Some("1.88"));
+
+        let channel = table
+            .get("toolchain")
+            .and_then(toml::Value::as_table)
+            .and_then(|toolchain| toolchain.get("channel"))
+            .and_then(toml::Value::as_str);
+        assert_eq!(channel, Some("1.88"));
     }
 
     #[test]

@@ -7,7 +7,10 @@ mod support {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end fixture checks scanner handling of cfg_attr and raw strings"
+)]
 fn cfg_attr_and_raw_strings_are_counted_once() {
     let dir = support::scratch::Scratch::temp("tops-supp").expect("scratch");
     fs::create_dir_all(dir.join("src")).expect("src");
@@ -67,7 +70,10 @@ pub fn real() {}
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end fixture checks inner allow and crap exclude census together"
+)]
 fn inner_allow_and_crap_exclude_are_counted() {
     let dir = support::scratch::Scratch::temp("tops-supp-inner").expect("scratch");
     fs::create_dir_all(dir.join("src")).expect("src");

@@ -8,7 +8,6 @@
 //! themselves. `property` and `acceptance` also need evidence from the run
 //! ([`crate::evidence`]).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
-#![allow(dead_code, reason = "main.rs calls the credit decision")]
 
 /// Nextest profile a coverage command must pass for credit.
 pub(crate) const NEXTEST_PROFILE: &str = "ci";
@@ -93,13 +92,9 @@ fn has(tokens: &[&str], flag: &str) -> bool {
 }
 
 fn has_profile(tokens: &[&str], profile: &str) -> bool {
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let paired = tokens
-        .windows(2)
-        .any(|pair| pair[0] == "--profile" && pair[1] == profile);
+    let paired = tokens.windows(2).any(|pair| {
+        pair.first().copied() == Some("--profile") && pair.get(1).copied() == Some(profile)
+    });
     let inline = tokens.iter().any(|token| {
         token
             .strip_prefix("--profile=")
@@ -147,20 +142,22 @@ mod tests {
         argv
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "already in this crate when the strict table was turned on"
-    )]
+    #[derive(Clone, Copy)]
+    enum InRange {
+        Yes,
+        No,
+    }
+
     fn query<'a>(
         layer: &'a str,
         coverage: &'a [String],
-        in_range: bool,
+        in_range: InRange,
         unit_argv: &'a [String],
         integration_argv: &'a [String],
     ) -> Query<'a> {
         Query {
             layer,
-            coverage_in_range: in_range,
+            coverage_in_range: matches!(in_range, InRange::Yes),
             coverage_argv: coverage,
             coverage_outcome: None,
             unit_argv,
@@ -180,7 +177,7 @@ mod tests {
             } else {
                 &unit_argv
             };
-            let mut q = query(layer, &coverage, true, &unit_argv, integration_argv);
+            let mut q = query(layer, &coverage, InRange::Yes, &unit_argv, integration_argv);
             assert!(!runs_itself(&q), "{layer}");
             q.coverage_outcome = Some(Outcome::Passed);
             assert_eq!(recorded_outcome(&q), Some(Outcome::Passed));
@@ -218,7 +215,7 @@ mod tests {
             let coverage = without(&full, flag);
             assert!(!coverage_grants_credit(&coverage), "{flag}");
             for layer in ["unit", "integration", "property"] {
-                let q = query(layer, &coverage, true, &unit_argv, &unit_argv);
+                let q = query(layer, &coverage, InRange::Yes, &unit_argv, &unit_argv);
                 assert!(runs_itself(&q), "{layer} missing {flag}");
                 assert_eq!(recorded_outcome(&q), None);
             }
@@ -234,18 +231,30 @@ mod tests {
         let coverage = qualifying();
         let unit_argv = unit();
         let property_argv = property();
-        let unit_q = query("unit", &coverage, false, &unit_argv, &unit_argv);
+        let unit_q = query("unit", &coverage, InRange::No, &unit_argv, &unit_argv);
         assert!(runs_itself(&unit_q));
-        let integration = query("integration", &coverage, false, &unit_argv, &unit_argv);
+        let integration = query(
+            "integration",
+            &coverage,
+            InRange::No,
+            &unit_argv,
+            &unit_argv,
+        );
         assert!(!runs_itself(&integration));
         let mut with_unit = integration;
         with_unit.unit_outcome = Some(Outcome::Passed);
         assert_eq!(recorded_outcome(&with_unit), Some(Outcome::Passed));
         with_unit.unit_outcome = Some(Outcome::Failed);
         assert_eq!(recorded_outcome(&with_unit), Some(Outcome::Failed));
-        let different = query("integration", &coverage, false, &unit_argv, &property_argv);
+        let different = query(
+            "integration",
+            &coverage,
+            InRange::No,
+            &unit_argv,
+            &property_argv,
+        );
         assert!(runs_itself(&different));
-        let property_q = query("property", &coverage, false, &unit_argv, &unit_argv);
+        let property_q = query("property", &coverage, InRange::No, &unit_argv, &unit_argv);
         assert!(runs_itself(&property_q));
     }
 }

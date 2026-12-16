@@ -15,6 +15,19 @@ fn scratch(name: &str) -> support::scratch::Scratch {
     support::scratch::Scratch::temp(&format!("tops-lint-floor-{name}")).expect("scratch")
 }
 
+/// Write only the lints the table names itself, without the `all` group
+/// members: those are the point of the group tests.
+fn write_named_table(dir: &Path) {
+    use lints::strict_lints::{named_clippy_lints, table_rows, ClassLints, LintTool, TableRow};
+    const TOPS_STRICT: &str = include_str!("../templates/lints/tops-strict.toml");
+    let named = named_clippy_lints(TOPS_STRICT, ClassLints::Library);
+    let rows: Vec<TableRow> = table_rows(TOPS_STRICT, ClassLints::Library)
+        .into_iter()
+        .filter(|row| named.contains(&row.key) || row.tool == LintTool::Rust)
+        .collect();
+    lints::write_rows(dir, &rows);
+}
+
 fn write_min_repo_with_yaml(dir: &Path, yaml: &str, manifest_extra: &str) {
     fs::create_dir_all(dir.join("src")).expect("src");
     fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
@@ -406,7 +419,10 @@ fn tops_at(args: &[&str], cwd: &Path, path: &Path) -> std::process::Output {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "workspace member path forms and lowered lint rows share one fixture"
+)]
 fn member_reads_the_workspace_root_table() {
     let root = scratch("member-root");
     fs::create_dir_all(root.join("m/src")).expect("m/src");
@@ -522,7 +538,7 @@ fn an_all_member_the_table_does_not_name_is_not_required() {
     // the table does not name: the table's own rows are the required set.
     let dir = scratch("group-member-absent");
     write_min_repo(&dir, "ratchet", "");
-    lints::write_named_table(&dir);
+    write_named_table(&dir);
     let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("manifest");
     fs::write(
         dir.join("Cargo.toml"),
@@ -534,7 +550,7 @@ fn an_all_member_the_table_does_not_name_is_not_required() {
 
     let supplied = scratch("group-member-named");
     write_min_repo(&supplied, "ratchet", "");
-    lints::write_named_table(&supplied);
+    write_named_table(&supplied);
     let manifest = fs::read_to_string(supplied.join("Cargo.toml")).expect("manifest");
     fs::write(
         supplied.join("Cargo.toml"),

@@ -790,7 +790,7 @@ mod tests {
         let mut probe = probe_for(&[("nextest", Some("cargo-nextest 0.9.144\n"))]);
         let lines = verify(&pins, None, &mut probe);
         let [line] = lines.as_slice() else {
-            panic!("one line: {lines:?}")
+            unreachable!("one line: {lines:?}")
         };
         assert!(!line.passes());
         assert_eq!(
@@ -826,7 +826,8 @@ mod tests {
                 "gungraun-runner".to_string(),
             ),
         ]);
-        let mut probe = |_: &[&str]| -> Result<String, String> { panic!("asked a library row") };
+        let mut probe =
+            |_: &[&str]| -> Result<String, String> { unreachable!("asked a library row") };
         let lines = verify(&pins, None, &mut probe);
         assert_eq!(lines.len(), 2);
         assert!(lines

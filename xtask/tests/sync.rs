@@ -48,13 +48,15 @@ fn xtask(args: &[&str]) -> (i32, String) {
     (out.status.code().expect("exit code"), text)
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
-fn sync(root: &Path, check: bool) -> (i32, String) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Check,
+    Write,
+}
+
+fn sync(root: &Path, mode: Mode) -> (i32, String) {
     let root = root.to_str().expect("utf-8 root");
-    if check {
+    if mode == Mode::Check {
         xtask(&["sync", "--check", "--root", root])
     } else {
         xtask(&["sync", "--root", root])
@@ -66,18 +68,21 @@ fn sync(root: &Path, check: bool) -> (i32, String) {
 fn pairs(root: &Path) -> Vec<(String, String)> {
     let raw = fs::read_to_string(root.join("copies.toml")).expect("read copies.toml");
     let table: toml::Table = raw.parse().expect("parse copies.toml");
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    table["copy"]
-        .as_array()
+
+    table
+        .get("copy")
+        .and_then(toml::Value::as_array)
         .expect("[[copy]]")
         .iter()
         .flat_map(|entry| {
-            let from = entry["from"].as_str().expect("from").to_string();
-            entry["to"]
-                .as_array()
+            let from = entry
+                .get("from")
+                .and_then(toml::Value::as_str)
+                .expect("from")
+                .to_string();
+            entry
+                .get("to")
+                .and_then(toml::Value::as_array)
                 .expect("to")
                 .iter()
                 .map(move |to| (from.clone(), to.as_str().expect("to path").to_string()))
@@ -90,11 +95,8 @@ fn pairs(root: &Path) -> Vec<(String, String)> {
 /// from the committed tree with their modes.
 fn fixture(label: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("xtask-sync-{label}"));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+
+    drop(fs::remove_dir_all(&root));
     fs::create_dir_all(&root).expect("create fixture");
     fs::copy(workspace().join("copies.toml"), root.join("copies.toml")).expect("copy list");
     for (source, dest) in pairs(&workspace()) {
@@ -132,7 +134,7 @@ fn one_byte_off_fails_the_check_until_the_byte_is_restored() {
     let committed = fs::read(&copy).expect("read AGENTS.md");
     flip_last_byte(&copy);
 
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 1, "{text}");
     assert!(
         text.contains(&format!("sync --check: 1 of {total} copies differ")),
@@ -147,12 +149,15 @@ fn one_byte_off_fails_the_check_until_the_byte_is_restored() {
     assert_ne!(fs::read(&copy).expect("read"), committed, "--check wrote");
 
     fs::write(&copy, &committed).expect("restore the byte");
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 0, "{text}");
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture loop rewrites and verifies every drifted copy"
+)]
 fn sync_rewrites_every_drifted_copy_from_its_source() {
     let root = fixture("every-copy");
     let pairs = pairs(&root);
@@ -164,7 +169,7 @@ fn sync_rewrites_every_drifted_copy_from_its_source() {
         flip_last_byte(&root.join(dest));
     }
 
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 1, "{text}");
     let total = pairs.len();
     assert!(
@@ -178,7 +183,7 @@ fn sync_rewrites_every_drifted_copy_from_its_source() {
         );
     }
 
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains(&format!("sync: wrote {total} of {total} copies")),
@@ -202,7 +207,7 @@ fn sync_rewrites_every_drifted_copy_from_its_source() {
             "sync wrote {source}"
         );
     }
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 0, "{text}");
 }
 
@@ -214,7 +219,7 @@ fn the_schema_template_is_written_from_schema_not_the_reverse() {
     flip_last_byte(&schema);
     let drifted = fs::read(&schema).expect("schema");
 
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains(&format!(
@@ -241,7 +246,7 @@ fn a_missing_copy_fails_the_check_and_sync_writes_it() {
     fs::remove_file(root.join("AGENTS.md")).expect("remove");
     fs::remove_dir_all(root.join(".grok")).expect("remove .grok");
 
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 1, "{text}");
     assert!(
         text.contains(&format!(
@@ -254,14 +259,14 @@ fn a_missing_copy_fails_the_check_and_sync_writes_it() {
         "{text}"
     );
 
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains(&format!("sync: wrote 12 of {total} copies")),
         "{text}"
     );
     assert!(root.join(".grok/skills/rust-tops-gate/SKILL.md").is_file());
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 0, "{text}");
 }
 
@@ -279,7 +284,7 @@ fn the_executable_bit_is_part_of_the_copy() {
     )
     .expect("chmod source");
 
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 1, "{text}");
     assert!(
         text.contains(&format!(
@@ -288,16 +293,16 @@ fn the_executable_bit_is_part_of_the_copy() {
         "{text}"
     );
 
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert_eq!(mode(&script), 0o755);
     assert_eq!(mode(&root.join("CLAUDE.md")), 0o644, "{text}");
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 0, "{text}");
 
     // A plain file that turned executable is drift too.
     fs::set_permissions(root.join("CLAUDE.md"), fs::Permissions::from_mode(0o755)).expect("chmod");
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert_eq!(mode(&root.join("CLAUDE.md")), 0o644, "{text}");
 }
@@ -314,15 +319,18 @@ fn a_temp_file_left_by_an_interrupted_sync_does_not_stop_the_next() {
     let name = dest.file_name().expect("name").to_str().expect("utf-8");
     let temp = dest.with_file_name(format!(".{name}.xtask-sync"));
     fs::write(&temp, "left over\n").expect("write temp");
-    let (code, text) = sync(&root, false);
+    let (code, text) = sync(&root, Mode::Write);
     assert_eq!(code, 0, "{text}");
     assert!(!temp.exists(), "{text}");
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 0, "{text}");
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture asserts symlink, non-file and read-only cases together"
+)]
 fn a_symlinked_copy_fails_and_sync_does_not_follow_it() {
     let root = fixture("symlink");
     let total = pairs(&root).len();
@@ -344,8 +352,8 @@ fn a_symlinked_copy_fails_and_sync_does_not_follow_it() {
     fs::remove_file(root.join("docs/REVIEW.md")).expect("remove");
     fs::create_dir(root.join("docs/REVIEW.md")).expect("mkdir");
 
-    for check in [true, false] {
-        let (code, text) = sync(&root, check);
+    for mode in [Mode::Check, Mode::Write] {
+        let (code, text) = sync(&root, mode);
         assert_eq!(code, 1, "{text}");
         assert!(
             text.contains(
@@ -361,7 +369,7 @@ fn a_symlinked_copy_fails_and_sync_does_not_follow_it() {
             text.contains("docs/REVIEW.md is not a regular file"),
             "{text}"
         );
-        if check {
+        if mode == Mode::Check {
             assert!(
                 text.contains(&format!("3 of {total} copies differ")),
                 "{text}"
@@ -387,7 +395,10 @@ fn a_symlinked_copy_fails_and_sync_does_not_follow_it() {
 
 #[cfg(unix)]
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture asserts linked directory refusal for check and write"
+)]
 fn a_symlinked_directory_above_a_copy_fails_and_sync_does_not_write_through_it() {
     let root = fixture("linked-dir");
     let total = pairs(&root).len();
@@ -408,8 +419,8 @@ fn a_symlinked_directory_above_a_copy_fails_and_sync_does_not_write_through_it()
         .collect();
     assert!(linked.len() > 6, "{linked:?}");
 
-    for check in [true, false] {
-        let (code, text) = sync(&root, check);
+    for mode in [Mode::Check, Mode::Write] {
+        let (code, text) = sync(&root, mode);
         assert_eq!(code, 1, "{text}");
         for dest in &linked {
             let dir = if dest.starts_with(".cursor/") {
@@ -424,7 +435,7 @@ fn a_symlinked_directory_above_a_copy_fails_and_sync_does_not_write_through_it()
                 "{dest}: {text}"
             );
         }
-        if check {
+        if mode == Mode::Check {
             assert!(
                 text.contains(&format!("{} of {total} copies differ", linked.len())),
                 "{text}"
@@ -451,17 +462,17 @@ fn a_symlinked_directory_above_a_copy_fails_and_sync_does_not_write_through_it()
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "invalid-list table keeps all refusal cases beside their assertions"
+)]
 fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
     let root = fixture("bad-list");
     let pair =
         |source: &str, dest: &str| format!("[[copy]]\nfrom = \"{source}\"\nto = [\"{dest}\"]\n");
     let drop_in = format!("{TEMPLATES}/drop-in/rust-tops.yml");
     let golden = "crates/cargo-tops/tests/golden/init/binary-cli/.github/workflows/rust-tops.yml";
-    #[expect(
-        clippy::string_add,
-        reason = "already in this crate when the strict table was turned on"
-    )]
+
     let cases = [
         (
             pair(
@@ -515,17 +526,23 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
             "a listed path is relative",
         ),
         (
-            pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md")
-                + &pair(&format!("{TEMPLATES}/CLAUDE.md"), "AGENTS.md"),
+            format!(
+                "{}{}",
+                pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md"),
+                pair(&format!("{TEMPLATES}/CLAUDE.md"), "AGENTS.md")
+            ),
             "AGENTS.md",
             "dest AGENTS.md: listed twice",
         ),
         (
-            pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md")
-                + &pair(
+            format!(
+                "{}{}",
+                pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md"),
+                pair(
                     &format!("{TEMPLATES}/CLAUDE.md"),
                     &format!("{TEMPLATES}/AGENTS.md"),
-                ),
+                )
+            ),
             "AGENTS.md",
             "it is also a source",
         ),
@@ -540,8 +557,11 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
             "its `to` lists no copy",
         ),
         (
-            pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md")
-                + &pair(&format!("{TEMPLATES}/AGENTS.md"), "docs/AGENTS.md"),
+            format!(
+                "{}{}",
+                pair(&format!("{TEMPLATES}/AGENTS.md"), "AGENTS.md"),
+                pair(&format!("{TEMPLATES}/AGENTS.md"), "docs/AGENTS.md")
+            ),
             "AGENTS.md",
             "listed twice; one table per source",
         ),
@@ -561,7 +581,7 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
     for (list, guarded, message) in cases {
         fs::write(root.join("copies.toml"), &list).expect("write list");
         let before = fs::read(root.join(guarded)).ok();
-        let (code, text) = sync(&root, false);
+        let (code, text) = sync(&root, Mode::Write);
         assert_eq!(code, 2, "{list}\n{text}");
         assert!(text.contains(message), "{list}\n{text}");
         assert!(!text.contains("wrote"), "{list}\n{text}");
@@ -574,7 +594,7 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
 fn a_source_that_is_missing_or_a_link_is_an_error() {
     let root = fixture("bad-source");
     fs::remove_file(root.join(TEMPLATES).join("CLAUDE.md")).expect("remove");
-    let (code, text) = sync(&root, true);
+    let (code, text) = sync(&root, Mode::Check);
     assert_eq!(code, 2, "{text}");
     assert!(text.contains("templates/CLAUDE.md"), "{text}");
     #[cfg(unix)]
@@ -584,7 +604,7 @@ fn a_source_that_is_missing_or_a_link_is_an_error() {
             root.join(TEMPLATES).join("CLAUDE.md"),
         )
         .expect("symlink");
-        let (code, text) = sync(&root, false);
+        let (code, text) = sync(&root, Mode::Write);
         assert_eq!(code, 2, "{text}");
         assert!(
             text.contains(&format!(
@@ -604,8 +624,8 @@ fn a_copy_that_cannot_be_read_is_an_error() {
     let root = fixture("unreadable");
     fs::remove_dir_all(root.join(".grok")).expect("remove .grok");
     fs::write(root.join(".grok"), "a file\n").expect("write .grok");
-    for check in [true, false] {
-        let (code, text) = sync(&root, check);
+    for mode in [Mode::Check, Mode::Write] {
+        let (code, text) = sync(&root, mode);
         assert_eq!(code, 2, "{text}");
         assert!(text.contains("error: stat "), "{text}");
         assert!(text.contains(".grok/skills"), "{text}");
@@ -646,7 +666,10 @@ fn bad_arguments_exit_2_and_name_the_usage() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "copy-list assertion covers every vendored hand copy in one test"
+)]
 fn the_list_names_the_hand_copies_and_nothing_else() {
     let pairs = pairs(&workspace());
     let has = |source: &str, dest: &str| pairs.iter().any(|(s, d)| s == source && d == dest);
@@ -717,17 +740,17 @@ fn the_list_names_the_hand_copies_and_nothing_else() {
 /// `config` the link cannot come back.
 #[cfg(unix)]
 #[test]
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "flicker test drives the race loop and both refusal outcomes together"
+)]
 fn a_directory_link_that_appears_while_sync_writes_is_never_followed() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xtask-sync-flicker");
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
-    let _ = fs::remove_dir_all(&root);
+
+    drop(fs::remove_dir_all(&root));
     let source = format!("{TEMPLATES}/AGENTS.md");
     fs::create_dir_all(root.join(TEMPLATES)).expect("create templates");
     fs::copy(workspace().join(&source), root.join(&source)).expect("copy source");
@@ -746,20 +769,13 @@ fn a_directory_link_that_appears_while_sync_writes_is_never_followed() {
             let (at, to, stop) = (config.clone(), outside.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "already in this crate when the strict table was turned on"
-                    )]
-                    let _ = std::os::unix::fs::symlink(&to, &at);
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "already in this crate when the strict table was turned on"
-                    )]
-                    let _ = fs::remove_file(&at);
+                    drop(std::os::unix::fs::symlink(&to, &at));
+
+                    drop(fs::remove_file(&at));
                 }
             })
         };
-        let (code, text) = sync(&root, false);
+        let (code, text) = sync(&root, Mode::Write);
         stop.store(true, Ordering::Relaxed);
         links.join().expect("flicker thread");
         assert!(
@@ -776,16 +792,10 @@ fn a_directory_link_that_appears_while_sync_writes_is_never_followed() {
             0,
             "round {round}: sync wrote through a link that appeared while it ran: {text}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_file(&config);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&config);
+
+        drop(fs::remove_file(&config));
+
+        drop(fs::remove_dir_all(&config));
     }
 }
 

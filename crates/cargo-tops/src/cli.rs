@@ -291,13 +291,13 @@ mod tests {
             Cli::try_parse_from(["cargo-tops", "baseline", "--check", "--base", "origin/main"])
                 .expect("parse baseline --check --base");
         let Commands::Project(ProjectCommand::Baseline(args)) = named.command else {
-            panic!("expected baseline command");
+            unreachable!("expected baseline command");
         };
         assert_eq!(args.base(), Some("origin/main"));
         let unnamed =
             Cli::try_parse_from(["cargo-tops", "baseline", "--check"]).expect("parse baseline");
         let Commands::Project(ProjectCommand::Baseline(args)) = unnamed.command else {
-            panic!("expected baseline command");
+            unreachable!("expected baseline command");
         };
         assert_eq!(args.base(), None);
     }

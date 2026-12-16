@@ -347,7 +347,7 @@ impl Row {
 }
 
 /// Read the fact `law` asks for and judge it.
-fn judge_law(law: &TableLaw, ctx: &Ctx) -> Result<Row> {
+fn judge_law(law: &TableLaw, ctx: &Ctx<'_>) -> Result<Row> {
     let name = law.law.as_str();
     let Some(fact) = facts::find(name) else {
         let reason = facts::not_evaluated(name).to_string();
@@ -396,7 +396,7 @@ fn record(rows: &[Row], verdict: &str, out: &Path) -> Result<()> {
 
 /// Judge every law, print the rows and record them. Returns the gate failure
 /// naming every refusal, or nothing.
-pub(crate) fn run(ctx: &Ctx) -> Result<Vec<String>> {
+pub(crate) fn run(ctx: &Ctx<'_>) -> Result<Vec<String>> {
     let out = report_dir(ctx.dir);
     fs::create_dir_all(&out).with_context(|| format!("create {}", out.display()))?;
     println!("\n==> [laws] {JUDGE} judges the cases; no command runs");
@@ -502,7 +502,7 @@ mod tests {
         let law = law_of("fmt_is_tier0");
         for (fun, ctor) in [("lock_verdict", "FmtTier0"), ("fmt_verdict", "LockHonest")] {
             let Err(err) = Row::checked(&law, fun, ctor, Vec::new()) else {
-                panic!("{fun}({ctor}) was judged");
+                unreachable!("{fun}({ctor}) was judged");
             };
             assert!(
                 format!("{err}").contains(&format!("fmt_is_tier0: {fun}({ctor})")),
@@ -616,11 +616,8 @@ mod tests {
     #[test]
     fn the_workspace_root_is_read_from_the_same_metadata() {
         let dir = crate::scratch::Scratch::temp("cargo-tops-root").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
             dir.join("Cargo.toml"),
@@ -631,21 +628,15 @@ mod tests {
         let root = workspace_root(&dir).expect("cargo metadata");
         assert_eq!(root, dir.to_path_buf());
         assert_eq!(workspace_root(&dir.join("absent")), None);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
     fn metadata_target_reads_target_directory() {
         let dir = crate::scratch::Scratch::temp("cargo-tops-meta").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
             dir.join("Cargo.toml"),
@@ -658,22 +649,16 @@ mod tests {
         assert!(got.contains("target"), "{got}");
         let report = resolve_report_dir(&dir, None, Some(&got));
         assert_eq!(report, PathBuf::from(got).join("rust-tops"));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
     fn report_dir_reuses_one_cargo_metadata_and_shares_the_artifact_dir() {
         let _lock = lock_target_env();
         let dir = crate::scratch::Scratch::temp("cargo-tops-meta-once").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
             dir.join("Cargo.toml"),
@@ -690,23 +675,20 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(artifact_dir(&dir), first);
         assert_eq!(after - before, 1, "cargo metadata ran more than once");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two-project metadata fixture asserts each project spawns once in one gate"
+    )]
     fn a_second_project_on_the_same_thread_spawns_its_own_metadata() {
         let _lock = lock_target_env();
         let root = crate::scratch::Scratch::temp("cargo-tops-two-projects").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+
+        drop(fs::remove_dir_all(&root));
         let alpha = root.join("alpha");
         let beta = root.join("beta");
         for (dir, name) in [(&alpha, "alpha"), (&beta, "beta")] {
@@ -745,22 +727,16 @@ mod tests {
             after_again, after_second,
             "the first project spawned again inside the same gate"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+
+        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
     fn a_second_gate_on_the_same_project_resolves_metadata_again() {
         let _lock = lock_target_env();
         let dir = crate::scratch::Scratch::temp("cargo-tops-second-gate").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(
             dir.join("Cargo.toml"),
@@ -785,22 +761,16 @@ mod tests {
             1,
             "the next gate reused the previous metadata"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&dir);
+
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
     fn a_nonempty_cargo_target_dir_skips_metadata_and_moves_artifacts() {
         let _lock = lock_target_env();
         let project = crate::scratch::Scratch::temp("cargo-tops-env-target").expect("scratch");
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&project);
+
+        drop(fs::remove_dir_all(&project));
         fs::create_dir_all(project.join("src")).unwrap();
         fs::write(
             project.join("Cargo.toml"),
@@ -820,11 +790,8 @@ mod tests {
             after, before,
             "a set CARGO_TARGET_DIR still spawned cargo metadata"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&project);
+
+        drop(fs::remove_dir_all(&project));
     }
 
     #[test]

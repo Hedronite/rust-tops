@@ -1,18 +1,3 @@
-#![cfg_attr(
-    test,
-    expect(
-        clippy::needless_pass_by_value,
-        reason = "this crate already violates the strict table"
-    )
-)]
-#![cfg_attr(
-    test,
-    expect(clippy::panic, reason = "this crate already violates the strict table")
-)]
-#![expect(
-    elided_lifetimes_in_paths,
-    reason = "this crate already violates the strict table"
-)]
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
 use std::fs;
@@ -29,6 +14,7 @@ mod credit;
 mod doctor;
 mod evidence;
 mod exemptions;
+mod expiry;
 mod facts;
 mod floors;
 mod gate;

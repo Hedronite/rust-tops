@@ -83,6 +83,13 @@ struct Source {
     executable: bool,
 }
 
+/// Whether `sync` only checks the copies or writes drifted ones.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncMode {
+    Check,
+    Write,
+}
+
 /// How a dest compares with its source.
 enum State {
     Same,
@@ -93,7 +100,10 @@ enum State {
     NotAFile,
 }
 
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "upstream-diff keeps lock lookup, remote query and both exit paths together"
+)]
 fn upstream_diff(name: Option<&str>) -> ExitCode {
     if name != Some("beautifulrust") {
         eprintln!("error: upstream-diff needs beautifulrust");
@@ -156,7 +166,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match sync(&args.root, args.check) {
+    let mode = if args.check {
+        SyncMode::Check
+    } else {
+        SyncMode::Write
+    };
+    match sync(&args.root, mode) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {
@@ -189,14 +204,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(parsed)
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// Check or write every pair. Returns whether every dest matches its source
 /// when sync is done.
-#[expect(clippy::too_many_lines, reason = "over the kit line threshold")]
-fn sync(root: &Path, check: bool) -> Result<bool> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "sync walks every pair and reports drift and writes in one pass"
+)]
+fn sync(root: &Path, mode: SyncMode) -> Result<bool> {
+    let check = mode == SyncMode::Check;
     let pairs = read_list(root)?;
     let mut problems = Vec::new();
     let mut wrote = 0;
@@ -428,18 +443,14 @@ fn write(root: &Path, rel: &str, source: &Source) -> Result<()> {
     let parent = Parent::open(root, rel)?;
     let temp_path = parent.dir.join(&temp);
     // A temp file left by an interrupted sync. If it cannot go, `create_new`
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "already in this crate when the strict table was turned on"
-    )]
     // below fails and names it.
-    let _ = parent.remove(temp.as_ref());
+    drop(parent.remove(temp.as_ref()));
     let mut file = parent
         .create_new(temp.as_ref())
         .with_context(|| format!("create {}", temp_path.display()))?;
     file.write_all(&source.bytes)
         .with_context(|| format!("write {}", temp_path.display()))?;
-    set_executable(&file, &temp_path, source.executable)?;
+    set_executable(&file, &temp_path, source)?;
     drop(file);
     parent
         .rename(temp.as_ref(), name)
@@ -477,7 +488,7 @@ struct Parent {
 type Parent = PathParent;
 
 /// The path walk. It is built on Unix too, so its tests run there.
-#[cfg_attr(all(unix, not(test)), expect(dead_code, reason = "the walk off Unix"))]
+#[cfg(any(test, not(unix)))]
 struct PathParent {
     dir: PathBuf,
 }
@@ -539,7 +550,7 @@ impl Parent {
     }
 }
 
-#[cfg_attr(all(unix, not(test)), expect(dead_code, reason = "the walk off Unix"))]
+#[cfg(any(test, not(unix)))]
 impl PathParent {
     /// Each directory above the dest is made with `create_dir` before
     /// anything looks at it, and a name it could not make must be a real
@@ -591,22 +602,18 @@ fn executable(meta: &fs::Metadata) -> bool {
     }
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "already in this crate when the strict table was turned on"
-)]
 /// Sets the mode through the open file, so it is the temp file's own.
-fn set_executable(file: &fs::File, path: &Path, executable: bool) -> Result<()> {
+fn set_executable(file: &fs::File, path: &Path, source: &Source) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if executable { 0o755 } else { 0o644 };
+        let mode = if source.executable { 0o755 } else { 0o644 };
         file.set_permissions(fs::Permissions::from_mode(mode))
             .with_context(|| format!("chmod {}", path.display()))
     }
     #[cfg(not(unix))]
     {
-        let _ = (file, path, executable);
+        let _ = (file, path, source);
         Ok(())
     }
 }
@@ -622,11 +629,7 @@ mod tests {
     #[test]
     fn a_directory_swapped_for_a_link_after_the_walk_is_not_followed() {
         let root = std::env::temp_dir().join(format!("xtask-parent-swap-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         let outside = root.join("outside");
         fs::create_dir_all(&outside).expect("mkdir outside");
@@ -638,7 +641,11 @@ mod tests {
             .create_new(OsStr::new(".AGENTS.md.xtask-sync"))
             .expect("create");
         file.write_all(b"copy\n").expect("write");
-        set_executable(&file, &parent.dir, false).expect("chmod");
+        let source = Source {
+            bytes: Vec::new(),
+            executable: false,
+        };
+        set_executable(&file, &parent.dir, &source).expect("chmod");
         drop(file);
         parent
             .rename(OsStr::new(".AGENTS.md.xtask-sync"), OsStr::new("AGENTS.md"))
@@ -657,11 +664,7 @@ mod tests {
                 .contains("is a symlink or not a directory; sync does not follow it"),
             "{err}"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// `create_new` makes a file and nothing else. A name taken by a file,
@@ -693,11 +696,7 @@ mod tests {
     #[test]
     fn create_new_refuses_a_name_that_is_taken_on_either_walk() {
         let root = std::env::temp_dir().join(format!("xtask-create-new-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         fs::create_dir_all(&root).expect("mkdir");
         let outside = root.join("outside.md");
         fs::write(&outside, "keep\n").expect("write outside");
@@ -713,11 +712,7 @@ mod tests {
                 taken_names_fail(&dir, &outside, |name| parent.create_new(name));
             }
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// A link or a regular file where a directory should be is refused by
@@ -725,11 +720,7 @@ mod tests {
     #[test]
     fn a_link_or_a_file_where_a_directory_should_be_is_refused_by_either_walk() {
         let root = std::env::temp_dir().join(format!("xtask-walk-refuse-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         let outside = root.join("outside");
         fs::create_dir_all(&outside).expect("mkdir outside");
@@ -753,11 +744,7 @@ mod tests {
             fs::read_to_string(repo.join("file")).expect("read"),
             "keep\n"
         );
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 
     /// `EINVAL`, as a path walk that met a link mid-swap answers it, is the
@@ -803,11 +790,7 @@ mod tests {
     #[test]
     fn the_path_walk_makes_directories_and_writes_renames_and_removes_in_them() {
         let root = std::env::temp_dir().join(format!("xtask-path-walk-{}", std::process::id()));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
         let repo = root.join("repo");
         fs::create_dir_all(&repo).expect("mkdir repo");
         let parent = PathParent::open(&repo, "a/b/f.md").expect("walk");
@@ -826,10 +809,6 @@ mod tests {
         assert!(!repo.join("a/b/.f.md.xtask-sync").exists());
         parent.remove(OsStr::new("f.md")).expect("remove");
         assert!(!repo.join("a/b/f.md").exists());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "already in this crate when the strict table was turned on"
-        )]
-        let _ = fs::remove_dir_all(&root);
+        drop(fs::remove_dir_all(&root));
     }
 }
