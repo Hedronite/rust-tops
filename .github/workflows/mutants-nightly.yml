@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      file:
+        description: "Optional file path to mutate; all four shards verify quickly"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -25,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,8 +49,14 @@ jobs:
       - name: Run mutation shard ${{ matrix.shard }}/4
         id: mutants
         continue-on-error: true
+        env:
+          MUTANTS_FILE: ${{ github.event.inputs.file }}
         run: |
-          cargo mutants --test-tool nextest --shard "${{ matrix.shard }}/4" --output "mutants-shard-${{ matrix.shard }}"
+          args=(--test-tool nextest --shard "${{ matrix.shard }}/4" --output "mutants-shard-${{ matrix.shard }}")
+          if [ -n "${MUTANTS_FILE:-}" ]; then
+            args+=(--file "${MUTANTS_FILE}")
+          fi
+          cargo mutants "${args[@]}"
       - name: Upload shard outcomes
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -77,7 +89,7 @@ jobs:
           import glob, json, os, sys
           from pathlib import Path
 
-          expected = [f"mutants-shard-{i}" for i in range(1, 5)]
+          expected = [f"mutants-shard-{i}" for i in range(4)]
           files = {}
           for path in glob.glob("shards/**/outcomes.json", recursive=True):
               parts = Path(path).parts

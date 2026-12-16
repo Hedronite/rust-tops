@@ -626,7 +626,7 @@ Skipping a whole module because “mutation is slow” is not an explanation.
 cargo mutants --test-tool nextest --workspace --jobs 4 --timeout-multiplier 2
 ```
 
-Shard large workspaces with `--shard <i>/<n> --output mutants-shard-<i>`. The drop-in job template `jobs/mutants-nightly.yml` runs four shards on a nightly cron and `workflow_dispatch`, uploads each shard's `outcomes.json`, aggregates caught / missed / timeout / unviable counts in a summary table, and exits non-zero if any shard failed or is missing or any mutant was missed. Do not require 100% workspace kill rate on UI glue; require it on `hot_paths` and `unsafe`.
+Shard large workspaces with `--shard <i>/<n> --output mutants-shard-<i>`. `cargo-mutants` 27.1.0 numbers shards from 0, so the four shards are `0/4`, `1/4`, `2/4`, and `3/4` (`4/4` is rejected). The drop-in job template `jobs/mutants-nightly.yml` runs shards `[0, 1, 2, 3]` on a nightly cron and `workflow_dispatch`, uploads each shard's `outcomes.json`, aggregates caught / missed / timeout / unviable counts in a summary table, and exits non-zero if any shard failed or is missing or any mutant was missed. The kit workflow's `workflow_dispatch` also takes an optional `file` input (`type: string`, `required: false`, default empty), passed to the shard step through the `MUTANTS_FILE` environment variable: when non-empty, each shard appends `--file "$MUTANTS_FILE"`, so a manual dispatch verifies all four shards end-to-end quickly while the scheduled nightly run mutates the full workspace. Do not interpolate `github.event.inputs` directly into `run`. Do not require 100% workspace kill rate on UI glue; require it on `hot_paths` and `unsafe`.
 
 ### 8.5 Agent rule
 
