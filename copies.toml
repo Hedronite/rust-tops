@@ -143,6 +143,10 @@ from = "crates/cargo-tops/templates/drop-in/jobs/miri.yml"
 to = ["config/drop-in/jobs/miri.yml"]
 
 [[copy]]
+from = "crates/cargo-tops/templates/drop-in/jobs/mutants-nightly.yml"
+to = ["config/drop-in/jobs/mutants-nightly.yml"]
+
+[[copy]]
 from = "crates/cargo-tops/templates/drop-in/rust-tops.yml"
 to = ["config/drop-in/rust-tops.yml"]
 

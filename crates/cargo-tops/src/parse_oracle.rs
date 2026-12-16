@@ -73,7 +73,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.6.0");
+    assert_eq!(version, "1.7.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -159,7 +159,7 @@ fn with_template_crap(class: &str, mut value: serde_json::Value) -> serde_json::
 }
 
 /// The drop-in pack fixed the kit's own `rust-tops.yaml` (K5): protocol
-/// 1.6.0, `enforce: hard` with no ledger, `laws` on, `acceptance` off, no
+/// 1.7.0, `enforce: hard` with no ledger, `laws` on, `acceptance` off, no
 /// `release_profile`, and no `src/generated/**` exemption. Check that, then
 /// undo it so the rest still compares to the `968c390` oracle.
 #[expect(
@@ -171,7 +171,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.6.0");
+    assert_eq!(version, "1.7.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");

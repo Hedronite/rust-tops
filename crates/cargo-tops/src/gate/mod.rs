@@ -183,6 +183,7 @@ mod tests {
                 },
                 mutation: config::MutationGate {
                     unexplained_survivors_max: 0,
+                    pr_budget_seconds: None,
                 },
                 base_ref: None,
                 property: None,
@@ -498,6 +499,11 @@ mod tests {
             .mutants
             .argv
             .contains(&"/work/target/rust-tops/rust-tops.diff".to_string()));
+        let argv = plan.mutants.argv.join(" ");
+        assert!(
+            argv.starts_with("cargo mutants --test-tool nextest --in-diff "),
+            "{argv}"
+        );
         assert_eq!(
             steps::tool_binary(&plan.mutants.argv).as_deref(),
             Some("cargo-mutants")

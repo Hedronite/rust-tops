@@ -298,7 +298,7 @@ fn cargo_log(fixture: &Fixture) -> String {
 fn mutants_ran(fixture: &Fixture) -> bool {
     cargo_log(fixture)
         .lines()
-        .any(|line| line.starts_with("mutants --in-diff "))
+        .any(|line| line.starts_with("mutants --test-tool nextest --in-diff "))
 }
 
 fn diff_text(fixture: &Fixture) -> String {
@@ -801,6 +801,7 @@ fn a_mutation_row_that_stopped_on_a_missing_tool_does_not_say_the_diff_is_empty(
     fs::remove_file(fixture.bin.join("cargo-mutants")).expect("remove the stub");
     let (out, text) = gate(&fixture, &[], None);
     assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains("`cargo-mutants` not on PATH"), "{text}");
     let doc = report(&fixture);
     assert_eq!(at(mutation(&doc), "/verdict"), "tool-missing", "{doc}");
     let detail = at(mutation(&doc), "/detail").as_str().unwrap_or_default();
@@ -809,6 +810,20 @@ fn a_mutation_row_that_stopped_on_a_missing_tool_does_not_say_the_diff_is_empty(
         !detail.contains("is empty") && !detail.contains("did not run"),
         "{detail}"
     );
+}
+
+#[test]
+fn a_missing_nextest_stops_the_mutation_layer_before_the_diff() {
+    let fixture = fixture("no-nextest", "main");
+    clone_shape(&fixture, "main");
+    feature_branch(&fixture);
+    fs::remove_file(fixture.bin.join("cargo-nextest")).expect("remove the stub");
+    let (out, text) = gate(&fixture, &[], None);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains("`cargo-nextest` not on PATH"), "{text}");
+    let doc = report(&fixture);
+    assert_eq!(at(mutation(&doc), "/verdict"), "tool-missing", "{doc}");
+    assert!(!mutants_ran(&fixture), "{}", cargo_log(&fixture));
 }
 
 #[test]

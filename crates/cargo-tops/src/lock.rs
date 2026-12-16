@@ -115,7 +115,7 @@ const LAYER_TOOLS: &[(&str, &[&str])] = &[
     ("coverage", &["cargo-llvm-cov", "cargo-nextest"]),
     ("crap", &["cargo-crap"]),
     ("security-advisory", &["cargo-deny"]),
-    ("mutation", &["cargo-mutants"]),
+    ("mutation", &["cargo-mutants", "cargo-nextest"]),
     ("fuzz", &["cargo-fuzz"]),
     ("formal-kani", &["kani-verifier"]),
 ];
@@ -865,6 +865,11 @@ mod tests {
         assert!(lines
             .iter()
             .all(|line| line.passes() && matches!(line.verdict, Verdict::Skipped { .. })));
+    }
+
+    #[test]
+    fn the_mutation_layer_needs_both_cargo_mutants_and_cargo_nextest() {
+        assert_eq!(tools_for(["mutation"]), ["cargo-nextest", "cargo-mutants"]);
     }
 
     #[test]

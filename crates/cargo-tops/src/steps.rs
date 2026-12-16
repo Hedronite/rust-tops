@@ -667,6 +667,8 @@ impl MutationPlan {
         let mutants = Step::tool([
             "cargo",
             "mutants",
+            "--test-tool",
+            "nextest",
             "--in-diff",
             diff_arg.as_str(),
             "-j",

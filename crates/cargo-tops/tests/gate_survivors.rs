@@ -50,6 +50,10 @@ case "$1 $2" in
 esac
 case "$*" in *--version) echo "stub-tool 1.2.3"; exit 0 ;; esac
 if [ "$1" = "mutants" ]; then
+  if [ "$2 $3" != "--test-tool nextest" ]; then
+    echo "mutation layer must pass --test-tool nextest" >&2
+    exit 64
+  fi
   out=
   prev=
   for arg in "$@"; do

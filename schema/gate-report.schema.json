@@ -65,6 +65,17 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "mutation_budget": {
+      "description": "Wall time of the mutation layer against gates.mutation.pr_budget_seconds (default 600), present when that layer ran in a live gate. Advisory only: within_budget false never changes the exit code (PROTOCOL.md section 8.7).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["budget_seconds", "elapsed_seconds", "within_budget"],
+      "properties": {
+        "budget_seconds": { "type": "integer", "minimum": 1 },
+        "elapsed_seconds": { "type": "number", "minimum": 0 },
+        "within_budget": { "type": "boolean" }
+      }
+    },
     "error": {
       "description": "Why the gate stopped before a verdict (exit codes 2 and 3 with no run).",
       "type": "string"

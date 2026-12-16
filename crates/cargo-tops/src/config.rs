@@ -194,9 +194,24 @@ impl CrapGate {
     }
 }
 
+/// The default per-PR mutation wall-time budget, in seconds (PROTOCOL.md §8.7).
+pub(crate) const DEFAULT_PR_BUDGET_SECONDS: u64 = 600;
+
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct MutationGate {
     pub unexplained_survivors_max: i64,
+    /// Optional per-PR mutation wall-time budget. Absent means
+    /// [`DEFAULT_PR_BUDGET_SECONDS`]. Only advisory: an overrun never fails
+    /// the gate (PROTOCOL.md §8.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_budget_seconds: Option<u64>,
+}
+
+impl MutationGate {
+    /// `pr_budget_seconds`, or 600 when the instance omits it.
+    pub(crate) fn pr_budget_seconds(&self) -> u64 {
+        self.pr_budget_seconds.unwrap_or(DEFAULT_PR_BUDGET_SECONDS)
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +249,20 @@ mod tests {
             agent: None,
             exemptions: None,
         }
+    }
+
+    #[test]
+    fn mutation_pr_budget_defaults_to_600_and_honors_a_custom_value() {
+        let omitted = gates(&json!({}));
+        assert_eq!(omitted.mutation.pr_budget_seconds, None);
+        assert_eq!(omitted.mutation.pr_budget_seconds(), 600);
+        let text = serde_json::to_string(&omitted.mutation).expect("json");
+        assert!(!text.contains("pr_budget_seconds"), "{text}");
+        let custom = gates(&json!({
+            "mutation": {"unexplained_survivors_max": 0, "pr_budget_seconds": 900}
+        }));
+        assert_eq!(custom.mutation.pr_budget_seconds, Some(900));
+        assert_eq!(custom.mutation.pr_budget_seconds(), 900);
     }
 
     #[test]

@@ -237,6 +237,11 @@
             "scope": { "type": "string", "enum": ["diff", "package", "hot-paths", "workspace"] },
             "kill_rate_min_pct": { "type": "number", "minimum": 0, "maximum": 100 },
             "unexplained_survivors_max": { "type": "integer", "minimum": 0 },
+            "pr_budget_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Per-PR mutation wall-time budget in seconds. Default: 600. Overrun is advisory: it is reported in the gate summary and report.json and never fails the gate (PROTOCOL.md section 8.7)."
+            },
             "timeout_multiplier": { "type": "number", "minimum": 1 }
           }
         },

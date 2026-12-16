@@ -206,6 +206,11 @@
     "/gates/mutation/timeout_multiplier": {
       "class": "declarative"
     },
+    "/gates/mutation/pr_budget_seconds": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
     "/gates/property/framework": {
       "class": "declarative"
     },

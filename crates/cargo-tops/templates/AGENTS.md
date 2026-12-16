@@ -1,10 +1,10 @@
-# Agent standing orders (Rust-TOPS 1.6.0)
+# Agent standing orders (Rust-TOPS 1.7.0)
 
 Goal: correct, dense, fast Rust.
 Production: fewest necessary lines that preserve named invariants and measured performance.
 Tests: as many as the contract needs. Never write tests by reading the implementation.
 
-Protocol 1.6.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
+Protocol 1.7.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
 The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still validates, and `gate` judges no law for it.
 
 ## Do this
@@ -22,7 +22,7 @@ BeautifulRust is the style companion. The `rust-tops-style`, `rust-tops-review` 
 
 `cargo tops adopt` adopts a whole Cargo workspace in two steps. It writes one instance per member and the shared files, and stops with exit 1; you commit what it lists; `cargo tops adopt --resume` gates each member, writes its baseline and gates again. It never commits. `--plan` builds nothing and writes nothing, so it does not verify which members would get a `test_filter` or an exemption. Interrupted (Ctrl-C) during its test build or at its question, it can leave a new `Cargo.lock` behind. After `init --laws`, too, commit `rust-tops.lock` and `Cargo.lock` before the first gate: the `lock_honesty` law refuses a lock that git does not track at `HEAD`, or that differs from it.
 
-In an instance that declares protocol 1.6.0, a live `property` or `acceptance` exemption (whole crate, with an owner and a date) excuses a matching test that is not there. The layer reports `exempt`, which is evidence of nothing. Write the test and drop the record before it expires.
+In an instance that declares protocol 1.6.0 or later, a live `property` or `acceptance` exemption (whole crate, with an owner and a date) excuses a matching test that is not there. The layer reports `exempt`, which is evidence of nothing. Write the test and drop the record before it expires.
 
 `cargo tops gate` runs the mapped layers, then `laws` when that layer is enabled. `cargo tops` judges the laws itself: any `Refuse` fails the `laws` layer, and every refusal is named. `Ack` never fails it. `not-evaluated` is never a pass. Read `rust-tops/report.json` under the Cargo target directory (`$CARGO_TARGET_DIR` when set, otherwise `cargo metadata`'s `target_directory`). Ignore a file from an earlier run.
 
@@ -39,7 +39,7 @@ cargo llvm-cov nextest --workspace --all-features --lcov --output-path target/ru
 test -s target/rust-tops/lcov.info
 cargo llvm-cov report --json --summary-only --output-path target/rust-tops/coverage.json
 cargo crap --lcov target/rust-tops/lcov.info --format json --output target/rust-tops/crap.json
-cargo mutants --in-diff <diff>
+cargo mutants --test-tool nextest --in-diff <diff>
 ```
 
 After those commands the gate judges the reports itself. It fails when this crate's line or region coverage, or any of its production files, is under a floor in `rust-tops.yaml`. It enforces `enforce` (`hard` | `ratchet` | `advisory`; §2.3) against the Baseline v2 ledger (`rust-tops-baseline.json`, §16.1): unlisted functions are held to `threshold_agent` and listed ones may not rise. `cargo tops baseline --init` creates it, `cargo tops baseline` refreshes it after a pass, and `cargo tops baseline --check` refuses unrecorded rises.

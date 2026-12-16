@@ -308,6 +308,11 @@ fn expect_zero_mutants(fixture: &Fixture, out: &Output, said: &str) {
     let report = report(fixture);
     let row = mutation(&report);
     assert_eq!(at(row, "/verdict"), "pass", "{row}");
+    assert!(
+        at(row, "/argv").to_string().contains("--test-tool"),
+        "{row}"
+    );
+    assert!(at(row, "/argv").to_string().contains("nextest"), "{row}");
     assert_eq!(at(row, "/judged/caught"), 0, "{row}");
     assert_eq!(at(row, "/judged/missed"), 0, "{row}");
     assert!(mutation_problems(&report).is_empty(), "{report}");

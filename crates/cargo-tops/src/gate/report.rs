@@ -51,6 +51,56 @@ impl Kind {
     }
 }
 
+/// The mutation layer's wall time against `gates.mutation.pr_budget_seconds`
+/// (PROTOCOL.md §8.7). Advisory only: an overrun never changes the exit code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MutationBudget {
+    pub(crate) budget_seconds: u64,
+    pub(crate) elapsed_seconds: f64,
+    pub(crate) within_budget: bool,
+}
+
+impl MutationBudget {
+    fn new(budget_seconds: u64, elapsed_seconds: f64) -> Self {
+        Self {
+            budget_seconds,
+            elapsed_seconds,
+            within_budget: elapsed_seconds <= budget_seconds as f64,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "budget_seconds": self.budget_seconds,
+            "elapsed_seconds": self.elapsed_seconds,
+            "within_budget": self.within_budget,
+        })
+    }
+
+    fn line(self) -> String {
+        let note = if self.within_budget {
+            "within budget"
+        } else {
+            "over budget — advisory; missed mutants still fail"
+        };
+        format!(
+            "mutation budget: {:.1}s / {}s ({note})",
+            self.elapsed_seconds, self.budget_seconds
+        )
+    }
+}
+
+/// The budget report for a live run whose `mutation` layer ran, else `None`.
+fn mutation_budget(cfg: &TopsConfig, opts: Options, done: &Executed<'_>) -> Option<MutationBudget> {
+    if opts.mode != Mode::Run || !done.timing.iter().any(|timing| timing.layer == "mutation") {
+        return None;
+    }
+    Some(MutationBudget::new(
+        cfg.gates.mutation.pr_budget_seconds(),
+        done.seconds("mutation"),
+    ))
+}
+
 /// Remove a report an earlier gate left, so a gate that dies early never
 /// leaves a green one behind.
 pub(crate) fn clear(report_dir: &Path) {
@@ -110,6 +160,7 @@ pub(crate) fn finish(
 ) -> ExitCode {
     let kind = outcome_kind(judged);
     let masked = mask_advisory(cfg, opts, kind);
+    let budget = mutation_budget(cfg, opts, done);
     // The report is written before the summary, so the summary's last line
     // is true: a report that could not be written ends it with `fail:`.
     let (code, unwritten) = write_report(&Parts {
@@ -122,9 +173,10 @@ pub(crate) fn finish(
         plan: Some(plan),
         done: Some(done),
         judged: Some(judged),
+        budget,
         report_dir: plan.report.clone(),
     });
-    print_summary(opts, done, judged, unwritten.as_deref());
+    print_summary(opts, done, judged, budget, unwritten.as_deref());
     if let Some(line) = advisory_banner(cfg, opts, kind, unwritten.as_deref()) {
         println!("{line}");
     }
@@ -132,10 +184,19 @@ pub(crate) fn finish(
 }
 
 /// `unwritten` is the path of a report that could not be written.
-fn print_summary(opts: Options, done: &Executed<'_>, judged: &Judgement, unwritten: Option<&Path>) {
+fn print_summary(
+    opts: Options,
+    done: &Executed<'_>,
+    judged: &Judgement,
+    budget: Option<MutationBudget>,
+    unwritten: Option<&Path>,
+) {
     println!();
     println!("{}", judged.evaluated);
     println!("{}", judged.count);
+    if let Some(budget) = budget {
+        println!("{}", budget.line());
+    }
     for (layer, why) in &done.exempt {
         println!("exempt: [{layer}] {why}");
     }
@@ -229,6 +290,7 @@ pub(crate) fn fault(
         plan,
         done: None,
         judged: None,
+        budget: None,
         report_dir: report_dir(dir, plan),
     })
 }
@@ -249,6 +311,7 @@ pub(crate) fn config_invalid(dir: &Path, error: &anyhow::Error, opts: Options) -
         plan: None,
         done: None,
         judged: None,
+        budget: None,
         report_dir: report_dir(dir, None),
     })
 }
@@ -271,6 +334,7 @@ struct Parts<'a> {
     plan: Option<&'a GatePlan<'a>>,
     done: Option<&'a Executed<'a>>,
     judged: Option<&'a Judgement>,
+    budget: Option<MutationBudget>,
     report_dir: PathBuf,
 }
 
@@ -365,7 +429,12 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
         doc.insert("laws_total".into(), json!(total));
     }
     doc.insert("laws".into(), json!(laws));
+    insert_budget(&mut doc, parts.budget);
     Value::Object(doc)
+}
+
+fn insert_budget(doc: &mut Map<String, Value>, budget: Option<MutationBudget>) {
+    doc.extend(budget.map(|budget| ("mutation_budget".to_string(), budget.to_json())));
 }
 
 fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
@@ -622,12 +691,16 @@ fn law_rows(parts: &Parts<'_>) -> (Vec<Value>, usize, Option<usize>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::execute::{Executed, Timing};
     use super::super::judge::Judgement;
     use super::super::tests::Scratch;
-    use super::{clear, ok_line, put_judged, REPORT};
+    use super::{
+        clear, mutation_budget, ok_line, put_judged, Mode, MutationBudget, Options, REPORT,
+    };
     use crate::floors;
     use serde_json::{json, Map};
     use std::fs;
+    use std::time::SystemTime;
 
     fn judged_with(commands: usize, vacuous: usize) -> Judgement {
         Judgement {
@@ -673,6 +746,7 @@ mod tests {
             plan: None,
             done: None,
             judged: Some(&judged),
+            budget: None,
             report_dir: std::path::PathBuf::from("target/rust-tops"),
         };
         let nums = judged_numbers(&parts, "static-lint").expect("numbers");
@@ -680,6 +754,78 @@ mod tests {
         assert_eq!(nums.get("suppressions"), Some(&serde_json::json!(2)));
         assert_eq!(nums.get("lint_problems"), Some(&serde_json::json!(1)));
         assert!(judged_numbers(&parts, "coverage").is_none());
+    }
+
+    fn executed_with(layers: &[(&str, f64)]) -> Executed<'static> {
+        let timing = layers
+            .iter()
+            .map(|(layer, seconds)| Timing {
+                layer: (*layer).to_string(),
+                began: SystemTime::UNIX_EPOCH,
+                seconds: *seconds,
+                tool_version: None,
+            })
+            .collect();
+        Executed {
+            started: SystemTime::UNIX_EPOCH,
+            runs: Vec::new(),
+            timing,
+            shared: Vec::new(),
+            not_run: Vec::new(),
+            listed: 0,
+            found: None,
+            exempt: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mutation_budget_needs_a_live_run_with_a_mutation_timing_row() {
+        let yaml = r#"protocol: { id: rust-tops, version: "1.7.0" }
+crate: { name: demo, class: library-core }
+goals: { tests: "x", errors: "x", invariants: "x", performance: "x" }
+layers: []
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0, pr_budget_seconds: 900 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let live = Options {
+            max_tier: 1,
+            mode: Mode::Run,
+        };
+        let dry = Options {
+            max_tier: 1,
+            mode: Mode::DryRun,
+        };
+        assert!(mutation_budget(&cfg, live, &executed_with(&[])).is_none());
+        assert!(mutation_budget(&cfg, live, &executed_with(&[("static-lint", 1.0)])).is_none());
+        let only = executed_with(&[("mutation", 12.5)]);
+        let budget = mutation_budget(&cfg, live, &only).expect("budget");
+        assert_eq!(budget.budget_seconds, 900);
+        assert!(budget.within_budget);
+        assert!(mutation_budget(&cfg, dry, &only).is_none());
+    }
+
+    #[test]
+    fn mutation_budget_json_and_lines_cover_within_and_over_budget() {
+        let within = MutationBudget::new(600, 42.34);
+        assert!(within.within_budget);
+        assert_eq!(
+            within.line(),
+            "mutation budget: 42.3s / 600s (within budget)"
+        );
+        assert_eq!(
+            within.to_json(),
+            json!({"budget_seconds": 600, "elapsed_seconds": 42.34, "within_budget": true})
+        );
+        let over = MutationBudget::new(600, 645.08);
+        assert!(!over.within_budget);
+        assert_eq!(
+            over.line(),
+            "mutation budget: 645.1s / 600s (over budget — advisory; missed mutants still fail)"
+        );
+        assert_eq!(
+            over.to_json(),
+            json!({"budget_seconds": 600, "elapsed_seconds": 645.08, "within_budget": false})
+        );
     }
 
     #[test]
@@ -730,6 +876,7 @@ mod tests {
             plan: None,
             done: None,
             judged: None,
+            budget: None,
             report_dir: blocker,
         };
         let (code, unwritten) = super::write_report(&parts);
