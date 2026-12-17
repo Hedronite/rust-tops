@@ -515,9 +515,10 @@ fn style_keeps_later_findings_after_a_comment_starting_with_two_pluses() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn style_reports_non_utf8_paths_in_json() {
+    // macOS APFS rejects non-UTF-8 filenames with EILSEQ (os error 92).
     use std::os::unix::ffi::OsStrExt;
 
     let Some(nu) = nu_or_skip() else { return };
