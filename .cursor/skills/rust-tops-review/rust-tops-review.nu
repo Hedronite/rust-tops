@@ -34,6 +34,9 @@ def git-run [args: list<string>] {
     return {ok: false, command: $command, error: "git: command not found", exit: 127}
   }
   let r = (^git ...$args | complete)
+  if ($r.stdout | describe) == "binary" {
+    return {ok: false, command: $command, error: "git output is not valid UTF-8", exit: $r.exit_code}
+  }
   if $r.exit_code == 0 {
     {ok: true, command: $command, exit: 0, stdout: $r.stdout}
   } else {
@@ -179,8 +182,14 @@ def changed-ranges [diff: string] {
   mut cur = ""
   mut rows = []
   for l in ($diff | lines) {
-    if ($l | str starts-with "+++ ") {
-      let p = ($l | str substring 4.. | str trim --right --char "\t")
+    # Only the first +++ after a file boundary is a header. Added text can start with ++.
+    if ($l | str starts-with "diff --git ") {
+      $cur = ""
+    } else if $cur == "" and ($l | str starts-with "+++ ") {
+      let raw = ($l | str substring 4.. | str trim --right --char "\t")
+      # Git still quotes tabs, backslashes and quotes with core.quotePath=false.
+      let p = if ($raw | str starts-with '"') { try { $raw | from json --strict } catch { null } } else { $raw }
+      if $p == null { return null }
       $cur = if $p == "/dev/null" { "" } else if ($p | str starts-with "b/") { $p | str substring 2.. } else { $p }
     } else if $cur != "" and ($l | str starts-with "@@ ") {
       let m = ($l | parse --regex '^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,(?<count>\d+))? @@')
@@ -237,17 +246,27 @@ def "main style" [--base: string = "origin/main", --path: string = ".", --commit
   if $doc == null { return (fail $"nu rust-tops-style.nu check" $"the style check printed no JSON: ($child.stderr)") }
   if ($doc | get -o error) != null { return $child.stdout }
 
-  let committed = (git-run ["-C" $path "-c" "core.quotePath=false" "diff" "-U0" "--no-renames" "--no-color" "--relative" $"($base)...HEAD"])
-  if not $committed.ok { return (fail $"git -C . diff -U0 ($base)...HEAD" $committed.error) }
-  mut command = $"($checked)($doc.command) && git -C . diff -U0 ($base)...HEAD"
-  mut ranges = (changed-ranges $committed.stdout)
+  # Clippy sees the current file. A later edit can move a committed line,
+  # so take a single diff from the merge base to the version being checked.
+  let revisions = if $committed_only {
+    ["--end-of-options" $"($base)...HEAD"]
+  } else {
+    ["--merge-base" "--end-of-options" $base]
+  }
+  let diff = (git-run ([
+    "-C" $path "-c" "core.quotePath=false" "diff" "-U0" "--no-renames" "--no-color" "--relative" "--no-ext-diff" "--no-textconv"
+    "--src-prefix=a/" "--dst-prefix=b/"
+  ] ++ $revisions ++ ["--"]))
+  if not $diff.ok { return (fail $diff.command $diff.error) }
+  mut command = $"($checked)($doc.command) && ($diff.command)"
+  mut ranges = (changed-ranges $diff.stdout)
+  if $ranges == null { return (fail $diff.command "cannot decode a quoted path in git diff") }
   if not $committed_only {
-    let work = (git-run ["-C" $path "-c" "core.quotePath=false" "diff" "-U0" "--no-renames" "--no-color" "--relative" "HEAD"])
-    if not $work.ok { return (fail "git -C . diff -U0 HEAD" $work.error) }
-    let extra = (git-run ["-C" $path "ls-files" "--others" "--exclude-standard"])
-    if not $extra.ok { return (fail "git -C . ls-files --others --exclude-standard" $extra.error) }
-    $ranges = ($ranges ++ (changed-ranges $work.stdout) ++ (names $extra.stdout | each {|f| {file: $f, start: 1, end: 2147483647} }))
-    $command = $"($command) && git -C . diff -U0 HEAD && git -C . ls-files --others --exclude-standard"
+    let extra = (git-run ["-C" $path "ls-files" "-z" "--others" "--exclude-standard"])
+    if not $extra.ok { return (fail $extra.command $extra.error) }
+    let files = ($extra.stdout | split row (char nul) | where {|f| $f != "" })
+    $ranges = ($ranges ++ ($files | each {|f| {file: $f, start: 1, end: 2147483647} }))
+    $command = $"($command) && ($extra.command)"
   }
   let findings = ($doc.data.findings | where {|f| in-ranges $f $ranges })
   let judgment = (
