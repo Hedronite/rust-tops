@@ -400,6 +400,9 @@ fn gate_with_shared_targets(name: &str, lib: &str) -> Option<(Fixture, Output, P
         .arg(&fixture.repo)
         .env("PATH", std::env::join_paths(dirs).expect("PATH"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("NO_COLOR", "1")
+        .env("CARGO_TERM_COLOR", "never")
+        .env_remove("CLICOLOR_FORCE")
         .env("CARGO_TARGET_DIR", &requested)
         .env("CARGO_BUILD_TARGET_DIR", &requested)
         .env("CARGO_BUILD_BUILD_DIR", requested_build)
@@ -427,8 +430,31 @@ fn mutant_logs(requested: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Remove ANSI CSI escape sequences so coloured nextest output stays parseable.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1b}' {
+            out.push(ch);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn command_path(log: &str) -> String {
-    log.lines()
+    let plain = strip_ansi(log);
+    plain
+        .lines()
         .find_map(|line| line.split_once("command: "))
         .and_then(|(_, rest)| rest.split_whitespace().next())
         .expect("a command line in the mutant log")
@@ -497,6 +523,14 @@ fn assert_shared_survivor(name: &str) {
     let logs = mutant_logs(&requested);
     assert_eq!(logs.len(), 2, "expected two mutant logs: {logs:?}");
     assert_worker_builds_isolated(&fixture, &requested, &logs);
+}
+
+#[test]
+fn command_path_strips_ansi_csi_escapes() {
+    let coloured = "\u{1b}[1m             command\u{1b}[0m: /tmp/worker/exec --exact bottom\n";
+    assert_eq!(command_path(coloured), "/tmp/worker/exec", "{coloured}");
+    let plain = "             command: /tmp/worker/exec --exact bottom\n";
+    assert_eq!(command_path(plain), "/tmp/worker/exec", "{plain}");
 }
 
 #[test]
