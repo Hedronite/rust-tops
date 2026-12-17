@@ -1074,3 +1074,93 @@ fn committed_only_refuses_a_shifted_tracked_edit() {
         "{doc}"
     );
 }
+
+// --- hardened diff parsing and base injection --------------------------------
+
+#[test]
+fn a_comment_starting_with_two_pluses_does_not_hide_later_findings() {
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, target) = small("plus-comment");
+    opt_in(&dir);
+    git(&dir, &["commit", "-aqm", "opt in"]);
+    let edit = SMALL_EDIT.replace("\n\n", "\n/*\n++ example\n*/\n");
+    put(&dir, "src/lib.rs", &edit);
+    let doc = json(&check(&nu, &dir, &target, &["--base", "HEAD"]));
+    assert_eq!(
+        places(&doc),
+        vec![place("PANIC-1", "src/lib.rs", 7)],
+        "{doc}"
+    );
+}
+
+#[test]
+fn quoted_paths_match_before_and_after_staging() {
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, target) = small("quoted");
+    opt_in(&dir);
+    git(&dir, &["commit", "-aqm", "opt in"]);
+    git(&dir, &["config", "core.quotePath", "true"]);
+    let file = "src/bin/工具.rs";
+    put(&dir, file, "fn main() {}\n");
+    let mut want = vec![place("DOC-1", file, 1)];
+    if cfg!(unix) {
+        let path = r#"src/q"x.rs"#;
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("Cargo.toml");
+        let bin = format!("{manifest}\n[[bin]]\nname = 'quoted'\npath = '{path}'\n");
+        put(&dir, "Cargo.toml", &bin);
+        put(&dir, path, "fn main() {}\n");
+        want.push(place("DOC-1", path, 1));
+    }
+    let doc = json(&check(&nu, &dir, &target, &["--base", "HEAD"]));
+    assert_eq!(places(&doc), want, "{doc}");
+    git(&dir, &["add", "src"]);
+    let doc = json(&check(&nu, &dir, &target, &["--base", "HEAD"]));
+    assert_eq!(places(&doc), want, "{doc}");
+}
+
+#[test]
+fn a_git_option_as_the_base_is_refused() {
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, target) = small("base-option");
+    let doc = json(&check(&nu, &dir, &target, &["--base", "--cached"]));
+    assert_eq!(
+        doc.get("ok"),
+        Some(&serde_json::Value::Bool(false)),
+        "{doc}"
+    );
+    assert!(
+        doc.get("error")
+            .and_then(serde_json::Value::as_str)
+            .is_some(),
+        "{doc}"
+    );
+    assert!(doc.get("data").is_none(), "{doc}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_paths_report_clean_json_errors() {
+    // macOS APFS rejects non-UTF-8 filenames with EILSEQ (os error 92).
+    use std::os::unix::ffi::OsStrExt;
+
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, target) = small("non-utf-8");
+    let file = std::ffi::OsStr::from_bytes(b"bad\xff");
+    fs::write(dir.join(file), "text\n").expect("non-UTF-8 filename");
+    let check_error = |doc: &serde_json::Value| {
+        assert_eq!(
+            doc.get("ok"),
+            Some(&serde_json::Value::Bool(false)),
+            "{doc}"
+        );
+        assert!(
+            doc.get("error")
+                .and_then(serde_json::Value::as_str)
+                .is_some(),
+            "{doc}"
+        );
+    };
+    check_error(&json(&check(&nu, &dir, &target, &["--base", "HEAD"])));
+    git(&dir, &["add", "."]);
+    check_error(&json(&check(&nu, &dir, &target, &["--base", "HEAD"])));
+}

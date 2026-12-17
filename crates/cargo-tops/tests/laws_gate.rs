@@ -2416,3 +2416,68 @@ fn a_committed_adopter_is_refused_with_no_judge_to_install() {
     assert_eq!(refused_laws(&cases), ["clippy_toolchain_pinned"]);
     assert_eq!(law(&cases, "clippy_toolchain_pinned")["verdict"], "Refuse");
 }
+
+#[test]
+fn workflow_baseline_verdict_follows_shell_arguments() {
+    let fixture = fixture("baseline-arguments");
+    adopt(&fixture, Origin::None);
+    for (args, case, verdict, code) in [
+        ("", "BaselineGreen", "Allow", 0),
+        ("--baseline skip", "BaselineSkip", "Refuse", 1),
+        ("--baseline=skip", "BaselineSkip", "Refuse", 1),
+        (r#"--baseline "skip""#, "BaselineSkip", "Refuse", 1),
+        ("--baseline='skip'", "BaselineSkip", "Refuse", 1),
+        ("--baseline \"sk\"\"ip\"", "BaselineSkip", "Refuse", 1),
+        ("# never use --baseline skip", "BaselineGreen", "Allow", 0),
+        (r"--in-diff d \# not a comment", "BaselineGreen", "Allow", 0),
+    ] {
+        let workflow = format!(
+            "on: push\njobs:\n  mutation:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cargo mutants {args}\n"
+        );
+        fs::write(fixture.repo.join(".github/workflows/mutate.yml"), workflow)
+            .expect("write mutation workflow");
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+        let cases = cases_json(&fixture);
+        let report = report_json(&fixture);
+        expect_laws_match_cases(&cases, &report);
+        let row = law(&cases, "baseline_green_before_mutants");
+        assert_eq!(row["case"], case, "{args}: {row}");
+        assert_eq!(row["verdict"], verdict, "{args}: {row}");
+        assert_eq!(
+            report.pointer("/exit_code"),
+            Some(&serde_json::json!(code)),
+            "{args}: {report}"
+        );
+        assert_eq!(out.status.code(), Some(code), "{args}: {text}");
+    }
+}
+
+#[test]
+fn workflow_baseline_opaque_expansion_is_not_evaluated() {
+    let fixture = fixture("baseline-opaque");
+    adopt(&fixture, Origin::None);
+    for args in [
+        r#"$ARGS"#,
+        r#"--baseline "$MODE""#,
+        "--baseline=$(echo skip)",
+    ] {
+        let workflow = format!(
+            "on: push\njobs:\n  mutation:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cargo mutants {args}\n"
+        );
+        fs::write(fixture.repo.join(".github/workflows/mutate.yml"), workflow)
+            .expect("write mutation workflow");
+        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+        let cases = cases_json(&fixture);
+        let report = report_json(&fixture);
+        expect_laws_match_cases(&cases, &report);
+        let row = law(&cases, "baseline_green_before_mutants");
+        assert_eq!(row["status"], "not-evaluated", "{args}: {row}");
+        assert_eq!(row["reason_code"], "run_dependent", "{args}: {row}");
+        assert_eq!(
+            report.pointer("/exit_code"),
+            Some(&serde_json::json!(0)),
+            "{args}: {report}"
+        );
+        assert_eq!(out.status.code(), Some(0), "{args}: {text}");
+    }
+}
