@@ -195,9 +195,9 @@ fn fixture(name: &str, branch: &str) -> Fixture {
     fixture
 }
 
-fn report(fixture: &Fixture) -> Value {
-    let raw = fs::read_to_string(fixture.repo.join("target/rust-tops/report.json"))
-        .expect("report.json was written");
+fn report_at(target: &Path) -> Value {
+    let raw =
+        fs::read_to_string(target.join("rust-tops/report.json")).expect("report.json was written");
     let doc: Value = serde_json::from_str(&raw).expect("report.json is JSON");
     let schema: Value = serde_json::from_str(REPORT_SCHEMA).expect("schema is JSON");
     let errors = schema::validate(&schema, &doc);
@@ -206,6 +206,10 @@ fn report(fixture: &Fixture) -> Value {
         "report.json breaks the schema: {errors:?}\n{raw}"
     );
     doc
+}
+
+fn report(fixture: &Fixture) -> Value {
+    report_at(&fixture.repo.join("target"))
 }
 
 fn mutation(report: &Value) -> &Value {
@@ -335,5 +339,201 @@ fn a_comment_only_diff_passes_through_the_real_cargo_mutants() {
     let changed = "/// One.\npub fn one() -> u8 {\n    1\n}\n";
     if let Some((fixture, out)) = gate_after_writing("comment-only", "src/lib.rs", changed) {
         expect_zero_mutants(&fixture, &out, "No mutants to filter");
+    }
+}
+
+/// A fixture with shared absolute Cargo build settings (inherited env vars
+/// and repo `.cargo/config.toml`) and a feature that writes `lib` to
+/// `src/lib.rs`. The gate writes its report under a requested target dir, not
+/// under the shared config target.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture helper writes base, shared config, feature commit, and gate spawn"
+)]
+fn gate_with_shared_targets(name: &str, lib: &str) -> Option<(Fixture, Output, PathBuf)> {
+    let path = real_mutants()?;
+    let fixture = fixture(name, "main");
+    edit(&fixture, |doc| {
+        let layers = doc.pointer_mut("/layers").and_then(Value::as_array_mut);
+        for layer in layers.expect("layers") {
+            let id = layer.get("id").and_then(Value::as_str).unwrap_or_default();
+            let on = matches!(id, "security-advisory" | "mutation");
+            set(layer, "enabled", Value::Bool(on));
+        }
+    });
+    for real in ["cargo", "cargo-mutants", "cargo-nextest", "rustc"] {
+        fs::remove_file(fixture.bin.join(real)).expect("remove the stub");
+    }
+    fs::write(
+        fixture.repo.join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n",
+    )
+    .expect("lib");
+    let config_target = fixture.root.join("config-target");
+    let config_build = fixture.root.join("config-build");
+    fs::create_dir_all(fixture.repo.join(".cargo")).expect("mkdir .cargo");
+    fs::write(
+        fixture.repo.join(".cargo/config.toml"),
+        format!(
+            "[build]\ntarget-dir = {:?}\nbuild-dir = {:?}\n",
+            config_target.display().to_string(),
+            config_build.display().to_string()
+        ),
+    )
+    .expect("write .cargo/config.toml");
+    git(&fixture, &fixture.repo, &["add", "-A"]);
+    git(&fixture, &fixture.repo, &["commit", "-q", "-m", "lib"]);
+    git(
+        &fixture,
+        &fixture.repo,
+        &["checkout", "-q", "-b", "feature"],
+    );
+    fs::write(fixture.repo.join("src/lib.rs"), lib).expect("write the change");
+    git(&fixture, &fixture.repo, &["add", "-A"]);
+    git(&fixture, &fixture.repo, &["commit", "-q", "-m", "change"]);
+    let requested = fixture.root.join("requested-target");
+    let requested_build = fixture.root.join("requested-build");
+    let mut dirs = vec![fixture.bin.clone()];
+    dirs.extend(std::env::split_paths(&path));
+    let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args(["gate", "--base", "main", "--path"])
+        .arg(&fixture.repo)
+        .env("PATH", std::env::join_paths(dirs).expect("PATH"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("CARGO_TARGET_DIR", &requested)
+        .env("CARGO_BUILD_TARGET_DIR", &requested)
+        .env("CARGO_BUILD_BUILD_DIR", requested_build)
+        .env_remove("CI")
+        .output()
+        .expect("spawn cargo-tops gate");
+    Some((fixture, out, requested))
+}
+
+/// `(mutant name, log text)` for every mutant outcome in `outcomes.json`.
+fn mutant_logs(requested: &Path) -> Vec<(String, String)> {
+    let out = requested.join("rust-tops/mutants.out");
+    let raw = fs::read_to_string(out.join("outcomes.json")).expect("outcomes.json");
+    let doc: Value = serde_json::from_str(&raw).expect("outcomes JSON");
+    doc.get("outcomes")
+        .and_then(Value::as_array)
+        .expect("outcomes")
+        .iter()
+        .filter_map(|entry| {
+            let mutant = entry.get("scenario")?.get("Mutant")?;
+            let name = mutant.get("name")?.as_str()?.to_string();
+            let log = out.join(entry.get("log_path")?.as_str()?);
+            Some((name, fs::read_to_string(log).expect("mutant log")))
+        })
+        .collect()
+}
+
+fn command_path(log: &str) -> String {
+    log.lines()
+        .find_map(|line| line.split_once("command: "))
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .expect("a command line in the mutant log")
+        .to_string()
+}
+
+fn assert_worker_builds_isolated(fixture: &Fixture, requested: &Path, logs: &[(String, String)]) {
+    let commands: Vec<String> = logs.iter().map(|(_, log)| command_path(log)).collect();
+    let unique: std::collections::BTreeSet<&String> = commands.iter().collect();
+    assert_eq!(
+        unique.len(),
+        commands.len(),
+        "mutants shared an executable: {commands:?}"
+    );
+    let scratch = requested.join("rust-tops/tmp");
+    let scratch = scratch.display().to_string();
+    for command in &commands {
+        assert!(
+            command.starts_with(&scratch),
+            "worker executable is not under the per-run scratch dir {scratch}: {command}"
+        );
+    }
+    for shared in [
+        "requested-target",
+        "config-target",
+        "config-build",
+        "requested-build",
+    ] {
+        assert!(
+            !fixture.root.join(shared).join("debug").exists(),
+            "cargo-mutants workers wrote into shared {shared}"
+        );
+    }
+}
+
+const SURVIVOR_LIB: &str = "pub fn normalize(x: u32) -> u32 { x.saturating_sub(1) }\n\n#[test]\nfn bottom() { assert_eq!(normalize(1), 0); }\n";
+
+fn assert_shared_survivor(name: &str) {
+    let Some((fixture, out, requested)) = gate_with_shared_targets(name, SURVIVOR_LIB) else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    let report = report_at(&requested);
+    let row = mutation(&report);
+    assert_eq!(at(row, "/verdict"), "fail", "{row}");
+    assert_eq!(at(row, "/judged/caught"), 1, "{row}");
+    assert_eq!(at(row, "/judged/missed"), 1, "{row}");
+    assert_eq!(at(row, "/judged/unexplained"), 1, "{row}");
+    let problems = mutation_problems(&report);
+    assert!(
+        problems.iter().any(|problem| {
+            problem.contains("1 unexplained survivor(s)")
+                && problem.contains("replace normalize -> u32 with 0")
+        }),
+        "{problems:?}"
+    );
+    let missed = fs::read_to_string(requested.join("rust-tops/mutants.out/missed.txt"))
+        .expect("missed.txt under the requested target");
+    assert_eq!(
+        missed.trim(),
+        "src/lib.rs:1:35: replace normalize -> u32 with 0",
+        "{missed}"
+    );
+    let logs = mutant_logs(&requested);
+    assert_eq!(logs.len(), 2, "expected two mutant logs: {logs:?}");
+    assert_worker_builds_isolated(&fixture, &requested, &logs);
+}
+
+#[test]
+fn shared_absolute_target_dir_reports_the_known_survivor() {
+    for name in ["shared-survivor-a", "shared-survivor-b"] {
+        assert_shared_survivor(name);
+    }
+}
+
+#[test]
+fn shared_targets_two_assertions_fail_in_distinct_worker_builds() {
+    let lib = "pub fn normalize(x: u32) -> u32 { x.saturating_sub(1) }\n\n#[test]\nfn bottom() {\n    assert_eq!(normalize(1), 0);\n    assert_eq!(normalize(2), 1);\n}\n";
+    let Some((fixture, out, requested)) = gate_with_shared_targets("shared-distinct", lib) else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let report = report_at(&requested);
+    let row = mutation(&report);
+    assert_eq!(at(row, "/verdict"), "pass", "{row}");
+    assert_eq!(at(row, "/judged/caught"), 2, "{row}");
+    assert_eq!(at(row, "/judged/missed"), 0, "{row}");
+    assert_eq!(at(row, "/judged/unexplained"), 0, "{row}");
+    let logs = mutant_logs(&requested);
+    assert_eq!(logs.len(), 2, "expected two mutant logs: {logs:?}");
+    assert_worker_builds_isolated(&fixture, &requested, &logs);
+    for (name, log) in &logs {
+        assert!(
+            name.ends_with("with 0") || name.ends_with("with 1"),
+            "unexpected mutant name: {name}"
+        );
+        let (left, right) = if name.ends_with("with 0") {
+            ("left: 0", "right: 1")
+        } else {
+            ("left: 1", "right: 0")
+        };
+        assert!(log.contains(left) && log.contains(right), "{name}: {log}");
     }
 }

@@ -152,6 +152,7 @@ jobs:
       # The installed tools are the pinned ones, at the tiers the gate runs.
       - run: cargo tops lock --verify --max-tier 1
       - run: cargo tops gate --max-tier 1 --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+      - run: cargo tops baseline --check --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
 
   # parser-codec: §4 fuzz is required, §17 fuzz-smoke blocks merge. Crash =
   # fail; timeout = infra. No fuzz target is a fail, not a skip. cargo-fuzz

@@ -1771,7 +1771,7 @@ fn a_real_diff_runs_mutants_on_the_report_dir_diff() {
     let log = cargo_log(&fixture);
     let report_dir = diff.parent().expect("the diff is in the report dir");
     let want = format!(
-        "mutants --test-tool nextest --in-diff {} -j 2 --output {}",
+        "mutants --test-tool nextest --in-diff {} -j 2 --output {} --cargo-arg=--config --cargo-arg=build.target-dir=\"mutants-target\" --cargo-arg=--config --cargo-arg=build.build-dir=\"mutants-build\"",
         diff.display(),
         report_dir.display()
     );
@@ -2275,6 +2275,7 @@ jobs:
     steps:
       - run: cargo tops lock --verify --max-tier 1 --path "${{ matrix.member }}"
       - run: cargo tops gate --max-tier 1 --path "${{ matrix.member }}" --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+      - run: cargo tops baseline --check --path "${{ matrix.member }}" --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
   tops-gate:
     needs: [tops-gate-member]
     if: always()

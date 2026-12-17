@@ -1032,6 +1032,12 @@ fn multi_member_adopt_writes_a_member_matrix_and_tops_gate_fan_in() {
         )),
         "{runs:?}"
     );
+    assert!(
+        runs.contains(
+            &"cargo tops baseline --check --path \"${{ matrix.member }}\" --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
+        ),
+        "{runs:?}"
+    );
     let fan = &jobs["tops-gate"];
     assert_eq!(fan.get("needs"), Some(&json!(["tops-gate-member"])));
     assert_eq!(fan.get("if"), Some(&Value::from("always()")));
@@ -1077,6 +1083,12 @@ fn single_member_adopt_writes_the_two_job_floor() {
     assert!(
         runs.contains(
             &"cargo tops gate --max-tier 1 --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
+        ),
+        "{runs:?}"
+    );
+    assert!(
+        runs.contains(
+            &"cargo tops baseline --check --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
         ),
         "{runs:?}"
     );

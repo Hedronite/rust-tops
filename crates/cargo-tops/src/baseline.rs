@@ -1309,20 +1309,60 @@ fn validate_local_v2(cur_path: &Path, cfg: &TopsConfig) -> Result<Option<Baselin
 }
 
 fn run_check(dir: &Path, cfg: &TopsConfig, base: Option<&str>) -> Result<ExitCode> {
+    let base_ref = base.unwrap_or("HEAD");
     let cur_path = path(dir, cfg);
+    if !cur_path.exists() {
+        return check_missing_ledger(dir, cfg, &cur_path, base_ref);
+    }
     let Some(cur) = validate_local_v2(&cur_path, cfg)? else {
         return Ok(ExitCode::from(1));
     };
-    let base_ref = base.unwrap_or("HEAD");
     let Some(old) = load_compared_ledger(dir, cfg, base_ref)? else {
         println!("first ledger (no compared baseline at {base_ref}): form valid");
         return Ok(ExitCode::SUCCESS);
     };
-    let mut offenders = compare_functions(&cur, &old);
-    offenders.extend(compare_coverage(&cur, &old));
-    let sections = compare_sections(&cur, &old);
+    Ok(compare_against(&cur_path, &cur, &old, base_ref))
+}
+
+/// `--check` when the guide file is absent: only ratchet needs a ledger; a
+/// deleted ratchet ledger is a refusal, not a first ledger.
+fn check_missing_ledger(
+    dir: &Path,
+    cfg: &TopsConfig,
+    cur_path: &Path,
+    base_ref: &str,
+) -> Result<ExitCode> {
+    if cfg.enforce != Some(Enforce::Ratchet) {
+        let mode = cfg.enforce.map_or("not set", Enforce::as_str);
+        println!(
+            "no baseline ledger at {} (enforce: {mode}): nothing to check",
+            cur_path.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if load_compared_ledger(dir, cfg, base_ref)?.is_some() {
+        eprintln!(
+            "error: baseline ledger deleted: {} is missing, but {base_ref} has one; \
+             deleting the file is not a reset (PROTOCOL.md §2.3, §16.2)",
+            cur_path.display()
+        );
+        return Ok(ExitCode::from(1));
+    }
+    println!("first ledger (no compared baseline at {base_ref}): no ledger in the worktree yet");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn compare_against(
+    cur_path: &Path,
+    cur: &BaselineV2,
+    old: &BaselineV2,
+    base_ref: &str,
+) -> ExitCode {
+    let mut offenders = compare_functions(cur, old);
+    offenders.extend(compare_coverage(cur, old));
+    let sections = compare_sections(cur, old);
     offenders.extend(sections.offenders);
-    offenders.extend(duplicate_regressions(&cur));
+    offenders.extend(duplicate_regressions(cur));
     for note in sections.notes {
         println!("{note}");
     }
@@ -1332,12 +1372,12 @@ fn run_check(dir: &Path, cfg: &TopsConfig, base: Option<&str>) -> Result<ExitCod
             cur_path.display(),
             cur.functions.len()
         );
-        return Ok(ExitCode::SUCCESS);
+        return ExitCode::SUCCESS;
     }
     for msg in offenders {
         eprintln!("error: baseline regression without record: {msg}");
     }
-    Ok(ExitCode::from(1))
+    ExitCode::from(1)
 }
 
 fn check_cap_entries(functions: &BTreeMap<String, f64>, cap: Option<f64>) -> Vec<String> {
