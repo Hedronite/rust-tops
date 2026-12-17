@@ -433,6 +433,129 @@ fn style_reads_count_less_and_deletion_hunks() {
 }
 
 #[test]
+fn style_uses_current_lines_when_a_draft_moves_a_committed_finding() {
+    let Some(nu) = nu_or_skip() else { return };
+    let root = temp("style-moved");
+    let repo = hunk_repo(&root);
+    git(&repo, &["commit", "-qm", "change"]);
+    let script = skills_tree(&root);
+    let target = root.join("target");
+    let args = ["style", "--base", "base"];
+    let review = || json(&run(&nu, &script, &repo, &args, &target));
+    let lib = repo.join("src/lib.rs");
+    // The base branch independently picked up the same unwrap. The review
+    // still starts at the common ancestor, where it was absent.
+    git(&repo, &["checkout", "-q", "base"]);
+    fs::write(&lib, SMALL_EDIT).expect("base edit");
+    git(&repo, &["commit", "-aqm", "independent change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let shifted = SMALL_EDIT.replace("    *v", "    // The slice is nonempty.\n    *v");
+    fs::write(&lib, shifted).expect("insert before unwrap");
+    let want = vec![
+        ("src/bin/tool.rs".to_string(), 1),
+        ("src/lib.rs".to_string(), 6),
+    ];
+    assert_eq!(findings(&review()), want);
+    git(&repo, &["add", "src/lib.rs"]);
+    assert_eq!(findings(&review()), want);
+    fs::write(&lib, SMALL_LIB).expect("restore base in worktree");
+    assert_eq!(findings(&review()), [("src/bin/tool.rs".to_string(), 1)]);
+}
+
+#[test]
+fn style_matches_paths_git_would_quote_before_and_after_staging() {
+    let Some(nu) = nu_or_skip() else { return };
+    let root = temp("style-quoted");
+    let repo = hunk_repo(&root);
+    git(&repo, &["commit", "-qm", "change"]);
+    git(&repo, &["config", "core.quotePath", "true"]);
+    let file = "src/bin/工具.rs";
+    fs::write(repo.join(file), "fn main() {}\n").expect("untracked binary");
+    let mut want = vec![(file.to_string(), 1)];
+    if cfg!(unix) {
+        let path = r#"src/q"x.rs"#;
+        let manifest = repo.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).expect("manifest");
+        let bin = format!("{text}\n[[bin]]\nname = 'quoted'\npath = '{path}'\n");
+        fs::write(manifest, bin).expect("declare quoted path");
+        fs::write(repo.join(path), "fn main() {}\n").expect("quoted filename");
+        want.push((path.to_string(), 1));
+    }
+    let script = skills_tree(&root);
+    let target = root.join("target");
+    let args = ["style", "--base", "HEAD"];
+    let review = || json(&run(&nu, &script, &repo, &args, &target));
+    assert_eq!(findings(&review()), want);
+    git(&repo, &["add", "src"]);
+    assert_eq!(findings(&review()), want);
+}
+
+#[test]
+fn style_keeps_later_findings_after_a_comment_starting_with_two_pluses() {
+    let Some(nu) = nu_or_skip() else { return };
+    let root = temp("style-comment");
+    let repo = hunk_repo(&root);
+    git(&repo, &["commit", "-qm", "change"]);
+    let edit = SMALL_EDIT.replace("\n\n", "\n/*\n++ example\n*/\n");
+    fs::write(repo.join("src/lib.rs"), edit).expect("insert block comment");
+    let doc = json(&run(
+        &nu,
+        &skills_tree(&root),
+        &repo,
+        &["style", "--base", "base"],
+        &root.join("target"),
+    ));
+    assert_eq!(
+        findings(&doc),
+        [
+            ("src/bin/tool.rs".to_string(), 1),
+            ("src/lib.rs".to_string(), 7)
+        ],
+        "{doc}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn style_reports_non_utf8_paths_in_json() {
+    // macOS APFS rejects non-UTF-8 filenames with EILSEQ (os error 92).
+    use std::os::unix::ffi::OsStrExt;
+
+    let Some(nu) = nu_or_skip() else { return };
+    let root = temp("style-bytes");
+    let repo = hunk_repo(&root);
+    let file = std::ffi::OsStr::from_bytes(b"bad\xff");
+    fs::write(repo.join(file), "text\n").expect("non-UTF-8 filename");
+    let script = skills_tree(&root);
+    let args = ["style", "--base", "base"];
+    let review = || json(&run(&nu, &script, &repo, &args, &root.join("target")));
+    let check = |doc: Json| {
+        assert_eq!(ok(&doc), Some(false), "{doc}");
+        assert!(at(&doc, &["error"]).is_string(), "{doc}");
+    };
+    check(review());
+    git(&repo, &["add", "."]);
+    check(review());
+}
+
+#[test]
+fn style_rejects_a_git_option_as_the_base() {
+    let Some(nu) = nu_or_skip() else { return };
+    let root = temp("style-option");
+    let repo = hunk_repo(&root);
+    git(&repo, &["commit", "-qm", "change"]);
+    let doc = json(&run(
+        &nu,
+        &skills_tree(&root),
+        &repo,
+        &["style", "--base", "--cached"],
+        &root.join("target"),
+    ));
+    assert_eq!(ok(&doc), Some(false), "{doc}");
+    assert!(at(&doc, &["error"]).is_string(), "{doc}");
+}
+
+#[test]
 fn no_subcommand_reports_its_own_invocation() {
     let Some(nu) = nu_or_skip() else { return };
     let root = temp("no-command");
