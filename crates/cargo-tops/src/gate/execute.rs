@@ -806,6 +806,7 @@ fn run_mutants(
         .stdin(Stdio::null())
         .stderr(Stdio::piped());
     step_env(&mut command, tmp, test_tmp);
+    isolate_worker_builds(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -838,6 +839,32 @@ fn step_env(command: &mut Command, tmp: Option<&Path>, test_tmp: Option<&Path>) 
     }
     if let Some(test_tmp) = test_tmp {
         command.env("CARGO_TOPS_TEST_TMPDIR", test_tmp);
+    }
+}
+
+/// Cargo build overrides passed to each `cargo-mutants` worker. The paths are
+/// relative so every worker resolves them inside its own copy under `TMPDIR`;
+/// an absolute path would be shared by all workers (cargo-mutants #680).
+fn worker_build_args() -> [(&'static str, &'static str); 2] {
+    [
+        ("build.target-dir", "mutants-target"),
+        ("build.build-dir", "mutants-build"),
+    ]
+}
+
+/// Keep inherited Cargo build directories out of the `cargo-mutants` child
+/// and pass relative config overrides to its cargo calls.
+fn isolate_worker_builds(command: &mut Command) {
+    for key in [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+    ] {
+        command.env_remove(key);
+    }
+    for (key, value) in worker_build_args() {
+        command.arg("--cargo-arg=--config");
+        command.arg(format!("--cargo-arg={key}=\"{value}\""));
     }
 }
 
@@ -898,12 +925,70 @@ fn spawn(dir: &Path, step: &Step, tmp: Option<&Path>, test_tmp: Option<&Path>) -
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_meaning, run_mutants, run_step, version_ask, Executed, Timing};
+    use super::{
+        exit_meaning, isolate_worker_builds, run_mutants, run_step, version_ask, worker_build_args,
+        Executed, Timing,
+    };
     use crate::facts::Outcome;
     use crate::steps::Step;
     use std::fs;
     use std::path::Path;
     use std::time::SystemTime;
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test asserts relative config args and removal of three inherited Cargo env vars"
+    )]
+    fn workers_lose_inherited_build_vars_and_get_relative_config_args() {
+        let vars = worker_build_args();
+        assert_eq!(
+            vars,
+            [
+                ("build.target-dir", "mutants-target"),
+                ("build.build-dir", "mutants-build"),
+            ]
+        );
+        assert!(
+            vars.iter()
+                .all(|(_, value)| !Path::new(value).is_absolute()),
+            "absolute paths would be shared by every cargo-mutants worker"
+        );
+        let mut command = std::process::Command::new("cargo");
+        for key in [
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_BUILD_DIR",
+        ] {
+            command.env(key, "/shared");
+        }
+        isolate_worker_builds(&mut command);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "--cargo-arg=--config",
+                "--cargo-arg=build.target-dir=\"mutants-target\"",
+                "--cargo-arg=--config",
+                "--cargo-arg=build.build-dir=\"mutants-build\"",
+            ]
+        );
+        for key in [
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_BUILD_DIR",
+        ] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_none()),
+                "{key} is not removed from the cargo-mutants child"
+            );
+        }
+    }
 
     #[test]
     fn a_plugin_asks_itself_and_a_built_in_asks_cargo() {

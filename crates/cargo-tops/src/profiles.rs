@@ -202,6 +202,11 @@ fn multi_member_floor(members: &[&str]) -> String {
             "- run: cargo tops gate --max-tier 1 --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\"\n",
             "- run: cargo tops gate --max-tier 1 --path \"${{ matrix.member }}\" --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\"\n",
             1,
+        )
+        .replacen(
+            "- run: cargo tops baseline --check --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\"\n",
+            "- run: cargo tops baseline --check --path \"${{ matrix.member }}\" --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\"\n",
+            1,
         );
     format!(
         "{head}\n  tops-gate-member:\n{body}\n  tops-gate:\n    needs: [tops-gate-member]\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          MEMBER_RESULT: ${{{{ needs.tops-gate-member.result }}}}\n        run: |\n          if [ \"${{MEMBER_RESULT}}\" != \"success\" ]; then\n            echo \"tops-gate-member result: ${{MEMBER_RESULT}}\" >&2\n            exit 1\n          fi\n"
@@ -450,6 +455,9 @@ mod tests {
         }));
         assert!(member_runs.iter().any(|run| run.contains(
             "cargo tops gate --max-tier 1 --path \"${{ matrix.member }}\" --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
+        )));
+        assert!(member_runs.iter().any(|run| run.contains(
+            "cargo tops baseline --check --path \"${{ matrix.member }}\" --base \"origin/${{ github.base_ref || github.event.repository.default_branch }}\""
         )));
         assert_eq!(
             jobs.get("tops-gate").and_then(|job| job.get("needs")),

@@ -1716,3 +1716,132 @@ fn a_case_different_path_is_a_different_key() {
     );
     assert!(text.contains("src/E.rs::clippy::unwrap_used"), "{text}");
 }
+
+#[test]
+fn check_no_ledger_is_a_no_op_for_hard_and_legacy_enforce() {
+    for (name, enforce) in [("hard", Some(json!("hard"))), ("legacy", None)] {
+        let f = fixture(&format!("check-no-ledger-{name}"), Layout::Single);
+        edit_yaml(&f, |doc| set_key(doc, "", "enforce", enforce));
+        assert!(!ledger_path(&f).exists());
+        let (out, text) = tops(&f, &["baseline", "--check"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {text}");
+        assert!(
+            text.contains("no baseline ledger") && text.contains("nothing to check"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn check_ratchet_with_no_ledger_anywhere_reports_first_ledger() {
+    let f = fixture("check-no-ledger-ratchet", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    commit(&f, "base without ledger");
+    assert!(!ledger_path(&f).exists());
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("first ledger"), "{text}");
+}
+
+#[test]
+fn check_ratchet_deleted_ledger_refuses_instead_of_io_error() {
+    let f = fixture("check-deleted-ratchet", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    write_ledger(&f, &base_ledger());
+    commit(&f, "base ledger");
+    git(&f.repo, &["checkout", "-q", "-b", "pr"]);
+    fs::remove_file(ledger_path(&f)).expect("remove ledger");
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "uncommitted deletion: {text}");
+    assert!(text.contains("baseline ledger deleted"), "{text}");
+    commit(&f, "delete ledger");
+    let (out, text) = tops(&f, &["baseline", "--check", "--base", "main"]);
+    assert_eq!(out.status.code(), Some(1), "committed deletion: {text}");
+    assert!(
+        text.contains("baseline ledger deleted") && text.contains("not a reset"),
+        "{text}"
+    );
+}
+
+#[test]
+fn check_compares_moved_custom_baseline_path_with_base_resolution() {
+    let f = fixture("check-moved-custom", Layout::Single);
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    write_ledger_at(
+        &f.repo.join("debt/base.json"),
+        &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 10.0}}),
+    );
+    edit_yaml(&f, |doc| {
+        set_key(doc, "", "baseline", Some(json!("debt/base.json")))
+    });
+    commit(&f, "base custom ledger");
+    fs::remove_file(f.repo.join("debt/base.json")).expect("remove old path");
+    write_ledger_at(
+        &f.repo.join("debt/next.json"),
+        &json!({"version": 2, "crate": "demo", "functions": {"src/a.rs::alpha": 12.0}}),
+    );
+    edit_yaml(&f, |doc| {
+        set_key(doc, "", "baseline", Some(json!("debt/next.json")))
+    });
+    assert_eq!(
+        tops(&f, &["baseline", "--check"]).0.status.code(),
+        Some(1),
+        "new path compared with the base commit's custom path"
+    );
+    write_ledger_at(
+        &f.repo.join("debt/next.json"),
+        &json!({
+            "version": 2,
+            "crate": "demo",
+            "functions": {"src/a.rs::alpha": 12.0},
+            "regressions": [{
+                "kind": "functions", "key": "src/a.rs::alpha",
+                "from": 10.0, "to": 12.0,
+                "reason": "documented rise", "owner": "demo", "date": "2026-12-17"
+            }]
+        }),
+    );
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+#[test]
+fn issue_99_lint_rise_refused_unrecorded_and_passes_with_record() {
+    let f = fixture("issue-99-lints", Layout::Single);
+    fs::write(f.repo.join("src/a.rs"), "/// Documented.\npub fn a() {}\n").expect("source");
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    let base = json!({
+        "version": 2, "crate": "demo", "functions": {},
+        "lints": {"src/a.rs::missing_docs": 1}, "suppressions": {}
+    });
+    write_ledger(&f, &base);
+    commit(&f, "main ledger");
+    git(&f.repo, &["checkout", "-q", "-b", "feature"]);
+    let (_, text) = tops(&f, &["baseline", "--check", "--base", "main"]);
+    assert!(text.contains("ok:"), "clean branch passes: {text}");
+    fs::write(f.repo.join("src/a.rs"), "pub fn a() {}\n").expect("undocumented");
+    let mut bumped = base;
+    section_mut(&mut bumped, "lints").insert("src/a.rs::missing_docs".into(), json!(2));
+    write_ledger(&f, &bumped);
+    commit(&f, "remove doc comment and raise lint allowance");
+    let (out, text) = tops(&f, &["baseline", "--check", "--base", "main"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("lints src/a.rs::missing_docs (1 -> 2)"),
+        "{text}"
+    );
+    put(
+        &mut bumped,
+        "regressions",
+        json!([{
+            "kind": "lints", "key": "src/a.rs::missing_docs",
+            "from": 1, "to": 2,
+            "reason": "temporary allowance while docs land",
+            "owner": "demo", "date": "2026-12-17"
+        }]),
+    );
+    write_ledger(&f, &bumped);
+    commit(&f, "record the lint rise");
+    let (out, text) = tops(&f, &["baseline", "--check", "--base", "main"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+}
