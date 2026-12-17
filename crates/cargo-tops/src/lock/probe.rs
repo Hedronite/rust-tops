@@ -112,7 +112,10 @@ impl Drop for ProbeGuard<'_> {
 /// A probe that runs each argv in `dir` with the [`PROBE_LIMIT`], and installs
 /// nothing: see [`NO_INSTALL`].
 pub(crate) fn probe_in(dir: &Path) -> impl FnMut(&[&str]) -> Result<String, String> + '_ {
-    move |argv| run_probe_set(dir, argv, PROBE_LIMIT, &[NO_INSTALL])
+    move |argv| {
+        guard_argv(dir, argv, &[NO_INSTALL])?;
+        run_probe_set(dir, argv, PROBE_LIMIT, &[NO_INSTALL])
+    }
 }
 
 /// [`probe_in`] under the toolchain `channel`: what the tools print once a
@@ -123,7 +126,10 @@ pub(crate) fn probe_under<'a>(
     channel: &'a str,
 ) -> impl FnMut(&[&str]) -> Result<String, String> + 'a {
     let set = [NO_INSTALL, ("RUSTUP_TOOLCHAIN", channel)];
-    move |argv| run_probe_set(dir, argv, PROBE_LIMIT, &set)
+    move |argv| {
+        guard_argv(dir, argv, &set)?;
+        run_probe_set(dir, argv, PROBE_LIMIT, &set)
+    }
 }
 
 /// What `argv` printed on stdout when it exited 0 within `limit`; otherwise
@@ -132,7 +138,196 @@ pub(crate) fn probe_under<'a>(
 /// output included. The command runs in a group of its own, and a command that
 /// runs past the limit is killed with everything it started.
 pub(crate) fn run_probe(dir: &Path, argv: &[&str], limit: Duration) -> Result<String, String> {
+    guard_argv(dir, argv, &[])?;
     run_probe_set(dir, argv, limit, &[])
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RustupVersion {
+    Absent,
+    Modern,
+    Old(String),
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Installed {
+    names: Vec<String>,
+    default: Option<String>,
+}
+
+fn guard_argv(dir: &Path, argv: &[&str], set: &[(&str, &str)]) -> Result<(), String> {
+    if !needs_rustup_guard(argv) {
+        return Ok(());
+    }
+    let explicit = set
+        .iter()
+        .find(|(key, _)| *key == "RUSTUP_TOOLCHAIN")
+        .map(|(_, value)| *value);
+    guard_rustup(dir, explicit)
+}
+
+fn needs_rustup_guard(argv: &[&str]) -> bool {
+    let Some((program, rest)) = argv.split_first() else {
+        return false;
+    };
+    if *program == "rustup" {
+        return rest.first() == Some(&"component");
+    }
+    is_rustup_proxy(program)
+}
+
+fn is_rustup_proxy(program: &str) -> bool {
+    matches!(
+        program,
+        "cargo" | "rustc" | "cargo-clippy" | "cargo-fmt" | "rustfmt" | "clippy-driver" | "rustdoc"
+    )
+}
+
+/// Refuse a read-only probe under an old rustup when the effective toolchain
+/// is not installed. Older rustup ignores `RUSTUP_AUTO_INSTALL=0` and would
+/// download it; rustup 1.28.1+ honours [`NO_INSTALL`].
+pub(crate) fn guard_rustup(dir: &Path, explicit: Option<&str>) -> Result<(), String> {
+    let env = std::env::var("RUSTUP_TOOLCHAIN").ok();
+    guard_with(dir, explicit, env.as_deref(), "rustup")
+}
+
+fn guard_with(
+    dir: &Path,
+    explicit: Option<&str>,
+    env: Option<&str>,
+    program: &str,
+) -> Result<(), String> {
+    match rustup_version_with(dir, program) {
+        RustupVersion::Absent | RustupVersion::Modern => Ok(()),
+        RustupVersion::Old(version) => ensure_toolchain(dir, explicit, env, program, &version),
+    }
+}
+
+fn rustup_version_with(dir: &Path, program: &str) -> RustupVersion {
+    let out = Command::new(program)
+        .arg("--version")
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => RustupVersion::Absent,
+        Err(_) => RustupVersion::Old("unknown".to_string()),
+        Ok(out) => classify_version(&out),
+    }
+}
+
+fn classify_version(out: &std::process::Output) -> RustupVersion {
+    if !out.status.success() {
+        return RustupVersion::Old("unknown".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    match parse_rustup_semver(&text) {
+        Some(version) if version >= (1, 28, 1) => RustupVersion::Modern,
+        Some(version) => RustupVersion::Old(format!("{}.{}.{}", version.0, version.1, version.2)),
+        None => RustupVersion::Old("unknown".to_string()),
+    }
+}
+
+fn parse_rustup_semver(text: &str) -> Option<(u64, u64, u64)> {
+    let word = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("rustup "))?
+        .split_whitespace()
+        .next()?;
+    let mut parts = word.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?;
+    let digits = patch.split(|ch: char| !ch.is_ascii_digit()).next()?;
+    if digits.is_empty() {
+        return None;
+    }
+    Some((major, minor, digits.parse().ok()?))
+}
+
+fn ensure_toolchain(
+    dir: &Path,
+    explicit: Option<&str>,
+    env: Option<&str>,
+    program: &str,
+    version: &str,
+) -> Result<(), String> {
+    let requested = channel_from(dir, explicit, env.map(str::to_string));
+    let installed = match installed_toolchains_with(dir, program) {
+        Ok(installed) => installed,
+        Err(why) => return Err(guard_error(version, requested.as_deref(), Some(&why))),
+    };
+    let Some(channel) = requested.or(installed.default.clone()) else {
+        return Err(guard_error(version, None, None));
+    };
+    if installed
+        .names
+        .iter()
+        .any(|name| toolchain_matches(&channel, name))
+    {
+        Ok(())
+    } else {
+        Err(guard_error(version, Some(&channel), None))
+    }
+}
+
+fn channel_from(dir: &Path, explicit: Option<&str>, env: Option<String>) -> Option<String> {
+    explicit
+        .filter(|channel| !channel.is_empty())
+        .map(str::to_string)
+        .or_else(|| env.filter(|channel| !channel.is_empty()))
+        .or_else(|| {
+            let file = crate::init_meta::toolchain_file(dir, None)?;
+            let raw = std::fs::read_to_string(file).ok()?;
+            crate::facts::toolchain_channel(&raw)
+        })
+}
+
+fn installed_toolchains_with(dir: &Path, program: &str) -> Result<Installed, String> {
+    let out = Command::new(program)
+        .args(["toolchain", "list"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "could not run `rustup toolchain list`".to_string())?;
+    if !out.status.success() {
+        return Err("`rustup toolchain list` failed".to_string());
+    }
+    Ok(parse_toolchains(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn parse_toolchains(text: &str) -> Installed {
+    let mut installed = Installed::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(name) = trimmed.split_whitespace().next() else {
+            continue;
+        };
+        if trimmed.contains("(default)") {
+            installed.default = Some(name.to_string());
+        }
+        installed.names.push(name.to_string());
+    }
+    installed
+}
+
+fn toolchain_matches(channel: &str, installed: &str) -> bool {
+    installed == channel
+        || installed
+            .strip_prefix(channel)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn guard_error(version: &str, channel: Option<&str>, detail: Option<&str>) -> String {
+    let channel = channel.unwrap_or("<channel>");
+    let extra = detail.map_or(String::new(), |why| format!(" ({why})"));
+    format!(
+        "rustup {version} cannot guarantee a read-only probe for toolchain `{channel}`{extra}: \
+         the toolchain is not installed; upgrade to rustup 1.28.1+ or run `rustup toolchain \
+         install {channel}`"
+    )
 }
 
 /// [`run_probe`] with the variables in `set` added to the command's
@@ -260,6 +455,7 @@ pub(super) use crate::scratch::Scratch;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn here() -> std::path::PathBuf {
         std::env::current_dir().expect("cwd")
@@ -475,5 +671,268 @@ mod tests {
         assert!(gone(trimmed), "detached process failed to exit");
         assert_eq!(out, Err("timed out after 400ms".to_string()));
         assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn rustup_version_parsing_and_classification_helpers() {
+        assert_eq!(
+            parse_rustup_semver("rustup 1.26.0 (stub)\n"),
+            Some((1, 26, 0))
+        );
+        assert_eq!(parse_rustup_semver("rustup 1.28.1"), Some((1, 28, 1)));
+        assert_eq!(parse_rustup_semver("rustup 1.29.4+dev"), Some((1, 29, 4)));
+        assert_eq!(
+            parse_rustup_semver("info: note\nrustup 1.29.3 (edbc831ce 2026-11-02)\n"),
+            Some((1, 29, 3))
+        );
+        for bad in [
+            "",
+            "rustup",
+            "info: nothing",
+            "rustup 1.2",
+            "rustup 1.2.x",
+            "rustup 1.2.",
+        ] {
+            assert_eq!(parse_rustup_semver(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn rustup_guard_flags_only_rustup_proxies() {
+        for argv in [
+            &["rustc", "--version"][..],
+            &["cargo", "nextest", "--version"],
+            &["cargo-clippy", "--version"],
+            &["cargo-fmt", "--version"],
+            &["rustfmt", "--version"],
+            &["clippy-driver", "--version"],
+            &["rustdoc", "--version"],
+            &["rustup", "component", "list", "--installed"],
+        ] {
+            assert!(needs_rustup_guard(argv), "{argv:?}");
+        }
+        for argv in [
+            &["sh", "-c", "true"][..],
+            &["rustup", "--version"],
+            &["rustup", "toolchain", "list"],
+        ] {
+            assert!(!needs_rustup_guard(argv), "{argv:?}");
+        }
+        assert!(guard_argv(Path::new("."), &["sh", "-c", "true"], &[]).is_ok());
+    }
+
+    #[test]
+    fn rustup_toolchain_names_match_exact_or_a_triple_prefix() {
+        for (channel, installed) in [
+            ("1.80.0", "1.80.0"),
+            ("1.80.0", "1.80.0-aarch64-apple-darwin"),
+            ("1.80.0", "1.80.0-x86_64-unknown-linux-gnu"),
+            ("custom", "custom"),
+        ] {
+            assert!(
+                toolchain_matches(channel, installed),
+                "{channel} {installed}"
+            );
+        }
+        for (channel, installed) in [
+            ("1.80", "1.80.0-x86_64-unknown-linux-gnu"),
+            ("1.80.0", "1.80.00-x86_64-unknown-linux-gnu"),
+            ("1.80.0", "1.80.0x"),
+            ("1.80.0", "2.80.0"),
+        ] {
+            assert!(
+                !toolchain_matches(channel, installed),
+                "{channel} {installed}"
+            );
+        }
+    }
+
+    #[test]
+    fn rustup_toolchain_list_parses_names_and_default() {
+        let listed = parse_toolchains(
+            "1.99.1-aarch64-apple-darwin (default)\n\n1.80.0-x86_64-unknown-linux-gnu\n   \ncustom (active)\n",
+        );
+        assert_eq!(
+            listed.names,
+            [
+                "1.99.1-aarch64-apple-darwin",
+                "1.80.0-x86_64-unknown-linux-gnu",
+                "custom"
+            ]
+        );
+        assert_eq!(
+            listed.default.as_deref(),
+            Some("1.99.1-aarch64-apple-darwin")
+        );
+        assert_eq!(parse_toolchains("custom (active)\n").default, None);
+    }
+
+    #[test]
+    fn rustup_requested_channel_precedence() {
+        let dir = Scratch::new("channel");
+        let file = dir.0.join("rust-toolchain.toml");
+        std::fs::write(&file, "[toolchain]\nchannel = \"1.95.0\"\n").expect("write");
+        assert_eq!(
+            channel_from(&dir.0, Some("1.80.0"), Some("1.90.0".into())),
+            Some("1.80.0".to_string())
+        );
+        assert_eq!(
+            channel_from(&dir.0, Some(""), Some("1.90.0".into())),
+            Some("1.90.0".to_string())
+        );
+        assert_eq!(
+            channel_from(&dir.0, None, Some("".into())),
+            Some("1.95.0".to_string())
+        );
+        assert_eq!(channel_from(&dir.0, None, None), Some("1.95.0".to_string()));
+        let empty = Scratch::new("no-channel");
+        assert_eq!(channel_from(&empty.0, None, None), None);
+    }
+
+    #[cfg(unix)]
+    fn fake_rustup(label: &str, body: &str) -> (Scratch, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = Scratch::new(label);
+        let path = dir.0.join("rustup");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write rustup");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod rustup");
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_guard_refuses_missing_toolchain_on_old_rustup() {
+        let (dir, program) = fake_rustup(
+            "old-rustup",
+            "if [ \"$1\" = --version ]; then echo 'rustup 1.26.0 (stub)'; exit 0; fi\n\
+             if [ \"$1 $2\" = 'toolchain list' ]; then echo '1.99.1-aarch64-apple-darwin (default)'; exit 0; fi\n\
+             exit 1\n",
+        );
+        let program = program.to_str().expect("utf8 path");
+        let err = guard_with(&dir.0, Some("1.80.0"), None, program).expect_err("missing");
+        for want in [
+            "rustup 1.26.0",
+            "1.80.0",
+            "rustup 1.28.1+",
+            "rustup toolchain install 1.80.0",
+        ] {
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        assert!(guard_with(&dir.0, Some("1.99.1"), None, program).is_ok());
+        assert!(guard_with(&dir.0, None, None, program).is_ok());
+        let file = dir.0.join("rust-toolchain.toml");
+        std::fs::write(&file, "[toolchain]\nchannel = \"1.95.0\"\n").expect("write");
+        let err = guard_with(&dir.0, None, None, program).expect_err("file missing");
+        assert!(err.contains("1.95.0") && err.contains("1.28.1"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_guard_accepts_modern_and_absent_rustup() {
+        let marker = Scratch::new("modern-marker");
+        let marker_path = marker.0.join("listed");
+        let (dir, program) = fake_rustup(
+            "modern-rustup",
+            &format!(
+                "if [ \"$1\" = --version ]; then echo 'rustup 1.28.1 (stub)'; exit 0; fi\n\
+                 echo listed > '{}'\nexit 0\n",
+                marker_path.display()
+            ),
+        );
+        let program = program.to_str().expect("utf8");
+        assert!(guard_with(&dir.0, Some("1.80.0"), None, program).is_ok());
+        assert!(!marker_path.exists(), "modern rustup must not list");
+        let absent = dir.0.join("missing-rustup");
+        assert!(guard_with(&dir.0, Some("1.80.0"), None, absent.to_str().expect("utf8")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_guard_refuses_an_unreadable_list_or_missing_program() {
+        let (dir, program) = fake_rustup(
+            "unknown-rustup",
+            "if [ \"$1\" = --version ]; then echo 'rustup nonsense'; exit 0; fi\n\
+             if [ \"$1 $2\" = 'toolchain list' ]; then exit 1; fi\n\
+             exit 1\n",
+        );
+        let program = program.to_str().expect("utf8");
+        let err = guard_with(&dir.0, Some("1.80.0"), None, program).expect_err("unreadable list");
+        assert!(err.contains("unknown") && err.contains("1.80.0"), "{err}");
+        let plain = dir.0.join("plain");
+        std::fs::write(&plain, "x").expect("write plain");
+        let err = guard_with(&dir.0, Some("1.80.0"), None, plain.to_str().expect("utf8"))
+            .expect_err("not executable");
+        assert!(
+            err.contains("could not run") && err.contains("1.80.0"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_guard_refuses_an_unknown_version_with_no_default_toolchain() {
+        let (dir, program) = fake_rustup(
+            "failed-version",
+            "if [ \"$1\" = --version ]; then exit 1; fi\n\
+             if [ \"$1 $2\" = 'toolchain list' ]; then exit 0; fi\n\
+             exit 1\n",
+        );
+        let err = guard_with(&dir.0, None, None, program.to_str().expect("utf8"))
+            .expect_err("no default toolchain");
+        assert!(
+            err.contains("<channel>") && err.contains("unknown"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn write_exec(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_probe_guards_proxies_before_spawning() {
+        let scratch = Scratch::new("run-probe-guard");
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir_all(&bin).expect("mkdir bin");
+        write_exec(
+            &bin.join("rustup"),
+            "if [ \"$1\" = --version ]; then echo 'rustup 1.26.0 (stub)'; exit 0; fi\n\
+             if [ \"$1 $2\" = 'toolchain list' ]; then echo '1.99.1-aarch64-apple-darwin (default)'; exit 0; fi\n\
+             exit 1\n",
+        );
+        let spawned = scratch.0.join("spawned");
+        write_exec(
+            &bin.join("cargo"),
+            &format!(": > '{}'\nexit 0\n", spawned.display()),
+        );
+        let pin = scratch.0.join("rust-toolchain.toml");
+        std::fs::write(&pin, "[toolchain]\nchannel = \"1.80.0\"\n").expect("write pin");
+        let old_path = std::env::var_os("PATH");
+        let old_toolchain = std::env::var_os("RUSTUP_TOOLCHAIN");
+        let search = std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
+            .expect("PATH");
+        std::env::set_var("PATH", search);
+        std::env::remove_var("RUSTUP_TOOLCHAIN");
+        let out = run_probe(&scratch.0, &["cargo", "--version"], PROBE_LIMIT);
+        match old_path {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        match old_toolchain {
+            Some(toolchain) => std::env::set_var("RUSTUP_TOOLCHAIN", toolchain),
+            None => std::env::remove_var("RUSTUP_TOOLCHAIN"),
+        }
+        let err = out.expect_err("guard refuses");
+        assert!(
+            err.contains("rustup 1.26.0") && err.contains("1.80.0"),
+            "{err}"
+        );
+        assert!(!spawned.exists(), "cargo proxy must not run");
     }
 }

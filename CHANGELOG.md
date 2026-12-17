@@ -13,6 +13,19 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Fixed
+
+- (#97) `cargo tops gate` removes inherited `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` from the `cargo-mutants` child and passes relative `--cargo-arg=--config build.target-dir="mutants-target"` / `build.build-dir="mutants-build"` overrides, so parallel mutation workers build in distinct per-worker directories under the run scratch instead of sharing one target or repo config directory; reports stay under `<requested target>/rust-tops`. Real-tool regressions cover shared absolute env vars, repo config, the known survivor and two-assertion worker differentiation.
+- (#98) The workflow command reader in `facts.rs` is now a quote-, escape- and comment-aware shell-word lexer (single/double quotes, backslash escapes, inline `#` comments, unquoted separators, opaque `$VAR`/`${...}`/`$(...)`/backtick expansions). H-30 refuses dequoted `--baseline "skip"` / `--baseline='skip'`, allows inline comments and escaped `\#`, and returns `not-evaluated` for opaque expansions unless a baseline skip is explicit; the 53-law table is unchanged.
+- (#99) Generated PR workflows now run `cargo tops baseline --check --base "origin/<base>"` in the single job and as a per-member `--path "${{ matrix.member }}"` step for workspaces. `baseline --check` exits 0 with a note for `enforce: hard` or legacy instances with no ledger, refuses a deleted ratchet ledger with exit 1 instead of a raw IO error, handles first and moved/custom ledger paths, and holds rises to exact `regressions` records.
+- (#100) The workspace `RUST-TOPS.md` record is generated per member: virtual-workspace roots get `--path <member>` check/gate commands, per-member ledger paths and `cargo tops baseline` refresh/check commands, and every live exemption row from the member instances (root packages keep bare root commands; hand-maintained records are still never overwritten). The adoption-record template replaces deprecated `crap-baseline` wording with current `cargo tops baseline --check --base origin/main` and `regressions` guidance; goldens and synced copies follow.
+- (#101) On rustup older than 1.28.1, which ignores `RUSTUP_AUTO_INSTALL=0`, a shared read-only preflight in `lock/probe.rs` runs `rustup --version` and `rustup toolchain list` before any proxy and refuses a missing effective toolchain (explicit, nearest toolchain file, or default) with a clear upgrade (`rustup 1.28.1+`) or `rustup toolchain install <channel>` line, so `adopt --plan`, `adopt`, `doctor`, `lock --verify` and component checks cannot start a download. Rustup 1.28.1+ keeps `RUSTUP_AUTO_INSTALL=0` as defense in depth.
+- (#102) The `rust-tops-review` skill's `style` subcommand matches style findings against the current worktree lines from one merge-base diff, decodes git-quoted paths and fails closed on undecodable or binary git output, rejects option-like `--base` values, and gates its non-UTF-8 path test to Linux so macOS APFS (`EILSEQ`) skips it.
+
+### Changed
+
+- (#102 follow-up) `rust-tops-style.nu` now uses the same hardened diff path: `diff --git` file-boundary reset, strict JSON quoted-path decoding with fail-closed error, `--merge-base` and `--end-of-options`, `--no-textconv`, a binary git stdout guard, and NUL-delimited untracked listing. All four installed copies are synced and regressions cover `++` comments, quoted paths, option injection and the Linux non-UTF-8 path.
+
 ## [0.8.0] - 2026-12-16
 
 **Additive protocol minor.** Protocol **1.7.0** runs the mutation layer through `cargo-mutants --test-tool nextest`, adds an advisory per-PR mutation budget, and ships the attested release-binary drop-in floor that adopts `cargo-tops` 0.8.0 without compiling it. No default threshold and no part of the CRAP formula changed.

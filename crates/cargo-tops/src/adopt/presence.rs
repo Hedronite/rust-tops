@@ -73,6 +73,7 @@ impl Drop for NewLock {
 /// The name of every test the gate's run of the workspace at `root` would
 /// count. This builds the tests.
 pub(super) fn listed(root: &Path, toolchain: Option<&str>) -> Result<Vec<String>> {
+    crate::lock::guard_rustup(root, toolchain).map_err(|why| anyhow!(why))?;
     let mut command = Command::new("cargo");
     // `cargo` handed down the toolchain it was started with, which beats a
     // toolchain file: the tests are built with the one adopt checked.
