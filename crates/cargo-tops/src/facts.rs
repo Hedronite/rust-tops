@@ -557,13 +557,10 @@ impl ShellState {
     }
 
     fn operator(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-        if ch == ';' {
-            self.end_segment();
-        } else if ch == '|' {
-            self.skip_same(chars, '|');
-            self.end_segment();
-        } else {
+        if ch == '&' {
             self.ampersand(chars);
+        } else {
+            self.end_segment();
         }
     }
 
@@ -573,12 +570,6 @@ impl ShellState {
             self.end_segment();
         } else {
             self.word_char('&');
-        }
-    }
-
-    fn skip_same(&self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>, ch: char) {
-        if chars.peek() == Some(&ch) {
-            chars.next();
         }
     }
 
@@ -3217,6 +3208,10 @@ mod tests {
             vec![tokens(&["echo", "a && b | c; d", "e && f || g; h | i"])]
         );
         assert_eq!(segments("a&b"), vec![tokens(&["a&b"])]);
+        assert_eq!(
+            segments("a|b||c"),
+            vec![tokens(&["a"]), tokens(&["b"]), tokens(&["c"])]
+        );
     }
 
     #[test]
