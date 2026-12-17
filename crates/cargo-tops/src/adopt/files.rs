@@ -178,13 +178,33 @@ fn root_files(
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
         (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
         (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
-        (WORKFLOW, profiles::workflow_for(&classes)),
+        (WORKFLOW, adoption_workflow(chosen, &classes)),
     ];
     if let Some(toolchain) = toolchain {
         let text = profiles::adopted_toolchain_toml(&toolchain);
         files.push(("rust-toolchain.toml", text));
     }
     Ok(files)
+}
+
+/// The workflow an adoption writes: a 2-job floor for one member, or a
+/// `tops-gate-member` matrix with a `tops-gate` fan-in for two or more.
+fn adoption_workflow(chosen: &[Chosen<'_>], classes: &[&str]) -> String {
+    if chosen.len() < 2 {
+        return profiles::workflow_for(classes);
+    }
+    let members: Vec<String> = chosen
+        .iter()
+        .map(|(member, _)| {
+            if member.rel.is_empty() {
+                ".".to_string()
+            } else {
+                member.rel.clone()
+            }
+        })
+        .collect();
+    let members: Vec<&str> = members.iter().map(String::as_str).collect();
+    profiles::workflow_for_members(classes, &members)
 }
 
 /// The class the files every member shares are written for: a library one when

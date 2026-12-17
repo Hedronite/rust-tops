@@ -4,7 +4,7 @@
 //! table must match `Cargo.toml`, `rust-tops.lock` and `profiles/`.
 //!
 //! `cargo run -p xtask -- pins [--root DIR]` is in `pins.rs`: the drop-in
-//! install pin must equal the workspace version.
+//! `CARGO_TOPS_VERSION` pin must equal the workspace version.
 //!
 //! `copies.toml` at the repo root has one `[[copy]]` table per source: `from`
 //! is the file read, and `to` lists the hand copies written from it. Sources
