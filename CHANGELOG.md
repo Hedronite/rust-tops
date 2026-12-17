@@ -6,25 +6,34 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.6.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.7.0`, Cargo `0.7.0` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.7.0`) and `schema/` |
+| Package | `cargo-tops` and git tag | `v0.8.0`, Cargo `0.8.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
+**Additive protocol minor.** Protocol **1.7.0** runs the mutation layer through `cargo-mutants --test-tool nextest`, adds an advisory per-PR mutation budget, and ships the attested release-binary drop-in floor that adopts `cargo-tops` 0.8.0 without compiling it. No default threshold and no part of the CRAP formula changed.
+
 ### Added
 
+- Protocol 1.7.0: the mutation layer runs `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and requires both `cargo-mutants` and `cargo-nextest` on `PATH`; the schema adds optional `gates.mutation.pr_budget_seconds` (default 600 seconds, minimum 1); the gate times the mutation layer, records the optional `mutation_budget` object (`budget_seconds`, `elapsed_seconds`, `within_budget`) in `report.json`, and prints an advisory summary line on overrun without changing the exit code. `.cargo/mutants.toml` sets `test_tool = "nextest"`. A 1.6.0 instance validates and gates unchanged, and the 1.6.0 exemption shape applies to 1.6.0 and later additive versions.
+- Sharded nightly mutation workflow (`mutants-nightly.yml` and its drop-in `jobs/mutants-nightly.yml` template): four `cargo-mutants` 27.1.0 shards numbered from 0 (`0/4`..`3/4`), per-shard `outcomes.json` artifacts, and an aggregator that fails on any missed mutant or missing/failed shard. The kit workflow's `workflow_dispatch` accepts an optional `file` input passed via `MUTANTS_FILE` as `--file "$MUTANTS_FILE"`, so manual runs verify all four shards quickly while the scheduled nightly mutates the full workspace.
 - Slice 4.2 drop-in installer (`AR-L15`): `tops-gate` downloads `cargo-tops-v${CARGO_TOPS_VERSION}-<target>.tar.gz` and `SHA256SUMS` from the GitHub release for `Linux-x86_64` / `Darwin-arm64` (failing closed on other platforms), verifies the checksum and the build-provenance attestation (`gh attestation verify --repo Hedronite/rust-tops --signer-workflow Hedronite/rust-tops/.github/workflows/release.yml`), installs the binary to `${HOME}/.local/bin`, and appends it to `GITHUB_PATH`. Adopter CI no longer compiles `cargo-tops`. `xtask pins` checks `CARGO_TOPS_VERSION` against the workspace version.
 - Multi-member workflow generation (`AR-L15(3)`): `cargo tops adopt` for two or more members writes `msrv`, a `tops-gate-member` matrix over sorted member paths (`fail-fast: false`, per-member `--path`, attested installer), and a `tops-gate` fan-in aggregator (`needs: [tops-gate-member]`, `if: always()`, failing unless the matrix succeeded) that keeps the required `tops-gate` check name, plus deduplicated class overlays. Single-crate `init` and single-member `adopt` emit the two-job `msrv` + `tops-gate` floor.
 
 ### Changed
 
 - Slice 4.2 / `AR-L15(2)` drop-in floor collapsed to two base jobs, `msrv` and `tops-gate`, removing `fmt-clippy-deny`, `nextest`, `feature-matrix`, and `coverage-crap` so `cargo tops gate` is the single lint/test/coverage authority (no standalone `cargo clippy -- -D warnings` conflict under `enforce: ratchet`).
-- Nightly mutation workflow (`mutants-nightly.yml` and its drop-in job template) numbers the four `cargo-mutants` 27.1.0 shards from 0 (`0/4`..`3/4`, aggregator expects `range(4)`), and the kit workflow's `workflow_dispatch` accepts an optional `file` input passed via `MUTANTS_FILE` as `--file "$MUTANTS_FILE"`, so manual runs verify all four shards quickly while the scheduled nightly mutates the full workspace.
 - Gate-aware workflow fact readers (`crates/cargo-tops/src/facts.rs`), with the 53-law table (`spec/Laws.lean`, `laws.json`, `NAMES`) untouched: a workflow running `cargo tops gate` satisfies `H-06` baseline keywords while still requiring class tier-2+ jobs, `H-22` fmt tier-0, `H-25` pinned-toolchain fallback, `H-45` matching coverage features (still refusing explicit disagreeing `cargo llvm-cov` / nextest segments), and `H-50` artifact checks (still refusing `test -s` folded into or `&&`-chained onto a cargo command). `H-24` and `H-52` keep passing on legacy six-job, new two-job, and multi-member matrix workflows.
+- `cargo tops lock`, `cargo tops check`, `cargo tops gate` and `cargo tops version` resolve the nearest `rust-tops.lock` at or above the path up to the workspace root (an own lock still wins); `cargo tops lock --verify --max-tier N` with no `rust-tops.yaml` at the path verifies every layer tool at or below `N`, so a workspace root holding only `rust-tops.lock` verifies.
+- `cargo tops init` and `cargo tops adopt` manifest merge give an existing bare `clippy::all` group (a string level or an inline table with no `priority`) `priority = -1` while keeping its level, so it no longer collides with the explicit rows of the strict lint table.
+- Baseline v2 JSON round-trips 1-ULP-sensitive floats identically (`serde_json` `float_roundtrip` feature; no new external crate), so canonical ledger bytes survive write and check.
+- `AR-L9`: the drop-in nextest `ci` profile raises `slow-timeout` from `{ period = "10s", terminate-after = 2 }` to `{ period = "30s", terminate-after = 3 }` (90-second hang kill), so legitimate 20–30 second integration tests on 2-core runners are not falsely killed; `[profile.default]` is unchanged.
 - Phase 2 closeout (slices 2.5 and 2.6): split `crates/cargo-tops/src/main.rs` into `cli.rs` and `init.rs`, removed the dead non-Unix `PathParent` writer, burned the CRAP debt down to zero functions over the cap, and burned down the Q14 legacy suppression boilerplate across `crates/`, `xtask/` and `examples/`.
-- The kit now runs under `enforce: hard` with no debt ledger: `rust-tops-baseline.json` is removed, the root `rust-tops.yaml` declares protocol 1.6.0 with the real gate entrypoint in `crate.hot_paths`, and every non-exempt function and coverage floor binds directly.
+- The kit now runs under `enforce: hard` with no debt ledger: `rust-tops-baseline.json` is removed, the root `rust-tops.yaml` declares protocol 1.7.0 with the real gate entrypoint in `crate.hot_paths`, and every non-exempt function and coverage floor binds directly.
 
 ## [0.7.0] - 2026-12-07
 
@@ -395,7 +404,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Hedronite/rust-tops/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Hedronite/rust-tops/compare/v0.4.0...v0.5.0
