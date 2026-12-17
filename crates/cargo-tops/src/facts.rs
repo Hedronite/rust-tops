@@ -460,25 +460,190 @@ fn append_line(logical: &mut Vec<String>, current: &mut String, trimmed: &str) {
     }
 }
 
-fn split_segments(line: &str) -> Vec<Vec<String>> {
-    line.replace("&&", ";")
-        .replace("||", ";")
-        .split([';', '|'])
-        .map(|part| {
-            part.split_whitespace()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|tokens| !tokens.is_empty())
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Quote {
+    #[default]
+    None,
+    Single,
+    Double,
+}
+
+/// One shell command segment, and whether a word in it can expand at run time.
+#[derive(Debug, PartialEq, Eq)]
+struct ShellSegment {
+    words: Vec<String>,
+    opaque: bool,
+}
+
+#[derive(Default)]
+struct ShellState {
+    segments: Vec<ShellSegment>,
+    words: Vec<String>,
+    word: String,
+    in_word: bool,
+    opaque: bool,
+    quote: Quote,
+    escape: bool,
+}
+
+impl ShellState {
+    fn step(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+        if self.escape {
+            self.escaped(ch);
+            return false;
+        }
+        match self.quote {
+            Quote::Single => self.single(ch),
+            Quote::Double => self.double(ch),
+            Quote::None => return self.unquoted(ch, chars),
+        }
+        false
+    }
+
+    fn escaped(&mut self, ch: char) {
+        self.escape = false;
+        self.word_char(ch);
+    }
+
+    fn single(&mut self, ch: char) {
+        if ch == '\'' {
+            self.quote = Quote::None;
+        } else {
+            self.word_char(ch);
+        }
+    }
+
+    fn double(&mut self, ch: char) {
+        if ch == '"' {
+            self.quote = Quote::None;
+        } else if ch == '\\' {
+            self.escape_next();
+        } else {
+            self.plain(ch);
+        }
+    }
+
+    fn unquoted(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+        if ch.is_whitespace() {
+            self.end_word();
+            return false;
+        }
+        if self.comment(ch) {
+            return true;
+        }
+        if self.quote_or_escape(ch) {
+            return false;
+        }
+        if matches!(ch, ';' | '|' | '&') {
+            self.operator(ch, chars);
+        } else {
+            self.plain(ch);
+        }
+        false
+    }
+
+    fn comment(&self, ch: char) -> bool {
+        ch == '#' && !self.in_word
+    }
+
+    fn quote_or_escape(&mut self, ch: char) -> bool {
+        match ch {
+            '\'' => self.open_quote(Quote::Single),
+            '"' => self.open_quote(Quote::Double),
+            '\\' => self.escape_next(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn operator(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        if ch == '&' {
+            self.ampersand(chars);
+        } else {
+            self.end_segment();
+        }
+    }
+
+    fn ampersand(&mut self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        if chars.peek() == Some(&'&') {
+            chars.next();
+            self.end_segment();
+        } else {
+            self.word_char('&');
+        }
+    }
+
+    fn open_quote(&mut self, quote: Quote) {
+        self.in_word = true;
+        self.quote = quote;
+    }
+
+    fn escape_next(&mut self) {
+        self.in_word = true;
+        self.escape = true;
+    }
+
+    fn plain(&mut self, ch: char) {
+        if matches!(ch, '$' | '`') {
+            self.opaque = true;
+        }
+        self.word_char(ch);
+    }
+
+    fn word_char(&mut self, ch: char) {
+        self.in_word = true;
+        self.word.push(ch);
+    }
+
+    fn end_word(&mut self) {
+        if self.in_word {
+            self.words.push(std::mem::take(&mut self.word));
+            self.in_word = false;
+        }
+    }
+
+    fn end_segment(&mut self) {
+        self.end_word();
+        if self.words.is_empty() {
+            return;
+        }
+        self.segments.push(ShellSegment {
+            words: std::mem::take(&mut self.words),
+            opaque: self.opaque,
+        });
+        self.opaque = false;
+    }
+
+    fn finish(mut self) -> Vec<ShellSegment> {
+        self.end_segment();
+        self.segments
+    }
+}
+
+fn split_segments(line: &str) -> Vec<ShellSegment> {
+    let mut state = ShellState::default();
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if state.step(ch, &mut chars) {
+            break;
+        }
+    }
+    state.finish()
+}
+
+fn shell_segments(run: &str) -> Vec<ShellSegment> {
+    logical_lines(run)
+        .iter()
+        .flat_map(|line| split_segments(line))
         .collect()
 }
 
 /// Shell commands in a `run:` block: comment lines dropped, backslash
-/// continuations joined, then split on `&&`, `||`, `;` and `|`.
+/// continuations joined, then split on unquoted `&&`, `||`, `;` and `|`.
 pub(crate) fn segments(run: &str) -> Vec<Vec<String>> {
-    logical_lines(run)
-        .iter()
-        .flat_map(|line| split_segments(line))
+    shell_segments(run)
+        .into_iter()
+        .map(|segment| segment.words)
         .collect()
 }
 
@@ -1031,14 +1196,13 @@ fn skips_baseline(tokens: &[String]) -> bool {
     }) || tokens.iter().any(|token| token == "--baseline=skip")
 }
 
-fn gate_mutant_argvs(ctx: &Ctx<'_>) -> (Vec<Vec<String>>, Vec<String>) {
-    let argvs: Vec<Vec<String>> = ctx
+fn gate_mutant_argvs(ctx: &Ctx<'_>) -> (Vec<ShellSegment>, Vec<String>) {
+    let argvs: Vec<ShellSegment> = ctx
         .runs
         .iter()
         .filter(|run| run.layer == "mutation" && counted(run))
-        .flat_map(|run| segments(&run.cmd))
-        .filter(|seg| cargo_sub(seg) == Some("mutants"))
-        .map(|seg| flag_tokens(&seg.join(" ")))
+        .flat_map(|run| shell_segments(&run.cmd))
+        .filter(|seg| cargo_sub(&seg.words) == Some("mutants"))
         .collect();
     let read = match argvs.is_empty() {
         true => Vec::new(),
@@ -1047,16 +1211,19 @@ fn gate_mutant_argvs(ctx: &Ctx<'_>) -> (Vec<Vec<String>>, Vec<String>) {
     (argvs, read)
 }
 
-fn workflow_mutant_argvs(wfs: &[Workflow]) -> Vec<Vec<String>> {
-    wf_segments(wfs)
-        .into_iter()
-        .filter(|seg| cargo_sub(seg) == Some("mutants"))
+fn workflow_mutant_argvs(wfs: &[Workflow]) -> Vec<ShellSegment> {
+    wfs.iter()
+        .flat_map(jobs)
+        .flat_map(|(_, job)| steps(job))
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .flat_map(shell_segments)
+        .filter(|seg| cargo_sub(&seg.words) == Some("mutants"))
         .collect()
 }
 
 fn append_workflow_mutant_argvs(
     ctx: &Ctx<'_>,
-    argvs: &mut Vec<Vec<String>>,
+    argvs: &mut Vec<ShellSegment>,
     read: &mut Vec<String>,
 ) -> Result<(), String> {
     let Some(wfs) = ctx.workflows.checked()? else {
@@ -1081,7 +1248,15 @@ fn baseline_green(ctx: &Ctx<'_>) -> Choice {
     if argvs.is_empty() {
         return not_evaluated_because("no cargo mutants command ran or appears in a workflow");
     }
-    fact(!argvs.iter().any(|argv| skips_baseline(argv)), read)
+    if argvs.iter().any(|argv| skips_baseline(&argv.words)) {
+        return fact(false, read);
+    }
+    if argvs.iter().any(|argv| argv.opaque) {
+        return not_evaluated_owned(
+            "a cargo mutants command contains an opaque shell expansion".into(),
+        );
+    }
+    fact(true, read)
 }
 
 /// Each layer's artifact, under [`Ctx::artifacts`].
@@ -3002,6 +3177,157 @@ mod tests {
                 seg("test -s y"),
             ]
         );
+    }
+
+    fn shell(run: &str) -> (Vec<Vec<String>>, Vec<bool>) {
+        let parsed = shell_segments(run);
+        (
+            parsed.iter().map(|segment| segment.words.clone()).collect(),
+            parsed.iter().map(|segment| segment.opaque).collect(),
+        )
+    }
+
+    fn tokens(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    #[test]
+    fn shell_splits_only_unquoted_separators() {
+        assert_eq!(
+            segments("echo  x && a || b; c | d & e;;"),
+            vec![
+                tokens(&["echo", "x"]),
+                tokens(&["a"]),
+                tokens(&["b"]),
+                tokens(&["c"]),
+                tokens(&["d", "&", "e"]),
+            ]
+        );
+        assert_eq!(
+            segments("echo 'a && b | c; d' \"e && f || g; h | i\""),
+            vec![tokens(&["echo", "a && b | c; d", "e && f || g; h | i"])]
+        );
+        assert_eq!(segments("a&b"), vec![tokens(&["a&b"])]);
+        assert_eq!(
+            segments("a|b||c"),
+            vec![tokens(&["a"]), tokens(&["b"]), tokens(&["c"])]
+        );
+    }
+
+    #[test]
+    fn shell_dequotes_fragments_and_escapes() {
+        assert_eq!(
+            segments(r#"--baseline='skip' --baseline="skip""#),
+            vec![tokens(&["--baseline=skip", "--baseline=skip"])]
+        );
+        assert_eq!(
+            segments(r#"echo a\ b \# \"q\" 'a\b' "a\"b\\c" '' """#),
+            vec![tokens(&[
+                "echo", "a b", "#", "\"q\"", "a\\b", "a\"b\\c", "", ""
+            ])]
+        );
+        assert_eq!(
+            segments("echo 'a\"b' \"c'd\""),
+            vec![tokens(&["echo", "a\"b", "c'd"])]
+        );
+    }
+
+    #[test]
+    fn shell_comments_start_only_at_unquoted_word_start() {
+        assert_eq!(
+            segments("cargo mutants # never use --baseline skip"),
+            vec![tokens(&["cargo", "mutants"])]
+        );
+        assert_eq!(
+            segments("echo foo#bar '#baz' \"#qux\" a; # trailing"),
+            vec![tokens(&["echo", "foo#bar", "#baz", "#qux", "a"]),]
+        );
+        assert_eq!(segments(r"echo \#hash"), vec![tokens(&["echo", "#hash"])]);
+    }
+
+    #[test]
+    fn shell_marks_opaque_expansions_but_not_quoted_or_escaped_ones() {
+        for (run, opaque) in [
+            ("echo $VAR", true),
+            ("echo ${VAR}", true),
+            ("echo $(cmd)", true),
+            ("echo `cmd`", true),
+            ("echo \"$VAR\"", true),
+            ("echo \"${VAR}\"", true),
+            ("echo \"$(cmd)\"", true),
+            ("echo \"`cmd`\"", true),
+            ("echo '$VAR'", false),
+            ("echo '`cmd`'", false),
+            (r"echo \$VAR", false),
+            (r#"echo "\$VAR""#, false),
+            (r#"echo "\`cmd\`""#, false),
+        ] {
+            let (_, flags) = shell(run);
+            assert_eq!(flags, vec![opaque], "{run}");
+        }
+        let (words, flags) = shell("cargo mutants --in-diff d && echo $X");
+        let first = tokens(&["cargo", "mutants", "--in-diff", "d"]);
+        assert_eq!(words.first(), Some(&first));
+        assert_eq!(flags, vec![false, true]);
+        assert_eq!(shell("echo '$VAR'").0, vec![tokens(&["echo", "$VAR"])]);
+    }
+
+    #[test]
+    fn shell_unclosed_quotes_consume_to_end_of_line() {
+        assert_eq!(
+            shell(r#"echo "open"#),
+            (vec![tokens(&["echo", "open"])], vec![false])
+        );
+        assert_eq!(
+            shell("echo 'open"),
+            (vec![tokens(&["echo", "open"])], vec![false])
+        );
+        assert_eq!(
+            shell("echo \"open $X"),
+            (vec![tokens(&["echo", "open $X"])], vec![true])
+        );
+    }
+
+    #[test]
+    fn baseline_green_marks_opaque_mutants_not_evaluated_unless_skip_is_explicit() {
+        let cfg = cfg();
+        for command in [
+            "cargo mutants $ARGS",
+            "cargo mutants --baseline \"$MODE\"",
+            "cargo mutants --baseline=$(echo skip)",
+        ] {
+            let wf = workflow(&format!(
+                "jobs:\n  mutation:\n    steps:\n      - run: {command}\n"
+            ));
+            let ctx = Ctx {
+                workflows: Workflows::Parsed(vec![wf]),
+                ..ctx_with(&cfg, &[])
+            };
+            assert!(
+                matches!(baseline_green(&ctx), Choice::NotEvaluated { .. }),
+                "{command}"
+            );
+        }
+        let skip = workflow(
+            "jobs:\n  mutation:\n    steps:\n      - run: cargo mutants --baseline skip $ARGS\n",
+        );
+        let ctx = Ctx {
+            workflows: Workflows::Parsed(vec![skip]),
+            ..ctx_with(&cfg, &[])
+        };
+        assert!(matches!(
+            baseline_green(&ctx),
+            Choice::Fact { met: false, .. }
+        ));
+        let run_with = [run(
+            "mutation",
+            "sh -c git diff && cargo mutants --baseline \"$MODE\"",
+            Outcome::Passed,
+        )];
+        assert!(matches!(
+            baseline_green(&ctx_with(&cfg, &run_with)),
+            Choice::NotEvaluated { .. }
+        ));
     }
 
     #[test]

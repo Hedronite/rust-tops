@@ -25,6 +25,25 @@ def have [bin: string] {
   not ((which $bin | where type == external) | is-empty)
 }
 
+def git-run [args: list<string>] {
+  # The command shown holds paths relative to --path, so `-C <path>` reads `-C .`.
+  let shown = if ($args | first) == "-C" { ["-C" "."] ++ ($args | skip 2) } else { $args }
+  let command = (argv-line (["git"] ++ $shown))
+  if not (have git) {
+    return {ok: false, command: $command, error: "git: command not found", exit: 127}
+  }
+  let r = (^git ...$args | complete)
+  if ($r.stdout | describe) == "binary" {
+    return {ok: false, command: $command, error: "git output is not valid UTF-8", exit: $r.exit_code}
+  }
+  if $r.exit_code == 0 {
+    {ok: true, command: $command, exit: 0, stdout: $r.stdout}
+  } else {
+    let msg = ([$r.stderr $r.stdout] | str join "\n" | str trim)
+    {ok: false, command: $command, error: ($msg | str substring 0..<400), exit: $r.exit_code}
+  }
+}
+
 # [major minor patch] of a version string, or null.
 def semver [v: string] {
   let m = ($v | parse --regex '^(?<a>\d+)\.(?<b>\d+)(?:\.(?<c>\d+))?')
@@ -235,13 +254,19 @@ def lint-findings [msgs: list, lints: list, ws: string, root: string] {
 
 # --- --base ------------------------------------------------------------------
 
-# Rows {file, start, end} for the lines `base...HEAD` adds or changes.
+# Rows {file, start, end} for the lines a unified diff adds or changes.
 def changed-ranges [diff: string] {
   mut cur = ""
   mut rows = []
   for l in ($diff | lines) {
-    if ($l | str starts-with "+++ ") {
-      let p = ($l | str substring 4.. | str trim --right --char "\t")
+    # Only the first +++ after a file boundary is a header. Added text can start with ++.
+    if ($l | str starts-with "diff --git ") {
+      $cur = ""
+    } else if $cur == "" and ($l | str starts-with "+++ ") {
+      let raw = ($l | str substring 4.. | str trim --right --char "\t")
+      # Git still quotes tabs, backslashes and quotes with core.quotePath=false.
+      let p = if ($raw | str starts-with '"') { try { $raw | from json --strict } catch { null } } else { $raw }
+      if $p == null { return null }
       $cur = if $p == "/dev/null" { "" } else if ($p | str starts-with "b/") { $p | str substring 2.. } else { $p }
     } else if $cur != "" and ($l | str starts-with "@@ ") {
       let m = ($l | parse --regex '^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,(?<count>\d+))? @@')
@@ -266,25 +291,30 @@ def in-ranges [f: record, ranges: list] {
   $ranges | any {|r| $r.file == $f.file and $last >= $r.start and $f.line <= $r.end }
 }
 
-# The changed ranges against `base`: the working tree and untracked `.rs` files,
-# or with `committed` only `base...HEAD`.
+# The changed ranges against `base`: a single merge-base diff to the current
+# worktree, plus untracked `.rs` files; or with `committed` only `base...HEAD`.
 def base-ranges [root: string, base: string, committed: bool] {
-  let target = if $committed { $"($base)...HEAD" } else { $base }
+  let revisions = if $committed {
+    ["--end-of-options" $"($base)...HEAD"]
+  } else {
+    ["--merge-base" "--end-of-options" $base]
+  }
   let diff = [
     "-c" "core.quotePath=false" "diff" "-U0" "--no-renames" "--no-color" "--relative"
-    "--no-ext-diff" "--src-prefix=a/" "--dst-prefix=b/" $target "--"
-  ]
-  let shown = (argv-line (["git" "-C" "."] ++ $diff))
-  let d = (^git -C $root ...$diff | complete)
-  if $d.exit_code != 0 { return {command: $shown, error: $d.stderr, ranges: []} }
+    "--no-ext-diff" "--no-textconv" "--src-prefix=a/" "--dst-prefix=b/"
+  ] ++ $revisions ++ ["--"]
+  let d = (git-run (["-C" $root] ++ $diff))
+  if not $d.ok { return {command: $d.command, error: $d.error, ranges: []} }
   let ranges = (changed-ranges $d.stdout)
-  if $committed { return {command: $shown, error: null, ranges: $ranges} }
-  let others = ["-c" "core.quotePath=false" "ls-files" "--others" "--exclude-standard"]
-  let both = $"($shown) && (argv-line (['git' '-C' '.'] ++ $others))"
-  let u = (^git -C $root ...$others | complete)
-  if $u.exit_code != 0 { return {command: $both, error: $u.stderr, ranges: []} }
+  if $ranges == null { return {command: $d.command, error: "cannot decode a quoted path in git diff", ranges: []} }
+  if $committed { return {command: $d.command, error: null, ranges: $ranges} }
+  let others = ["-c" "core.quotePath=false" "ls-files" "-z" "--others" "--exclude-standard"]
+  let both = $"($d.command) && (argv-line (['git' '-C' '.'] ++ $others))"
+  let u = (git-run (["-C" $root] ++ $others))
+  if not $u.ok { return {command: $both, error: $u.error, ranges: []} }
   let whole = (
-    $u.stdout | lines | where {|f| $f | str ends-with ".rs" }
+    $u.stdout | split row (char nul)
+    | where {|f| ($f != "") and ($f | str ends-with ".rs") }
     | each {|f| {file: $f, start: 1, end: 2147483647} }
   )
   {command: $both, error: null, ranges: ($ranges ++ $whole)}
@@ -298,9 +328,9 @@ const DIRTY = "--committed-only needs a clean tree: commit or stash the tracked 
 
 def clean-tree [root: string] {
   let command = (["git" "-C" "."] ++ $CLEAN_ARGS | str join " ")
-  let r = (^git -C $root ...$CLEAN_ARGS | complete)
-  let error = if $r.exit_code != 0 {
-    $r.stderr | str replace --all ($root | path expand) "."
+  let r = (git-run (["-C" $root] ++ $CLEAN_ARGS))
+  let error = if not $r.ok {
+    $r.error | str replace --all ($root | path expand) "."
   } else if not ($r.stdout | str trim | is-empty) { $DIRTY } else { null }
   {command: $command, error: $error}
 }
