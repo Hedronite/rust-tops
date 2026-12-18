@@ -8,7 +8,7 @@ and it adopts the protocol for its own code
 | --- | --- |
 | Protocol version | `1.7.0` |
 | Spec | [`PROTOCOL.md`](PROTOCOL.md) in this tree |
-| cargo-tops | built from this checkout (`cargo install --path crates/cargo-tops --locked`), package 0.8.0 |
+| cargo-tops | built from this checkout (`cargo install --path crates/cargo-tops --locked`), package 0.8.1 |
 | Enforcement | `enforce: hard` (PROTOCOL.md §2.3) |
 
 ## Crates and thresholds

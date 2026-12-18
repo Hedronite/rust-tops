@@ -34,6 +34,10 @@
 //! file's kit links, `cargo-tops` install pin and the workflow
 //! `CARGO_TOPS_VERSION` updated to `v0.8.0` / `0.8.0`.
 //!
+//! Re-recorded for package 0.8.1: `RUST-TOPS.md` spec tag, the agent
+//! file's kit links, `cargo-tops` install pin and the workflow
+//! `CARGO_TOPS_VERSION` updated to `v0.8.1` / `0.8.1`.
+//!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 

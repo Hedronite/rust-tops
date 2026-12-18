@@ -41,7 +41,7 @@ Rust-TOPS turns standard Cargo quality tools into **one deterministic CI gate** 
 Requires **Rust 1.99.1** to compile `cargo-tops`.
 
 ```bash
-cargo install cargo-tops --version 0.8.0 --locked
+cargo install cargo-tops --version 0.8.1 --locked
 ```
 
 **Adopt an existing Cargo workspace** (two steps, so `rust-tops.lock` is tracked before the first gate):
@@ -117,7 +117,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Plane | Pin | Details |
 | --- | --- | --- |
 | Protocol | 1.7.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.8.0 | [`Cargo.toml`](Cargo.toml), [`v0.8.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.8.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
+| Package | 0.8.1 | [`Cargo.toml`](Cargo.toml), [`v0.8.1`](https://github.com/Hedronite/rust-tops/releases/tag/v0.8.1), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |

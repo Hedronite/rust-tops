@@ -7,11 +7,15 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.7.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.8.0`, Cargo `0.8.0` |
+| Package | `cargo-tops` and git tag | `v0.8.1`, Cargo `0.8.1` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0.
 
 ## [Unreleased]
+
+## [0.8.1] - 2026-12-17
+
+**Patch release on protocol 1.7.0.** Package `0.8.1` fixes mutation isolation, hardens workflow command parsing and baseline checks, modernizes the adoption record, and adds the rustup `<1.28.1` read-only preflight. No protocol change and no new external crates.
 
 ### Fixed
 
@@ -24,7 +28,7 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ### Changed
 
-- (#102 follow-up) `rust-tops-style.nu` now uses the same hardened diff path: `diff --git` file-boundary reset, strict JSON quoted-path decoding with fail-closed error, `--merge-base` and `--end-of-options`, `--no-textconv`, a binary git stdout guard, and NUL-delimited untracked listing. All four installed copies are synced and regressions cover `++` comments, quoted paths, option injection and the Linux non-UTF-8 path.
+- (#102 follow-up) Sibling `rust-tops-style.nu` hardening: the script uses the same hardened diff path: `diff --git` file-boundary reset, strict JSON quoted-path decoding with fail-closed error, `--merge-base` and `--end-of-options`, `--no-textconv`, a binary git stdout guard, and NUL-delimited untracked listing. All four installed copies are synced and regressions cover `++` comments, quoted paths, option injection and the Linux non-UTF-8 path.
 
 ## [0.8.0] - 2026-12-16
 
@@ -417,7 +421,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/Hedronite/rust-tops/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Hedronite/rust-tops/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Hedronite/rust-tops/compare/v0.5.0...v0.6.0

@@ -897,6 +897,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_probe_guards_proxies_before_spawning() {
+        if std::env::var_os("RT_PROBE_GUARD_CHILD").is_some() {
+            probe_guard_child();
+            return;
+        }
         let scratch = Scratch::new("run-probe-guard");
         let bin = scratch.0.join("bin");
         std::fs::create_dir_all(&bin).expect("mkdir bin");
@@ -913,26 +917,29 @@ mod tests {
         );
         let pin = scratch.0.join("rust-toolchain.toml");
         std::fs::write(&pin, "[toolchain]\nchannel = \"1.80.0\"\n").expect("write pin");
-        let old_path = std::env::var_os("PATH");
-        let old_toolchain = std::env::var_os("RUSTUP_TOOLCHAIN");
         let search = std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
             .expect("PATH");
-        std::env::set_var("PATH", search);
-        std::env::remove_var("RUSTUP_TOOLCHAIN");
-        let out = run_probe(&scratch.0, &["cargo", "--version"], PROBE_LIMIT);
-        match old_path {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
-        match old_toolchain {
-            Some(toolchain) => std::env::set_var("RUSTUP_TOOLCHAIN", toolchain),
-            None => std::env::remove_var("RUSTUP_TOOLCHAIN"),
-        }
-        let err = out.expect_err("guard refuses");
+        let status = Command::new(std::env::current_exe().expect("current exe"))
+            .arg("lock::probe::tests::run_probe_guards_proxies_before_spawning")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("PATH", search)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .env("RT_PROBE_GUARD_CHILD", "1")
+            .env("RT_PROBE_GUARD_DIR", &scratch.0)
+            .status()
+            .expect("spawn child test");
+        assert!(status.success(), "child probe guard test failed");
+        assert!(!spawned.exists(), "cargo proxy must not run");
+    }
+
+    #[cfg(unix)]
+    fn probe_guard_child() {
+        let dir = PathBuf::from(std::env::var_os("RT_PROBE_GUARD_DIR").expect("child dir"));
+        let err = run_probe(&dir, &["cargo", "--version"], PROBE_LIMIT).expect_err("guard refuses");
         assert!(
             err.contains("rustup 1.26.0") && err.contains("1.80.0"),
             "{err}"
         );
-        assert!(!spawned.exists(), "cargo proxy must not run");
     }
 }
