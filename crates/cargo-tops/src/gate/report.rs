@@ -13,7 +13,7 @@ use super::execute::Executed;
 use super::judge::{self, Judgement};
 use super::plan::{GatePlan, What};
 use super::{Fault, Mode, Options};
-use crate::config::{Enforce, TopsConfig};
+use crate::config::{Enforce, Layer, TopsConfig};
 use crate::exemptions;
 use crate::floors::{CoverageNumbers, CrapNumbers};
 use crate::steps::{self, Base};
@@ -91,7 +91,11 @@ impl MutationBudget {
 }
 
 /// The budget report for a live run whose `mutation` layer ran, else `None`.
-fn mutation_budget(cfg: &TopsConfig, opts: Options, done: &Executed<'_>) -> Option<MutationBudget> {
+fn mutation_budget(
+    cfg: &TopsConfig,
+    opts: Options<'_>,
+    done: &Executed<'_>,
+) -> Option<MutationBudget> {
     if opts.mode != Mode::Run || !done.timing.iter().any(|timing| timing.layer == "mutation") {
         return None;
     }
@@ -119,6 +123,9 @@ pub(crate) fn announce_skipped(plan: &GatePlan<'_>) {
     if !plan.disabled.is_empty() {
         println!("not run (enabled: false): {}", plan.disabled.join(", "));
     }
+    if !plan.only.is_empty() {
+        println!("only (--only): {}", plan.only.join(", "));
+    }
 }
 
 fn outcome_kind(judged: &Judgement) -> Kind {
@@ -131,13 +138,13 @@ fn outcome_kind(judged: &Judgement) -> Kind {
     }
 }
 
-fn mask_advisory(cfg: &TopsConfig, opts: Options, kind: Kind) -> bool {
+fn mask_advisory(cfg: &TopsConfig, opts: Options<'_>, kind: Kind) -> bool {
     kind != Kind::Env && opts.mode == Mode::Run && cfg.live_advisory(&exemptions::today())
 }
 
 fn advisory_banner(
     cfg: &TopsConfig,
-    opts: Options,
+    opts: Options<'_>,
     kind: Kind,
     unwritten: Option<&Path>,
 ) -> Option<String> {
@@ -157,7 +164,7 @@ fn advisory_banner(
 pub(crate) fn finish(
     dir: &Path,
     cfg: &TopsConfig,
-    opts: Options,
+    opts: Options<'_>,
     plan: &GatePlan<'_>,
     done: &Executed<'_>,
     judged: &Judgement,
@@ -198,7 +205,7 @@ pub(crate) fn finish(
 
 /// `unwritten` is the path of a report that could not be written.
 fn print_summary(
-    opts: Options,
+    opts: Options<'_>,
     done: &Executed<'_>,
     judged: &Judgement,
     budget: Option<MutationBudget>,
@@ -286,7 +293,7 @@ fn print_pass(judged: &Judgement, unwritten: Option<&Path>) {
 pub(crate) fn fault(
     dir: &Path,
     cfg: Option<&TopsConfig>,
-    opts: Options,
+    opts: Options<'_>,
     plan: Option<&GatePlan<'_>>,
     fault: &Fault,
     wall_seconds: Option<f64>,
@@ -314,7 +321,7 @@ pub(crate) fn fault(
 
 /// A config that did not load or failed `check`. With no directory there is
 /// no target to report into.
-pub(crate) fn config_invalid(dir: &Path, error: &anyhow::Error, opts: Options) -> ExitCode {
+pub(crate) fn config_invalid(dir: &Path, error: &anyhow::Error, opts: Options<'_>) -> ExitCode {
     if !dir.is_dir() {
         return ExitCode::from(Kind::Config.code());
     }
@@ -345,7 +352,7 @@ fn report_dir(dir: &Path, plan: Option<&GatePlan<'_>>) -> PathBuf {
 struct Parts<'a> {
     dir: &'a Path,
     cfg: Option<&'a TopsConfig>,
-    opts: Options,
+    opts: Options<'a>,
     kind: Kind,
     enforced: bool,
     error: Option<String>,
@@ -448,9 +455,33 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
         doc.insert("laws_total".into(), json!(total));
     }
     doc.insert("laws".into(), json!(laws));
+    insert_only(&mut doc, parts);
     insert_budget(&mut doc, parts.budget);
     insert_wall(&mut doc, parts.wall_seconds);
     Value::Object(doc)
+}
+
+/// The `--only` layers of this run, absent on a full gate. A plan carries
+/// them normalized to `rust-tops.yaml` order; a fault before planning keeps
+/// the requested ids, deduplicated.
+fn insert_only(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
+    let requested = match parts.plan {
+        Some(plan) => plan.only.clone(),
+        None => dedup_only(parts.opts.only),
+    };
+    if !requested.is_empty() {
+        doc.insert("only".into(), json!(requested));
+    }
+}
+
+fn dedup_only(only: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in only {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    ids
 }
 
 fn insert_budget(doc: &mut Map<String, Value>, budget: Option<MutationBudget>) {
@@ -518,6 +549,34 @@ fn above_range_row(parts: &Parts<'_>, id: &str, tier: u8) -> Map<String, Value> 
     entry
 }
 
+/// An enabled layer in range that this `--only` run did not select.
+fn unselected_row(id: &str, tier: u8) -> Map<String, Value> {
+    let mut entry = row(id, tier, judge::unreached_verdict(), &[], 0.0, None);
+    entry.insert("detail".into(), json!("not selected by --only"));
+    entry
+}
+
+/// Whether this `--only` run leaves an enabled layer in range unselected.
+fn unselected(parts: &Parts<'_>, id: &str) -> bool {
+    parts
+        .plan
+        .is_some_and(|plan| !plan.only.is_empty() && !plan.only.iter().any(|only| only == id))
+}
+
+/// The row of an enabled layer: above range, unselected by `--only`, the
+/// laws row, or the layer's run.
+fn enabled_row(parts: &Parts<'_>, layer: &Layer, tier: u8) -> Map<String, Value> {
+    if tier > parts.opts.max_tier {
+        above_range_row(parts, &layer.id, tier)
+    } else if unselected(parts, &layer.id) {
+        unselected_row(&layer.id, tier)
+    } else if layer.id == "laws" {
+        laws_row(parts, tier)
+    } else {
+        unit_row(parts, &layer.id, tier)
+    }
+}
+
 /// One row per enabled layer, in `rust-tops.yaml` order, and the ids of the
 /// layers that are off.
 fn layer_rows(parts: &Parts<'_>) -> (Vec<Value>, Vec<String>) {
@@ -532,13 +591,7 @@ fn layer_rows(parts: &Parts<'_>) -> (Vec<Value>, Vec<String>) {
             continue;
         }
         let tier = crate::tiers::tier_for(layer);
-        let mut entry = if tier > parts.opts.max_tier {
-            above_range_row(parts, &layer.id, tier)
-        } else if layer.id == "laws" {
-            laws_row(parts, tier)
-        } else {
-            unit_row(parts, &layer.id, tier)
-        };
+        let mut entry = enabled_row(parts, layer, tier);
         if let Some(Some(What::Shared(from))) = parts.plan.map(|plan| {
             plan.units
                 .iter()
@@ -765,6 +818,7 @@ mod tests {
             opts: super::super::Options {
                 max_tier: 1,
                 mode: super::super::Mode::Run,
+                only: &[],
             },
             kind: super::Kind::Pass,
             enforced: true,
@@ -817,10 +871,12 @@ density: {}"#;
         let live = Options {
             max_tier: 1,
             mode: Mode::Run,
+            only: &[],
         };
         let dry = Options {
             max_tier: 1,
             mode: Mode::DryRun,
+            only: &[],
         };
         assert!(mutation_budget(&cfg, live, &executed_with(&[])).is_none());
         assert!(mutation_budget(&cfg, live, &executed_with(&[("static-lint", 1.0)])).is_none());
@@ -892,6 +948,7 @@ density: {}"#;
         let opts = super::super::Options {
             max_tier: 1,
             mode: super::super::Mode::Run,
+            only: &[],
         };
         let parts = super::Parts {
             dir: &scratch.0,
@@ -926,10 +983,12 @@ density: {}"#;
         let run = super::super::Options {
             max_tier: 1,
             mode: super::super::Mode::Run,
+            only: &[],
         };
         let dry = super::super::Options {
             max_tier: 1,
             mode: super::super::Mode::DryRun,
+            only: &[],
         };
         for kind in [super::Kind::Failed, super::Kind::Pass] {
             assert!(super::mask_advisory(&cfg, run, kind));

@@ -605,6 +605,21 @@ mod tests {
     }
 
     #[test]
+    fn command_count_reads_only_the_enabled_slice_it_is_given() {
+        let laws: crate::config::Layer =
+            serde_saphyr::from_str("{ id: laws, enabled: true, tier: 0, runner: cargo-tops }")
+                .expect("layer");
+        let selected = [&laws];
+        assert_eq!(
+            super::command_count(0, &selected, &[], true, 1, &[]),
+            (
+                "count: 0 command(s) ran; 1 of 1 enabled layer(s) at tier <= 1 ran one; laws judged in-process, no command".to_string(),
+                false
+            )
+        );
+    }
+
+    #[test]
     fn the_laws_row_is_not_run_until_the_laws_are_judged_and_then_pass_or_fail() {
         assert_eq!(laws_verdict(None), "not-run");
         assert_eq!(laws_verdict(Some(&quiet())), "not-run");
