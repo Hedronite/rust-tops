@@ -873,6 +873,9 @@ mod tests {
             &serde_json::json!({"expires": "not-a-day"})
         ));
         assert!(!super::exemption_live(&serde_json::json!({})));
+        assert!(!super::exemption_live(
+            &serde_json::json!({"expires": crate::exemptions::today()})
+        ));
         assert!(super::exemption_row("a", &entry).starts_with("| `a/**` |"));
         assert_eq!(super::record_baseline(&serde_json::json!({})), None);
         let with_ex = member_record(
