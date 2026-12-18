@@ -466,8 +466,8 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
 /// the requested ids, deduplicated.
 fn insert_only(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
     let requested = match parts.plan {
-        Some(plan) if !plan.only.is_empty() => plan.only.clone(),
-        _ => dedup_only(parts.opts.only),
+        Some(plan) => plan.only.clone(),
+        None => dedup_only(parts.opts.only),
     };
     if !requested.is_empty() {
         doc.insert("only".into(), json!(requested));
