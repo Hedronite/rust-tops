@@ -150,6 +150,10 @@ fn advisory_banner(
 }
 
 /// Print the summary, write the report and return the exit code.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "finish writes the report and prints the summary with the measured wall time"
+)]
 pub(crate) fn finish(
     dir: &Path,
     cfg: &TopsConfig,
@@ -157,6 +161,7 @@ pub(crate) fn finish(
     plan: &GatePlan<'_>,
     done: &Executed<'_>,
     judged: &Judgement,
+    wall_seconds: f64,
 ) -> ExitCode {
     let kind = outcome_kind(judged);
     let masked = mask_advisory(cfg, opts, kind);
@@ -174,9 +179,17 @@ pub(crate) fn finish(
         done: Some(done),
         judged: Some(judged),
         budget,
+        wall_seconds: Some(wall_seconds),
         report_dir: plan.report.clone(),
     });
-    print_summary(opts, done, judged, budget, unwritten.as_deref());
+    print_summary(
+        opts,
+        done,
+        judged,
+        budget,
+        unwritten.as_deref(),
+        wall_seconds,
+    );
     if let Some(line) = advisory_banner(cfg, opts, kind, unwritten.as_deref()) {
         println!("{line}");
     }
@@ -190,6 +203,7 @@ fn print_summary(
     judged: &Judgement,
     budget: Option<MutationBudget>,
     unwritten: Option<&Path>,
+    wall_seconds: f64,
 ) {
     println!();
     println!("{}", judged.evaluated);
@@ -197,6 +211,7 @@ fn print_summary(
     if let Some(budget) = budget {
         println!("{}", budget.line());
     }
+    println!("wall: {wall_seconds:.1}s");
     for (layer, why) in &done.exempt {
         println!("exempt: [{layer}] {why}");
     }
@@ -274,6 +289,7 @@ pub(crate) fn fault(
     opts: Options,
     plan: Option<&GatePlan<'_>>,
     fault: &Fault,
+    wall_seconds: Option<f64>,
 ) -> ExitCode {
     eprintln!("error: {:#}", fault.error);
     emit(&Parts {
@@ -291,6 +307,7 @@ pub(crate) fn fault(
         done: None,
         judged: None,
         budget: None,
+        wall_seconds,
         report_dir: report_dir(dir, plan),
     })
 }
@@ -312,6 +329,7 @@ pub(crate) fn config_invalid(dir: &Path, error: &anyhow::Error, opts: Options) -
         done: None,
         judged: None,
         budget: None,
+        wall_seconds: None,
         report_dir: report_dir(dir, None),
     })
 }
@@ -335,6 +353,7 @@ struct Parts<'a> {
     done: Option<&'a Executed<'a>>,
     judged: Option<&'a Judgement>,
     budget: Option<MutationBudget>,
+    wall_seconds: Option<f64>,
     report_dir: PathBuf,
 }
 
@@ -430,11 +449,18 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
     }
     doc.insert("laws".into(), json!(laws));
     insert_budget(&mut doc, parts.budget);
+    insert_wall(&mut doc, parts.wall_seconds);
     Value::Object(doc)
 }
 
 fn insert_budget(doc: &mut Map<String, Value>, budget: Option<MutationBudget>) {
     doc.extend(budget.map(|budget| ("mutation_budget".to_string(), budget.to_json())));
+}
+
+fn insert_wall(doc: &mut Map<String, Value>, wall_seconds: Option<f64>) {
+    if let Some(seconds) = wall_seconds {
+        doc.insert("wall_seconds".into(), json!(seconds));
+    }
 }
 
 fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
@@ -747,6 +773,7 @@ mod tests {
             done: None,
             judged: Some(&judged),
             budget: None,
+            wall_seconds: None,
             report_dir: std::path::PathBuf::from("target/rust-tops"),
         };
         let nums = judged_numbers(&parts, "static-lint").expect("numbers");
@@ -877,6 +904,7 @@ density: {}"#;
             done: None,
             judged: None,
             budget: None,
+            wall_seconds: None,
             report_dir: blocker,
         };
         let (code, unwritten) = super::write_report(&parts);

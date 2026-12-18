@@ -16,6 +16,7 @@
 //! still listed in the report.
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use crate::config::TopsConfig;
 use crate::laws;
@@ -81,11 +82,15 @@ pub(crate) fn run(
     opts: Options,
     base_flag: Option<&str>,
 ) -> ExitCode {
+    let began = Instant::now();
     // A gate resolves `cargo metadata` afresh, once per project.
     laws::begin_gate();
     let plan = match plan::build(dir, cfg, opts.max_tier, base_flag) {
         Ok(plan) => plan,
-        Err(fault) => return report::fault(dir, Some(cfg), opts, None, &fault),
+        Err(fault) => {
+            let wall = began.elapsed().as_secs_f64();
+            return report::fault(dir, Some(cfg), opts, None, &fault, Some(wall));
+        }
     };
     // A report from an earlier gate must never read as this one's.
     report::clear(&plan.report);
@@ -93,8 +98,10 @@ pub(crate) fn run(
         "rust-tops gate: {} ({}) max-tier={}",
         cfg.crate_.name, cfg.crate_.class, opts.max_tier
     );
-    carry_out(dir, cfg, &plan, opts)
-        .unwrap_or_else(|fault| report::fault(dir, Some(cfg), opts, Some(&plan), &fault))
+    carry_out(dir, cfg, &plan, opts, began).unwrap_or_else(|fault| {
+        let wall = began.elapsed().as_secs_f64();
+        report::fault(dir, Some(cfg), opts, Some(&plan), &fault, Some(wall))
+    })
 }
 
 /// Run the plan's commands, judge what ran and write the report.
@@ -103,12 +110,21 @@ fn carry_out(
     cfg: &TopsConfig,
     plan: &plan::GatePlan<'_>,
     opts: Options,
+    began: Instant,
 ) -> Result<ExitCode, Fault> {
     report::announce_skipped(plan);
     drop_old_coverage(plan, opts.mode)?;
     let done = execute::run(dir, plan, opts.mode)?;
     let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
-    Ok(report::finish(dir, cfg, opts, plan, &done, &judged))
+    Ok(report::finish(
+        dir,
+        cfg,
+        opts,
+        plan,
+        &done,
+        &judged,
+        began.elapsed().as_secs_f64(),
+    ))
 }
 
 /// Before any command, a run with a coverage or crap layer removes the

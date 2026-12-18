@@ -13,6 +13,10 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Changed
+
+- `cargo tops gate` runs live `coverage` beside a sequential `static-lint` -> `doc` -> `security-advisory` lane with `std::thread::scope` when the coverage and ordinary Cargo target dirs are distinct, capturing raw lane output and replaying it in `rust-tops.yaml` protocol order; `crap` and `mutation` stay after the join, and equal target dirs, `--dry-run`, or a single active lane fall back to sequential execution. Pre-existing nextest JUnit evidence is cleared before coverage starts, and `report.json` gains the optional `wall_seconds` field (also printed as `wall: X.Xs`) with the protocol unchanged at 1.7.0. Timing results are recorded in [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md).
+
 ## [0.8.1] - 2026-12-17
 
 **Patch release on protocol 1.7.0.** Package `0.8.1` fixes mutation isolation, hardens workflow command parsing and baseline checks, modernizes the adoption record, and adds the rustup `<1.28.1` read-only preflight. No protocol change and no new external crates.
