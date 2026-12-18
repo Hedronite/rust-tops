@@ -1443,6 +1443,33 @@ fn enable_lanes(fixture: &Fixture) {
     .expect("write empty baseline");
 }
 
+fn assert_lane_report(fixture: &Fixture, stdout: &str, text: &str) {
+    for header in [
+        "==> [static-lint] cargo fmt",
+        "==> [doc] cargo test --doc",
+        "==> [coverage]",
+        "==> [security-advisory] cargo deny check advisories",
+    ] {
+        assert!(stdout.contains(header), "missing {header}: {text}");
+    }
+    let report = report(fixture);
+    assert!(
+        at(&report, "/wall_seconds")
+            .as_f64()
+            .is_some_and(|seconds| seconds >= 0.0),
+        "{report}"
+    );
+    assert!(text.contains("wall: "), "{text}");
+    for id in ["static-lint", "doc", "coverage", "security-advisory"] {
+        assert!(
+            at(layer(&report, id), "/tool_version")
+                .as_str()
+                .is_some_and(|version| !version.is_empty()),
+            "{id}: {report}"
+        );
+    }
+}
+
 #[test]
 fn coverage_and_static_lint_lanes_overlap_and_replay_in_protocol_order() {
     let fixture = fixture("lanes");
@@ -1456,14 +1483,7 @@ fn coverage_and_static_lint_lanes_overlap_and_replay_in_protocol_order() {
     assert!(marker.join("coverage-started").is_file());
     assert!(marker.join("fmt-started").is_file());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    for header in [
-        "==> [static-lint] cargo fmt",
-        "==> [doc] cargo test --doc",
-        "==> [coverage]",
-        "==> [security-advisory] cargo deny check advisories",
-    ] {
-        assert!(stdout.contains(header), "missing {header}: {text}");
-    }
+    assert_lane_report(&fixture, &stdout, &text);
     let static_pos = stdout.find("MARK-static-lint").expect("static-lint marker");
     let doc_pos = stdout.find("MARK-doc").expect("doc marker");
     let coverage_pos = stdout.find("MARK-coverage").expect("coverage marker");
@@ -1474,14 +1494,6 @@ fn coverage_and_static_lint_lanes_overlap_and_replay_in_protocol_order() {
         static_pos < doc_pos && doc_pos < coverage_pos && coverage_pos < security_pos,
         "{stdout}"
     );
-    let report = report(&fixture);
-    assert!(
-        at(&report, "/wall_seconds")
-            .as_f64()
-            .is_some_and(|seconds| seconds >= 0.0),
-        "{report}"
-    );
-    assert!(text.contains("wall: "), "{text}");
 }
 
 #[test]

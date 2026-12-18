@@ -1441,7 +1441,9 @@ mod tests {
         exit_meaning, isolate_worker_builds, run_mutants, run_step, version_ask, worker_build_args,
         Executed, Timing,
     };
+    use crate::config::Layer;
     use crate::facts::Outcome;
+    use crate::gate::plan::{Filters, GatePlan, TestCommands, Unit, What};
     use crate::steps::Step;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1678,6 +1680,10 @@ mod tests {
             .map_err(|fault| format!("{fault:#}"))
             .expect("capture files");
         capture.line("out").expect("write line");
+        {
+            let mut sink = super::Sink::Captured(&mut capture);
+            super::say(&mut sink, "missing line").expect("say line");
+        }
         let _handles = capture
             .stdio()
             .map_err(|fault| format!("{fault:#}"))
@@ -1685,11 +1691,79 @@ mod tests {
         let (stdout, stderr) = capture.into_paths();
         let mut bytes = Vec::new();
         assert!(super::replay_stream(&stdout, &mut bytes).is_ok());
-        assert_eq!(bytes, b"out\n");
+        assert_eq!(bytes, b"out\nmissing line\n");
         let mut errors = Vec::new();
         assert!(super::replay_stream(&stderr, &mut errors).is_ok());
         assert!(errors.is_empty());
         assert!(super::replay_stream(Path::new("/no/such/capture"), &mut bytes).is_err());
         assert!(super::UnitCapture::new(Path::new("/no/such/capture-dir"), 0).is_err());
+    }
+
+    fn layer(id: &'static str) -> &'static Layer {
+        Box::leak(Box::new(Layer {
+            id: id.to_string(),
+            enabled: true,
+            tier: Some(0),
+            runner: None,
+        }))
+    }
+
+    fn plan_with(units: Vec<Unit<'static>>) -> GatePlan<'static> {
+        GatePlan {
+            max_tier: 1,
+            enabled: Vec::new(),
+            above: Vec::new(),
+            disabled: Vec::new(),
+            laws_on: false,
+            report: PathBuf::from("/tmp/rust-tops"),
+            tests: TestCommands {
+                coverage_in_range: false,
+                coverage: Vec::new(),
+                unit: Vec::new(),
+                integration: Vec::new(),
+            },
+            filters: Filters::default(),
+            pins: Vec::new(),
+            pin_warnings: Vec::new(),
+            excuses: Vec::new(),
+            units,
+        }
+    }
+
+    fn one_unit(layer: &'static Layer, what: What) -> GatePlan<'static> {
+        plan_with(vec![Unit { layer, what }])
+    }
+
+    #[test]
+    fn lane_helpers_require_chain_coverage_and_lane_b() {
+        let coverage = layer("coverage");
+        let lint = layer("static-lint");
+        let chains = || What::Chains(Vec::new());
+        assert!(super::has_coverage(&one_unit(coverage, chains())));
+        assert!(!super::has_coverage(&one_unit(lint, chains())));
+        assert!(!super::has_coverage(&one_unit(coverage, What::NotRun)));
+        assert!(super::has_lane_b(&one_unit(lint, chains())));
+        assert!(!super::has_lane_b(&one_unit(coverage, chains())));
+        assert!(!super::has_lane_b(&one_unit(lint, What::NotRun)));
+    }
+
+    #[test]
+    fn clear_junit_evidence_ignores_non_coverage_and_reports_remove_errors() {
+        let scratch = super::super::tests::Scratch::new("junit-clear");
+        let root = scratch.0.as_path();
+        fs::create_dir_all(root.join(".config")).expect("mkdir .config");
+        fs::write(
+            root.join(".config/nextest.toml"),
+            "[profile.ci.junit]\npath = \"junit.xml\"\n",
+        )
+        .expect("write nextest config");
+        fs::create_dir_all(root.join("target/nextest/ci/junit.xml"))
+            .expect("make junit path a dir");
+        let coverage = layer("coverage");
+        let lint = layer("static-lint");
+        let coverage_plan = one_unit(coverage, What::Chains(Vec::new()));
+        assert!(super::clear_junit_evidence(root, &coverage_plan).is_err());
+        let lint_plan = one_unit(lint, What::Chains(Vec::new()));
+        assert!(super::clear_junit_evidence(root, &lint_plan).is_ok());
     }
 }
