@@ -10,8 +10,8 @@ This repository adopts the Rust-TOPS protocol from
 | Item | Value |
 | --- | --- |
 | Protocol version | `1.7.0` |
-| Spec | <https://github.com/Hedronite/rust-tops/blob/v0.8.1/PROTOCOL.md> |
-| cargo-tops | 0.8.1 (`cargo install cargo-tops --version 0.8.1 --locked`) |
+| Spec | <https://github.com/Hedronite/rust-tops/blob/v0.8.2/PROTOCOL.md> |
+| cargo-tops | 0.8.2 (`cargo install cargo-tops --version 0.8.2 --locked`) |
 
 ## Crates and thresholds
 
