@@ -1714,6 +1714,7 @@ mod tests {
             enabled: Vec::new(),
             above: Vec::new(),
             disabled: Vec::new(),
+            only: Vec::new(),
             laws_on: false,
             report: PathBuf::from("/tmp/rust-tops"),
             tests: TestCommands {

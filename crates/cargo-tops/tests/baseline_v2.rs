@@ -513,6 +513,63 @@ fn refresh_refuses_after_failing_gate_or_score_rise() {
 }
 
 #[test]
+fn partial_only_reports_are_refused_by_refresh_but_not_check() {
+    let f = fixture("only-partial", Layout::Single);
+    write_reports(&f, 100, &[("./src/a.rs", "alpha", 4.0)]);
+    let _ = tops(&f, &["gate"]);
+    let (out, text) = tops(&f, &["baseline", "--init"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    git(&f.repo, &["init", "-q", "-b", "main"]);
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-q", "-m", "baseline"]);
+
+    let (out, text) = tops(&f, &["gate", "--only", "coverage,crap"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let report: Value = serde_json::from_str(
+        &fs::read_to_string(f.repo.join("target/rust-tops/report.json")).expect("report"),
+    )
+    .expect("json");
+    assert_eq!(
+        report.get("only"),
+        Some(&json!(["coverage", "crap"])),
+        "{report}"
+    );
+    assert_eq!(
+        tops(&f, &["baseline", "--check"]).0.status.code(),
+        Some(0),
+        "check ignores the partial report"
+    );
+    let before = fs::read_to_string(f.repo.join("rust-tops-baseline.json")).expect("ledger");
+    let (out, text) = tops(&f, &["baseline"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("--only coverage, crap"), "{text}");
+    assert!(text.contains("without --only"), "{text}");
+    assert_eq!(
+        fs::read_to_string(f.repo.join("rust-tops-baseline.json")).expect("ledger"),
+        before
+    );
+}
+
+#[test]
+fn partial_only_gate_report_is_refused_by_baseline_init() {
+    let f = fixture("only-init-refuse", Layout::Single);
+    write_reports(&f, 100, &[("./src/a.rs", "alpha", 4.0)]);
+    let ledger = f.repo.join("rust-tops-baseline.json");
+    write_ledger_at(
+        &ledger,
+        &json!({"version": 2, "crate": "demo", "functions": {}}),
+    );
+    let (out, text) = tops(&f, &["gate", "--only", "coverage,crap"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    fs::remove_file(&ledger).expect("remove ledger");
+    let (out, text) = tops(&f, &["baseline", "--init"]);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("--only coverage, crap"), "{text}");
+    assert!(text.contains("without --only"), "{text}");
+    assert!(!ledger.exists());
+}
+
+#[test]
 fn check_rejects_under_cap_and_line_numbers() {
     let f = fixture("check-form", Layout::Single);
     git(&f.repo, &["init", "-q", "-b", "main"]);

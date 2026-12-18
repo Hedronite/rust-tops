@@ -13,6 +13,10 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Added
+
+- `cargo tops gate --only <LAYER>` (repeatable, comma-separated) runs just the selected layers, normalized to `rust-tops.yaml` order, with fail-closed exit 2 for unknown, disabled, above-`--max-tier`, or `crap`-without-`coverage` selections; `report.json` gains the optional `only` array and unselected enabled layers are marked `not-run` with detail `not selected by --only`. `cargo tops baseline --init` and baseline refresh refuse a partial `--only` report with exit 1 and name the selected layers, while `baseline --check` is unaffected. The schema stays protocol 1.7.0.
+
 ### Changed
 
 - `cargo tops gate` runs live `coverage` beside a sequential `static-lint` -> `doc` -> `security-advisory` lane with `std::thread::scope` when the coverage and ordinary Cargo target dirs are distinct, capturing raw lane output and replaying it in `rust-tops.yaml` protocol order; `crap` and `mutation` stay after the join, and equal target dirs, `--dry-run`, or a single active lane fall back to sequential execution. Pre-existing nextest JUnit evidence is cleared before coverage starts, and `report.json` gains the optional `wall_seconds` field (also printed as `wall: X.Xs`) with the protocol unchanged at 1.7.0. Timing results are recorded in [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md).

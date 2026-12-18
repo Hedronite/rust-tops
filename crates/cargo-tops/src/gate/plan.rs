@@ -340,6 +340,9 @@ pub(crate) struct GatePlan<'a> {
     pub(crate) above: Vec<&'a str>,
     /// Layers turned off: named, never run.
     pub(crate) disabled: Vec<&'a str>,
+    /// The `--only` layers selected, normalized to `rust-tops.yaml` order;
+    /// empty when the run selects every enabled layer in range.
+    pub(crate) only: Vec<String>,
     pub(crate) laws_on: bool,
     /// The coverage LCOV, CRAP report, mutation diff, laws report and
     /// `report.json` live here, as an absolute path.
@@ -407,6 +410,89 @@ fn in_range(cfg: &TopsConfig, max_tier: u8) -> Vec<&config::Layer> {
         .iter()
         .filter(|l| l.enabled && crate::tiers::tier_for(l) <= max_tier)
         .collect()
+}
+
+/// The distinct ids of an `--only` request, in the order given.
+fn wanted_ids(only: &[String]) -> Vec<&str> {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in only {
+        if !ids.contains(&id.as_str()) {
+            ids.push(id.as_str());
+        }
+    }
+    ids
+}
+
+/// Refuse an `--only` id that is unknown, disabled, or above `max_tier`.
+fn check_only(cfg: &TopsConfig, id: &str, max_tier: u8) -> Result<(), Fault> {
+    let Some(layer) = cfg.layers.iter().find(|layer| layer.id == id) else {
+        let available: Vec<&str> = cfg.layers.iter().map(|layer| layer.id.as_str()).collect();
+        return Err(Fault::config(anyhow!(
+            "unknown layer `{id}` in --only; available layers: {}",
+            available.join(", ")
+        )));
+    };
+    if !layer.enabled {
+        return Err(Fault::config(anyhow!(
+            "layer `{id}` is disabled (enabled: false) in rust-tops.yaml; cannot select it with --only"
+        )));
+    }
+    let tier = crate::tiers::tier_for(layer);
+    if tier > max_tier {
+        return Err(Fault::config(anyhow!(
+            "layer `{id}` is at tier {tier}, above --max-tier {max_tier}; cannot select it with --only"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse `--only crap` without `coverage`: `cargo crap` reads the LCOV that
+/// only the coverage layer writes.
+fn check_crap_needs_coverage(wanted: &[&str]) -> Result<(), Fault> {
+    if wanted.contains(&"crap") && !wanted.contains(&"coverage") {
+        return Err(Fault::config(anyhow!(
+            "--only crap requires coverage: crap reads lcov.info from coverage; include coverage or run without --only"
+        )));
+    }
+    Ok(())
+}
+
+/// The layers an `--only` request selects, validated and in `rust-tops.yaml`
+/// order.
+fn only_in_range<'a>(
+    cfg: &'a TopsConfig,
+    only: &[String],
+    max_tier: u8,
+) -> Result<Vec<&'a config::Layer>, Fault> {
+    let wanted = wanted_ids(only);
+    wanted
+        .iter()
+        .try_for_each(|id| check_only(cfg, id, max_tier))?;
+    check_crap_needs_coverage(&wanted)?;
+    Ok(cfg
+        .layers
+        .iter()
+        .filter(|layer| wanted.contains(&layer.id.as_str()))
+        .collect())
+}
+
+/// The layers a gate run selects: `--only` when given, else every enabled
+/// layer at or below `max_tier`.
+fn selected<'a>(
+    cfg: &'a TopsConfig,
+    max_tier: u8,
+    only: &[String],
+) -> Result<Vec<&'a config::Layer>, Fault> {
+    if !only.is_empty() {
+        return only_in_range(cfg, only, max_tier);
+    }
+    let enabled = in_range(cfg, max_tier);
+    if enabled.is_empty() {
+        return Err(Fault::config(anyhow!(
+            "no enabled layers at or below tier {max_tier}"
+        )));
+    }
+    Ok(enabled)
 }
 
 /// The ids of the layers `keep` selects.
@@ -513,13 +599,14 @@ pub(crate) fn build<'a>(
     cfg: &'a TopsConfig,
     max_tier: u8,
     base_flag: Option<&str>,
+    only: &[String],
 ) -> Result<GatePlan<'a>, Fault> {
-    let enabled = in_range(cfg, max_tier);
-    if enabled.is_empty() {
-        return Err(Fault::config(anyhow!(
-            "no enabled layers at or below tier {max_tier}"
-        )));
-    }
+    let enabled = selected(cfg, max_tier, only)?;
+    let only_ids = if only.is_empty() {
+        Vec::new()
+    } else {
+        enabled.iter().map(|layer| layer.id.clone()).collect()
+    };
     let report = report_dir(dir)?;
     let filters = Filters::of(&cfg.gates);
     let tests = TestCommands::new(&enabled, dir, cfg, &report, &filters);
@@ -534,6 +621,7 @@ pub(crate) fn build<'a>(
         above: ids(cfg, |l| l.enabled && crate::tiers::tier_for(l) > max_tier),
         // A layer turned off still shows in the run: it is not run, not omitted.
         disabled: ids(cfg, |l| !l.enabled),
+        only: only_ids,
         units,
         enabled,
         report,
@@ -758,6 +846,93 @@ mod tests {
         assert_eq!(filters.for_layer("integration"), None);
     }
 
+    fn only_cfg() -> crate::config::TopsConfig {
+        serde_saphyr::from_str(
+            r#"
+protocol: {id: rust-tops, version: "1.7.0"}
+crate: {name: demo, class: library-core}
+goals: {tests: "x", errors: "x", invariants: "x", performance: "x"}
+layers:
+  - {id: coverage, enabled: true, tier: 0, runner: x}
+  - {id: static-lint, enabled: true, tier: 0, runner: x}
+  - {id: unit, enabled: true, tier: 0, runner: x}
+  - {id: crap, enabled: true, tier: 0, runner: x}
+  - {id: fuzz, enabled: false, tier: 3, runner: x}
+  - {id: formal-kani, enabled: true, tier: 4, runner: x}
+gates: {coverage: {}, crap: {}, mutation: {unexplained_survivors_max: 0}}
+density: {}
+"#,
+        )
+        .expect("cfg")
+    }
+
+    fn selected_ids(cfg: &crate::config::TopsConfig, only: &[&str]) -> Vec<String> {
+        let requested: Vec<String> = only.iter().map(|id| (*id).to_string()).collect();
+        super::selected(cfg, 1, &requested)
+            .ok()
+            .expect("selected")
+            .into_iter()
+            .map(|layer| layer.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn only_deduplicates_and_normalizes_to_config_order() {
+        let cfg = only_cfg();
+        assert_eq!(
+            selected_ids(&cfg, &["crap", "coverage", "crap"]),
+            ["coverage", "crap"]
+        );
+        assert_eq!(
+            selected_ids(&cfg, &["unit", "static-lint", "unit"]),
+            ["static-lint", "unit"]
+        );
+        assert_eq!(
+            selected_ids(&cfg, &[]),
+            ["coverage", "static-lint", "unit", "crap"]
+        );
+        assert_eq!(
+            super::selected(&cfg, 4, &["formal-kani".to_string()])
+                .ok()
+                .expect("in range")
+                .iter()
+                .map(|layer| layer.id.as_str())
+                .collect::<Vec<_>>(),
+            ["formal-kani"]
+        );
+    }
+
+    #[test]
+    fn only_refuses_unknown_disabled_above_tier_and_crap_alone() {
+        let cfg = only_cfg();
+        let fault = |only: &[&str]| {
+            let requested: Vec<String> = only.iter().map(|id| (*id).to_string()).collect();
+            match super::selected(&cfg, 1, &requested) {
+                Err(fault) => fault,
+                Ok(_) => unreachable!("expected config fault"),
+            }
+        };
+        let unknown = fault(&["bogus"]);
+        assert!(unknown.config);
+        let msg = format!("{:#}", unknown.error);
+        assert!(msg.contains("unknown layer `bogus`"), "{msg}");
+        assert!(msg.contains("coverage, static-lint, unit, crap"), "{msg}");
+        let disabled = format!("{:#}", fault(&["fuzz"]).error);
+        assert!(disabled.contains("layer `fuzz` is disabled"), "{disabled}");
+        let above = format!("{:#}", fault(&["formal-kani"]).error);
+        assert!(
+            above.contains("layer `formal-kani` is at tier 4, above --max-tier 1"),
+            "{above}"
+        );
+        let crap = format!("{:#}", fault(&["crap"]).error);
+        assert!(
+            crap.contains(
+                "crap reads lcov.info from coverage; include coverage or run without --only"
+            ),
+            "{crap}"
+        );
+    }
+
     #[test]
     fn a_layer_with_no_unit_in_the_plan_has_no_commands() {
         let plan = GatePlan {
@@ -765,6 +940,7 @@ mod tests {
             enabled: Vec::new(),
             above: Vec::new(),
             disabled: Vec::new(),
+            only: Vec::new(),
             laws_on: false,
             report: PathBuf::new(),
             tests: TestCommands {

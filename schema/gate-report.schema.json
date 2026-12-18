@@ -32,6 +32,13 @@
       "type": "string"
     },
     "max_tier": { "type": "integer", "minimum": 0 },
+    "only": {
+      "description": "The layers selected by `cargo tops gate --only`, in rust-tops.yaml order; absent when every enabled layer in range was selected.",
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "dry_run": { "type": "boolean" },
     "wall_seconds": {
       "description": "Total gate wall time in seconds, from gate start to report finish.",

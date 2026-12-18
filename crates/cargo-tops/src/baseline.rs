@@ -690,7 +690,25 @@ fn read_report(report_dir: &Path) -> Result<Value> {
     serde_json::from_str(&raw).with_context(|| format!("parse {}", report_path.display()))
 }
 
+/// Refuse a report written by a partial `cargo tops gate --only` run: the
+/// debt ledger needs every enabled layer, so `--init` and refresh wait for a
+/// full gate.
+fn partial_report_refuse(report: &Value) -> Option<String> {
+    let only = report.get("only").and_then(Value::as_array)?;
+    if only.is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = only.iter().filter_map(Value::as_str).collect();
+    Some(format!(
+        "last gate was partial (--only {}); run a full `cargo tops gate` without --only first",
+        ids.join(", ")
+    ))
+}
+
 fn init_precheck(report: &Value) -> Result<(), String> {
+    if let Some(msg) = partial_report_refuse(report) {
+        return Err(msg);
+    }
     if report.get("dry_run").and_then(Value::as_bool) == Some(true) {
         return Err("last gate was a --dry-run; run `cargo tops gate` first".into());
     }
@@ -1020,6 +1038,10 @@ fn load_refresh_inputs(dir: &Path, cfg: &TopsConfig, out: &Path) -> Result<Refre
         return Ok(RefreshInput::Stop(ExitCode::from(1)));
     }
     let (report_dir, report) = artifact_report(dir)?;
+    if let Some(msg) = partial_report_refuse(&report) {
+        eprintln!("error: {msg}");
+        return Ok(RefreshInput::Stop(ExitCode::from(1)));
+    }
     if let Some(msg) = refresh_report_refuse(cfg, &report) {
         eprintln!("error: {msg}");
         return Ok(RefreshInput::Stop(ExitCode::from(1)));
@@ -2052,6 +2074,25 @@ mod tests {
             "crates/b/file.json"
         );
         assert!(!super::same_opt(Some(1.0), None));
+    }
+
+    #[test]
+    fn partial_report_only_array_is_refused_without_touching_check_reports() {
+        assert!(super::partial_report_refuse(&json!({"dry_run": false, "layers": []})).is_none());
+        assert!(super::partial_report_refuse(&json!({"only": []})).is_none());
+        let partial = json!({
+            "only": ["coverage", "crap"],
+            "dry_run": false,
+            "exit_code": 0,
+            "layers": []
+        });
+        let msg = super::partial_report_refuse(&partial).expect("partial");
+        assert!(msg.contains("--only coverage, crap"), "{msg}");
+        assert!(
+            msg.contains("full `cargo tops gate` without --only"),
+            "{msg}"
+        );
+        assert!(super::init_precheck(&partial).is_err());
     }
 
     #[test]

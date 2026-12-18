@@ -399,6 +399,21 @@ fn a_pass_exits_0_and_the_report_says_so() {
 }
 
 #[test]
+fn only_is_recorded_on_partial_reports_and_absent_on_full_ones() {
+    let fixture = fixture("only-field");
+    let (out, text) = gate(&fixture, &["--only", "static-lint", "--dry-run"], None);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert_eq!(
+        at(&report(&fixture), "/only"),
+        &json!(["static-lint"]),
+        "{text}"
+    );
+    let (out, text) = gate(&fixture, &["--dry-run"], None);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(report(&fixture).get("only").is_none(), "{text}");
+}
+
+#[test]
 fn a_failed_command_exits_1_and_names_the_layer() {
     let fixture = fixture("fail");
     let (out, text) = gate(&fixture, &[], Some("clippy"));

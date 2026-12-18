@@ -46,9 +46,11 @@ impl From<bool> for Mode {
 
 /// What `gate` was asked for.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Options {
+pub(crate) struct Options<'a> {
     pub(crate) max_tier: u8,
     pub(crate) mode: Mode,
+    /// `--only` layers, in the order given; empty runs every enabled layer in range.
+    pub(crate) only: &'a [String],
 }
 
 /// Why a gate could not reach a verdict from its commands.
@@ -79,13 +81,13 @@ impl Fault {
 pub(crate) fn run(
     dir: &Path,
     cfg: &TopsConfig,
-    opts: Options,
+    opts: Options<'_>,
     base_flag: Option<&str>,
 ) -> ExitCode {
     let began = Instant::now();
     // A gate resolves `cargo metadata` afresh, once per project.
     laws::begin_gate();
-    let plan = match plan::build(dir, cfg, opts.max_tier, base_flag) {
+    let plan = match plan::build(dir, cfg, opts.max_tier, base_flag, opts.only) {
         Ok(plan) => plan,
         Err(fault) => {
             let wall = began.elapsed().as_secs_f64();
@@ -109,7 +111,7 @@ fn carry_out(
     dir: &Path,
     cfg: &TopsConfig,
     plan: &plan::GatePlan<'_>,
-    opts: Options,
+    opts: Options<'_>,
     began: Instant,
 ) -> Result<ExitCode, Fault> {
     report::announce_skipped(plan);
@@ -143,7 +145,7 @@ fn drop_old_coverage(plan: &plan::GatePlan<'_>, mode: Mode) -> Result<(), Fault>
 
 /// The config could not be loaded or failed `check`: exit 2. The report is
 /// written when `dir` exists, so the target is known.
-pub(crate) fn config_error(dir: &Path, error: &anyhow::Error, opts: Options) -> ExitCode {
+pub(crate) fn config_error(dir: &Path, error: &anyhow::Error, opts: Options<'_>) -> ExitCode {
     laws::begin_gate();
     eprintln!("error: {error:#}");
     report::config_invalid(dir, error, opts)

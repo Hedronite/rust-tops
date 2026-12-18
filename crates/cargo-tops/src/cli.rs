@@ -206,6 +206,9 @@ Where more than one applies, 2 wins over 3, and 3 over 1.")]
         /// Only run layers at or below this tier (default 1)
         #[arg(long, default_value_t = 1)]
         max_tier: u8,
+        /// Run only these layers (repeatable, comma-separated); default runs every enabled layer at or below --max-tier
+        #[arg(long, value_name = "LAYER", value_delimiter = ',')]
+        only: Vec<String>,
         /// Print commands without running them
         #[arg(long)]
         dry_run: bool,
@@ -284,6 +287,23 @@ impl BaselineArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_only_accepts_repeated_and_comma_separated_layers_in_order() {
+        let parsed = Cli::try_parse_from([
+            "cargo-tops",
+            "gate",
+            "--only",
+            "crap,coverage",
+            "--only",
+            "unit",
+        ])
+        .expect("parse gate --only");
+        let Commands::Project(ProjectCommand::Gate { only, .. }) = parsed.command else {
+            unreachable!("expected gate command");
+        };
+        assert_eq!(only, ["crap", "coverage", "unit"]);
+    }
 
     #[test]
     fn baseline_check_keeps_its_base_ref() {

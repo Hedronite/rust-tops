@@ -128,6 +128,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
         ProjectCommand::Gate {
             path,
             max_tier,
+            only,
             dry_run,
             base,
         } => Ok(run_gate(
@@ -135,6 +136,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
             gate::Options {
                 max_tier,
                 mode: dry_run.into(),
+                only: &only,
             },
             base.as_deref(),
         )),
@@ -207,7 +209,7 @@ fn check_command(path: &Path) -> Result<ExitCode> {
 
 /// `cargo tops gate`: a config that does not load, or fails `check`, is exit
 /// 2 with a report; anything else is the gate's own verdict.
-fn run_gate(path: &Path, opts: gate::Options, base: Option<&str>) -> ExitCode {
+fn run_gate(path: &Path, opts: gate::Options<'_>, base: Option<&str>) -> ExitCode {
     match load_config(path).and_then(|cfg| check(&cfg).map(|()| cfg)) {
         Ok(cfg) => gate::run(path, &cfg, opts, base),
         Err(err) => gate::config_error(path, &err, opts),
