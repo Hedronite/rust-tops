@@ -1308,11 +1308,70 @@ fn a_root_file_under_the_other_name_its_tool_reads_is_kept() {
 /// A `rustup` that lists the components installed, minus those named in
 /// `$HOME/missing-component`.
 const RUSTUP_STUB: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "rustup 1.29.4 (stub)"; exit 0; fi
 [ "$*" = "component list --installed" ] || exit 1
 for c in cargo clippy rustfmt rust-std rustc llvm-tools; do
   grep -qx "$c" "$HOME/missing-component" 2>/dev/null || echo "$c-aarch64-apple-darwin"
 done
 "#;
+
+/// `rustup` before 1.28.1: it ignores `RUSTUP_AUTO_INSTALL=0`; a proxy called
+/// for a missing toolchain writes `$HOME/download-sentinel`.
+const OLD_RUSTUP_STUB: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "rustup 1.26.0 (stub)"; exit 0; fi
+if [ "$1 $2" = "toolchain list" ]; then echo "1.99.1-aarch64-apple-darwin (default)"; exit 0; fi
+echo "old rustup proxy $*" >> "$HOME/download-sentinel"
+exit 1
+"#;
+
+fn stub_old_rustup(fixture: &Fixture) {
+    fixture.stub("rustup", OLD_RUSTUP_STUB);
+    fixture.stub(
+        "rustc",
+        &RUSTC_STUB.replace(
+            "case $channel in",
+            "if [ \"$channel\" = \"1.80.0\" ]; then : > \"$HOME/download-sentinel\"; fi\ncase $channel in",
+        ),
+    );
+    fixture.stub(
+        "cargo",
+        &CARGO_STUB.replace(
+            "here=${0%/bin/cargo}",
+            "here=${0%/bin/cargo}\nif [ \"${RUSTUP_TOOLCHAIN:-}\" = \"1.80.0\" ]; then : > \"$HOME/download-sentinel\"; fi",
+        ),
+    );
+}
+
+#[test]
+fn an_old_rustup_refuses_missing_toolchains_before_any_proxy_runs() {
+    let fixture = Fixture::new("old-rustup");
+    let root = fixture
+        .read("Cargo.toml")
+        .replace("rust-version = \"1.89\"", "rust-version = \"1.80\"");
+    fixture.write("Cargo.toml", &root);
+    fixture.git(&["commit", "-qam", "msrv 1.80"]);
+    stub_old_rustup(&fixture);
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    for want in [
+        "would stop: rustc: the adoption needs 1.80.0",
+        "rustup 1.26.0",
+        "rustup 1.28.1+",
+        "rustup toolchain install 1.80.0",
+    ] {
+        assert!(out.contains(want), "{want}: {out}{err}");
+    }
+    assert!(!fixture.base.join("home/download-sentinel").exists());
+    let (code, out, err) = fixture.adopt(&["--yes", "--owner", "me"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains("1.80.0") && err.contains("rustup 1.28.1+"),
+        "{err}"
+    );
+    assert_eq!(fixture.tree(), before);
+    assert!(!fixture.base.join("home/download-sentinel").exists());
+}
 
 #[test]
 fn the_toolchain_written_is_the_exact_one_the_lock_pins_with_its_components() {
@@ -1763,4 +1822,186 @@ fn a_kept_file_naming_an_absent_toolchain_installs_nothing() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(!out.contains("would stop: rustc:"), "{out}");
     assert_eq!(fs::read_dir(real.toolchains()).expect("list").count(), 2);
+}
+
+fn library_member(name: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.89\"\n\n[lints]\nworkspace = true\n"
+    )
+}
+
+const CLIPPY_ALL_TESTS: &str = "mod tests {\n    proptest! {\n        #[test]\n        fn rp_one(x in 0..9u8) {}\n        #[test]\n        fn rp_two(x in 0..9u8) {}\n    }\n    #[test]\n    fn plain() {}\n}\n";
+
+fn two_virtual_members(name: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    fs::remove_dir_all(fixture.root.join("crates")).expect("remove crates");
+    let root = "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2021\"\nrust-version = \"1.89\"\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+    fixture.write("Cargo.toml", root);
+    for member in ["a", "b"] {
+        fixture.write(&format!("{member}/Cargo.toml"), &library_member(member));
+        fixture.write(&format!("{member}/src/lib.rs"), CLIPPY_ALL_TESTS);
+    }
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["commit", "-qm", "two libraries"]);
+    fixture.listing(&["tests::rp_one", "tests::rp_two", "tests::plain"]);
+    fixture
+}
+
+fn run_printed(fixture: &Fixture, args: &[&str]) -> Output {
+    let search = std::env::join_paths([
+        fixture.base.join("bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ])
+    .expect("PATH");
+    Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .env("PATH", search)
+        .env("HOME", fixture.base.join("home"))
+        .env("REAL_CARGO", env!("CARGO"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", &fixture.base)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CI")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTUP_AUTO_INSTALL")
+        .arg("tops")
+        .args(args)
+        .current_dir(&fixture.root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn cargo-tops")
+}
+
+fn run_printed_ok(fixture: &Fixture, commands: &[&[&str]]) {
+    for args in commands {
+        let out = run_printed(fixture, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+fn assert_record_exemptions(fixture: &Fixture, record: &str) {
+    for member in ["a", "b"] {
+        let doc: Value = serde_saphyr::from_str(&fixture.read(&format!("{member}/rust-tops.yaml")))
+            .expect("member yaml");
+        let exemptions = doc
+            .get("exemptions")
+            .and_then(Value::as_array)
+            .expect("exemptions");
+        assert!(
+            exemptions
+                .iter()
+                .any(|entry| entry.get("layer").and_then(Value::as_str) == Some("acceptance")),
+            "{member}: {exemptions:?}"
+        );
+        for entry in exemptions {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("");
+            let symbol = entry.get("symbol").and_then(Value::as_str).unwrap_or("-");
+            let want = format!(
+                "| `{member}/{}` | {symbol} | `{}` | {} | {} | `{}` |",
+                text("path"),
+                text("layer"),
+                text("reason"),
+                text("owner"),
+                text("expires")
+            );
+            assert!(record.contains(&want), "{want}\n{record}");
+        }
+    }
+}
+
+#[test]
+fn a_virtual_workspace_record_names_each_member_ledger_exemption_and_command() {
+    let fixture = two_virtual_members("guide-virtual");
+    fixture.written(&["--yes", "--owner", "fixture", "--expires", "2099-01-01"]);
+    let record = fixture.read("RUST-TOPS.md");
+    assert!(!record.contains("crap-baseline"), "{record}");
+    for want in [
+        "cargo tops check --path a",
+        "cargo tops gate --max-tier 1 --path a",
+        "cargo tops check --path b",
+        "cargo tops gate --max-tier 1 --path b",
+        "Baseline: `a/rust-tops-baseline.json`",
+        "Baseline: `b/rust-tops-baseline.json`",
+        "cargo tops baseline --path a",
+        "cargo tops baseline --check --base origin/main --path b",
+    ] {
+        assert!(record.contains(want), "{want}\n{record}");
+    }
+    assert_record_exemptions(&fixture, &record);
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    for ledger in ["a/rust-tops-baseline.json", "b/rust-tops-baseline.json"] {
+        assert!(fixture.root.join(ledger).is_file(), "{ledger} missing");
+    }
+    run_printed_ok(
+        &fixture,
+        &[
+            &["check", "--path", "a"],
+            &["gate", "--max-tier", "1", "--path", "a"],
+            &["check", "--path", "b"],
+            &["gate", "--max-tier", "1", "--path", "b"],
+        ],
+    );
+}
+
+#[test]
+fn a_root_package_and_nested_member_keep_bare_root_commands() {
+    let fixture = Fixture::new("guide-root-package");
+    fs::remove_dir_all(fixture.root.join("crates")).expect("remove crates");
+    let root = "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.89\"\n\n[workspace]\nresolver = \"2\"\nmembers = [\"nested\"]\n\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+    fixture.write("Cargo.toml", root);
+    fixture.write("src/lib.rs", CLIPPY_ALL_TESTS);
+    fixture.write("nested/Cargo.toml", &library_member("nested"));
+    fixture.write("nested/src/lib.rs", CLIPPY_ALL_TESTS);
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["commit", "-qm", "root and nested"]);
+    fixture.listing(&["tests::rp_one", "tests::rp_two", "tests::plain"]);
+    fixture.written(&["--yes", "--owner", "fixture"]);
+    let record = fixture.read("RUST-TOPS.md");
+    for want in [
+        "\ncargo tops check\n",
+        "\ncargo tops gate --max-tier 1\n",
+        "cargo tops check --path nested",
+        "cargo tops gate --max-tier 1 --path nested",
+        "Baseline: `rust-tops-baseline.json`",
+        "Baseline: `nested/rust-tops-baseline.json`",
+        "cargo tops baseline\n",
+        "cargo tops baseline --check --base origin/main\n",
+        "cargo tops baseline --path nested",
+        "cargo tops baseline --check --base origin/main --path nested",
+    ] {
+        assert!(record.contains(want), "{want}\n{record}");
+    }
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    run_printed_ok(
+        &fixture,
+        &[
+            &["check"],
+            &["gate", "--max-tier", "1"],
+            &["check", "--path", "nested"],
+            &["gate", "--max-tier", "1", "--path", "nested"],
+        ],
+    );
+}
+
+#[test]
+fn a_hand_maintained_record_is_kept_and_resume_never_rewrites_it() {
+    let fixture = Fixture::new("guide-hand-record");
+    fixture.write("RUST-TOPS.md", "# Hand maintained record\n");
+    let out = fixture.written(&["--yes"]);
+    assert!(out.contains("kept existing RUST-TOPS.md"), "{out}");
+    assert_eq!(fixture.read("RUST-TOPS.md"), "# Hand maintained record\n");
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(fixture.read("RUST-TOPS.md"), "# Hand maintained record\n");
 }

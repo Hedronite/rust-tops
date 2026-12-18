@@ -158,6 +158,7 @@ impl Scratch {
             .env("HOME", &self.root)
             .env("RUSTUP_HOME", self.root.join("rustup"))
             .env("RUSTUP_AUTO_INSTALL", "1")
+            .env_remove("RUSTUP_TOOLCHAIN")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root);
         tops
@@ -831,6 +832,93 @@ if [ \"$RUSTUP_AUTO_INSTALL\" != 0 ]; then : > \"$RUSTUP_HOME/partial\"; echo 'r
 echo \"error: toolchain '1.97.0' is not installed\" >&2
 exit 1
 ";
+
+/// `rustup` before 1.28.1, ignoring `RUSTUP_AUTO_INSTALL=0`.
+const OLD_RUSTUP: &str = "#!/bin/sh
+if [ \"$1\" = --version ]; then echo 'rustup 1.26.0 (stub)'; exit 0; fi
+if [ \"$1 $2\" = 'toolchain list' ]; then echo '1.99.1-aarch64-apple-darwin (default)'; exit 0; fi
+exit 1
+";
+
+/// `rustup` from 1.28.1 on: the preflight needs only `--version`.
+const MODERN_RUSTUP: &str = "#!/bin/sh
+if [ \"$1\" = --version ]; then echo 'rustup 1.28.1 (stub)'; exit 0; fi
+echo \"$*\" >> \"$HOME/rustup-other\"
+exit 1
+";
+
+#[test]
+fn a_modern_rustup_is_allowed_and_the_proxy_never_installs() {
+    let repo = Scratch::clean("modern-rustup");
+    repo.script("rustup", MODERN_RUSTUP);
+    repo.script("rustc", ABSENT_PROXY);
+    repo.script("cargo", ABSENT_PROXY);
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.97.0\"\n");
+    repo.lock("rustc = \"1.97.0\"\n");
+    fs::create_dir(repo.root.join("rustup")).expect("mkdir");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    let said = findings(&doc).join("\n");
+    assert!(said.contains("`rustc --version` exited 1"), "{said}");
+    assert!(!said.contains("rustup 1.28.1"), "{said}");
+    assert!(!repo.root.join("rustup-other").exists());
+    assert!(!repo.root.join("rustup/partial").exists());
+}
+
+fn old_rustup_repo(name: &str) -> Scratch {
+    let repo = Scratch::clean(name);
+    repo.script("rustup", OLD_RUSTUP);
+    repo.script(
+        "rustc",
+        "#!/bin/sh\n: > \"$HOME/download-sentinel\"\necho 'rustc 1.97.0'\n",
+    );
+    repo.script(
+        "cargo",
+        "#!/bin/sh\n: > \"$HOME/download-sentinel\"\nexit 1\n",
+    );
+    repo
+}
+
+#[test]
+fn an_old_rustup_reports_the_missing_toolchain_without_running_a_proxy() {
+    let repo = old_rustup_repo("old-rustup");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.97.0\"\n");
+    repo.lock("rustc = \"1.97.0\"\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 3, "{doc}");
+    let said = findings(&doc).join("\n");
+    for want in [
+        "1.97.0",
+        "rustup 1.26.0",
+        "rustup 1.28.1+",
+        "rustup toolchain install 1.97.0",
+    ] {
+        assert!(said.contains(want), "{want}: {doc}");
+    }
+    assert!(!repo.root.join("download-sentinel").exists());
+}
+
+#[test]
+fn an_ambient_rustup_toolchain_is_guarded_too() {
+    let repo = old_rustup_repo("ambient-rustup");
+    repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
+    repo.lock("rustc = \"1.99.1\"\n");
+    let out = repo
+        .tops()
+        .env("RUSTUP_TOOLCHAIN", "1.80.0")
+        .args(["doctor", "--path"])
+        .arg(repo.repo())
+        .arg("--json")
+        .output()
+        .expect("spawn cargo-tops doctor");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    let said = findings(&doc).join("\n");
+    for want in ["1.80.0", "rustup 1.26.0", "rustup 1.28.1+"] {
+        assert!(said.contains(want), "{want}: {doc}");
+    }
+    assert!(!repo.root.join("download-sentinel").exists());
+}
 
 #[test]
 fn a_toolchain_the_host_lacks_is_reported_and_nothing_is_installed() {

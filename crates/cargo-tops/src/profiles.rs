@@ -58,7 +58,7 @@ pub(crate) const RUST_TOPS_MD: &str = include_str!("../templates/drop-in/RUST-TO
 
 /// Each `{{mark}}` in [`RUST_TOPS_MD`], the instance key that fills it, and
 /// the text for an instance that has no such key.
-const RECORD_MARKS: [(&str, &str, &str); 10] = [
+const RECORD_MARKS: [(&str, &str, &str); 9] = [
     ("{{protocol}}", "/protocol/version", "not set"),
     ("{{crate}}", "/crate/name", "not set"),
     ("{{class}}", "/crate/class", "not set"),
@@ -75,37 +75,68 @@ const RECORD_MARKS: [(&str, &str, &str); 10] = [
     ),
     ("{{agent}}", "/gates/crap/threshold_agent", "per package"),
     ("{{human}}", "/gates/crap/threshold_human", "per package"),
-    (
-        "{{baseline}}",
-        "/gates/crap/baseline",
-        "`crap-baseline.json` in the Cargo target directory (the default; not tracked)",
-    ),
     ("{{cargo_tops}}", "", env!("CARGO_PKG_VERSION")),
 ];
+
+const BASELINE_PROSE: &str = "The debt ledger compares each production function with its ledger. \
+Without it, every function is judged as new. To refresh a ledger, run the gate, then `cargo tops \
+baseline`, and commit the result with the change that moved the scores. Refresh it to record code \
+that got better or code that is new and under the threshold. Never refresh it to let a score \
+rise. In a pull request run `cargo tops baseline --check --base origin/main`; a deliberate rise \
+needs a `regressions` record naming the key, from, to, reason, owner and date (PROTOCOL.md §16.2).";
+
+const SINGLE_COMMANDS: &str = "cargo tops check\ncargo tops gate --max-tier 1";
+
+fn record_doc(yaml: &str) -> serde_json::Value {
+    crate::facts::parse_yaml(yaml).unwrap_or_default()
+}
+
+fn record_baseline(doc: &serde_json::Value) -> Option<String> {
+    doc.pointer("/baseline")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            doc.pointer("/enforce")
+                .map(|_| "rust-tops-baseline.json".to_string())
+        })
+        .or_else(|| {
+            doc.pointer("/gates/crap/baseline")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+}
 
 /// `RUST-TOPS.md` for the instance `yaml`: [`RUST_TOPS_MD`] with every mark
 /// filled from that instance and this cargo-tops version.
 pub(crate) fn adoption_record(yaml: &str) -> String {
-    let doc = crate::facts::parse_yaml(yaml).unwrap_or_default();
-    let baseline = doc
-        .pointer("/baseline")
-        .and_then(serde_json::Value::as_str)
-        .map(|s| format!("`{s}`"))
-        .or_else(|| {
-            doc.pointer("/enforce")
-                .map(|_| "`rust-tops-baseline.json`".to_string())
-        });
-    RECORD_MARKS
-        .iter()
-        .fold(RUST_TOPS_MD.to_string(), |text, (mark, pointer, absent)| {
-            if *mark == "{{baseline}}" {
-                if let Some(val) = &baseline {
-                    return text.replace(mark, val);
-                }
-            }
-            let value = doc.pointer(pointer).filter(|_| !pointer.is_empty());
-            text.replace(mark, &record_value(value, absent))
-        })
+    let doc = record_doc(yaml);
+    let baselines = vec![(String::new(), record_baseline(&doc))];
+    let mut rows = Vec::new();
+    collect_exemptions("", &doc, &mut rows);
+    fill_record(
+        &doc,
+        SINGLE_COMMANDS,
+        &baseline_section(&baselines),
+        &exemptions_text(&rows),
+    )
+}
+
+fn fill_record(
+    doc: &serde_json::Value,
+    commands: &str,
+    baseline_section: &str,
+    exemptions: &str,
+) -> String {
+    let text =
+        RECORD_MARKS
+            .iter()
+            .fold(RUST_TOPS_MD.to_string(), |text, (mark, pointer, absent)| {
+                let value = doc.pointer(pointer).filter(|_| !pointer.is_empty());
+                text.replace(mark, &record_value(value, absent))
+            });
+    text.replace("{{commands}}", commands)
+        .replace("{{baseline_section}}", baseline_section)
+        .replace("{{exemptions_section}}", exemptions)
 }
 
 fn record_value(value: Option<&serde_json::Value>, absent: &str) -> String {
@@ -229,6 +260,133 @@ pub(crate) fn with_every_tier_0_and_1_on(yaml: &str) -> String {
 /// The instance cell of the record's one row.
 const OWN_CELL: &str = "| `rust-tops.yaml` |";
 
+/// The member directory named by an instance path, or empty for a root package.
+fn member_dir(instance: &str) -> &str {
+    instance.strip_suffix("/rust-tops.yaml").unwrap_or("")
+}
+
+fn path_suffix(dir: &str) -> String {
+    if dir.is_empty() {
+        String::new()
+    } else {
+        format!(" --path {dir}")
+    }
+}
+
+fn commands_section(members: &[(String, String, String, String)]) -> String {
+    members
+        .iter()
+        .flat_map(|(_, at, _, _)| {
+            let suffix = path_suffix(member_dir(at));
+            [
+                format!("cargo tops check{suffix}"),
+                format!("cargo tops gate --max-tier 1{suffix}"),
+            ]
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn baseline_section(entries: &[(String, Option<String>)]) -> String {
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|(dir, path)| match path {
+            Some(path) if dir.is_empty() => format!("Baseline: `{path}`"),
+            Some(path) => format!("Baseline: `{dir}/{path}`"),
+            None => "Baseline: not set".to_string(),
+        })
+        .collect();
+    let commands: Vec<String> = entries
+        .iter()
+        .flat_map(|(dir, _)| {
+            let suffix = path_suffix(dir);
+            [
+                format!("cargo tops baseline{suffix}"),
+                format!("cargo tops baseline --check --base origin/main{suffix}"),
+            ]
+        })
+        .collect();
+    format!(
+        "{}\n\n{BASELINE_PROSE}\n\n```sh\n{}\n```",
+        lines.join("\n"),
+        commands.join("\n")
+    )
+}
+
+fn text_field<'a>(entry: &'a serde_json::Value, key: &str) -> &'a str {
+    entry
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+}
+
+fn md_cell(text: &str) -> String {
+    text.replace('|', "\\|").replace('\n', " ")
+}
+
+fn exemption_live(entry: &serde_json::Value) -> bool {
+    let expires = text_field(entry, "expires");
+    crate::expiry::valid_expiry(expires) && expires > crate::exemptions::today().as_str()
+}
+
+fn exemption_row(dir: &str, entry: &serde_json::Value) -> String {
+    let path = text_field(entry, "path");
+    let named = if dir.is_empty() {
+        path.to_string()
+    } else {
+        format!("{dir}/{path}")
+    };
+    let symbol = text_field(entry, "symbol");
+    let symbol = if symbol.is_empty() { "-" } else { symbol };
+    format!(
+        "| `{}` | {} | `{}` | {} | {} | `{}` |",
+        md_cell(&named),
+        md_cell(symbol),
+        md_cell(text_field(entry, "layer")),
+        md_cell(text_field(entry, "reason")),
+        md_cell(text_field(entry, "owner")),
+        md_cell(text_field(entry, "expires")),
+    )
+}
+
+fn collect_exemptions(dir: &str, doc: &serde_json::Value, rows: &mut Vec<String>) {
+    let Some(list) = doc.get("exemptions").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for entry in list {
+        if exemption_live(entry) {
+            rows.push(exemption_row(dir, entry));
+        }
+    }
+}
+
+fn exemptions_text(rows: &[String]) -> String {
+    if rows.is_empty() {
+        "\nNone.".to_string()
+    } else {
+        rows.join("\n")
+    }
+}
+
+fn exemption_section(members: &[(String, String, String, String)]) -> String {
+    let mut rows = Vec::new();
+    for (_, at, yaml, _) in members {
+        let doc = record_doc(yaml);
+        collect_exemptions(member_dir(at), &doc, &mut rows);
+    }
+    exemptions_text(&rows)
+}
+
+fn baseline_entries(members: &[(String, String, String, String)]) -> Vec<(String, Option<String>)> {
+    members
+        .iter()
+        .map(|(_, at, yaml, _)| {
+            let doc = record_doc(yaml);
+            (member_dir(at).to_string(), record_baseline(&doc))
+        })
+        .collect()
+}
+
 /// The one record at a workspace root, from `(name, instance path, instance,
 /// reason)` of each member: [`adoption_record`] with a row for each, and why
 /// each has its class.
@@ -241,7 +399,13 @@ pub(crate) fn adoption_record_for(members: &[(String, String, String, String)]) 
             .to_string()
     };
     let first = members.first().map_or("", |(_, _, yaml, _)| yaml);
-    let record = adoption_record(first);
+    let doc = record_doc(first);
+    let record = fill_record(
+        &doc,
+        &commands_section(members),
+        &baseline_section(&baseline_entries(members)),
+        &exemption_section(members),
+    );
     let rows: Vec<String> = members
         .iter()
         .map(|(_, at, yaml, _)| {
@@ -597,6 +761,134 @@ mod tests {
         let tracked = "gates:\n  crap:\n    baseline: ci/crap.json\n";
         assert!(super::adoption_record(tracked).contains("Baseline: `ci/crap.json`"));
         assert!(super::adoption_record("[not yaml").contains("| Protocol version | not set |"));
+        assert!(core.contains("cargo tops baseline --check --base origin/main"));
+        assert!(core.contains("cargo tops baseline\n"));
+        assert!(core.contains("`regressions` record"));
+        assert!(!core.contains("crap-baseline"), "{core}");
+        let unset = super::adoption_record("protocol:\n  version: \"1.0.0\"\n");
+        assert!(unset.contains("Baseline: not set"), "{unset}");
+    }
+
+    fn member_record(name: &str, baseline: Option<&str>, exemptions: &str) -> String {
+        let baseline = baseline.map_or(String::new(), |path| format!("baseline: \"{path}\"\n"));
+        let exemptions = if exemptions.is_empty() {
+            "exemptions: []\n".to_string()
+        } else {
+            format!("exemptions:\n{exemptions}")
+        };
+        format!(
+            "protocol:\n  version: \"1.7.0\"\ncrate:\n  name: {name}\n  class: library-core\nenforce: ratchet\n{baseline}{exemptions}gates:\n  coverage:\n    line_min_pct: 90\n    region_min_pct: 85\n    per_file_line_min_pct: 90\n  crap:\n    threshold_agent: 6\n    threshold_human: 4\n"
+        )
+    }
+
+    #[test]
+    fn workspace_record_renders_member_commands_baselines_and_exemptions() {
+        let a = member_record(
+            "a",
+            None,
+            "  - path: \"**\"\n    layer: acceptance\n    reason: \"no | journey\"\n    owner: fixture\n    expires: \"2099-01-01\"\n  - path: \"**\"\n    layer: property\n    reason: \"bad date\"\n    owner: old\n    expires: \"soon\"\n  - path: \"**\"\n    layer: acceptance\n    reason: \"expired\"\n    owner: old\n    expires: \"2000-01-01\"\n",
+        );
+        let b = member_record(
+            "b",
+            Some("debt/custom.json"),
+            "  - path: \"src/lib.rs\"\n    symbol: main\n    layer: crap\n    reason: \"cli\"\n    owner: fixture\n    expires: \"2099-01-01\"\n",
+        );
+        let members = vec![
+            (
+                "a".to_string(),
+                "a/rust-tops.yaml".to_string(),
+                a,
+                "reason a".to_string(),
+            ),
+            (
+                "b".to_string(),
+                "b/rust-tops.yaml".to_string(),
+                b,
+                "reason b".to_string(),
+            ),
+        ];
+        let record = super::adoption_record_for(&members);
+        for want in [
+            "```sh\ncargo tops check --path a\ncargo tops gate --max-tier 1 --path a\ncargo tops check --path b\ncargo tops gate --max-tier 1 --path b\n```",
+            "Baseline: `a/rust-tops-baseline.json`",
+            "Baseline: `b/debt/custom.json`",
+            "cargo tops baseline --path a",
+            "cargo tops baseline --check --base origin/main --path a",
+            "cargo tops baseline --path b",
+            "cargo tops baseline --check --base origin/main --path b",
+            "| `a/**` | - | `acceptance` | no \\| journey | fixture | `2099-01-01` |",
+            "| `b/src/lib.rs` | main | `crap` | cli | fixture | `2099-01-01` |",
+            "- `a`: reason a.",
+        ] {
+            assert!(record.contains(want), "{want}\n{record}");
+        }
+        assert!(!record.contains("crap-baseline"), "{record}");
+        assert!(!record.contains("bad date"), "{record}");
+        assert!(!record.contains("`expired`"), "{record}");
+        assert!(!record.contains("| `a/**` | - | `property`"), "{record}");
+    }
+
+    #[test]
+    fn workspace_record_keeps_bare_root_commands_and_none_for_no_exemptions() {
+        let root = member_record("root", None, "");
+        let nested = member_record("nested", None, "");
+        let members = vec![
+            (
+                "root".to_string(),
+                "rust-tops.yaml".to_string(),
+                root,
+                "root reason".to_string(),
+            ),
+            (
+                "nested".to_string(),
+                "nested/rust-tops.yaml".to_string(),
+                nested,
+                "nested reason".to_string(),
+            ),
+        ];
+        let record = super::adoption_record_for(&members);
+        for want in [
+            "```sh\ncargo tops check\ncargo tops gate --max-tier 1\ncargo tops check --path nested\ncargo tops gate --max-tier 1 --path nested\n```",
+            "Baseline: `rust-tops-baseline.json`",
+            "Baseline: `nested/rust-tops-baseline.json`",
+            "cargo tops baseline\ncargo tops baseline --check --base origin/main\ncargo tops baseline --path nested\ncargo tops baseline --check --base origin/main --path nested",
+            "\nNone.",
+        ] {
+            assert!(record.contains(want), "{want}\n{record}");
+        }
+    }
+
+    #[test]
+    fn record_helpers_cover_empty_symbol_and_escaped_cells() {
+        let entry = serde_json::json!({
+            "path": "**", "layer": "acceptance", "reason": "a |\nb",
+            "owner": "o", "expires": "2099-01-01"
+        });
+        assert_eq!(
+            super::exemption_row("", &entry),
+            "| `**` | - | `acceptance` | a \\| b | o | `2099-01-01` |"
+        );
+        assert!(super::exemption_live(&entry));
+        assert!(!super::exemption_live(
+            &serde_json::json!({"expires": "not-a-day"})
+        ));
+        assert!(!super::exemption_live(&serde_json::json!({})));
+        assert!(!super::exemption_live(
+            &serde_json::json!({"expires": crate::exemptions::today()})
+        ));
+        assert!(super::exemption_row("a", &entry).starts_with("| `a/**` |"));
+        assert_eq!(super::record_baseline(&serde_json::json!({})), None);
+        let with_ex = member_record(
+            "solo",
+            None,
+            "  - path: \"**\"\n    layer: acceptance\n    reason: \"r\"\n    owner: o\n    expires: \"2099-01-01\"\n",
+        );
+        let solo = super::adoption_record(&with_ex);
+        assert!(
+            solo.contains("| `**` | - | `acceptance` | r | o | `2099-01-01` |"),
+            "{solo}"
+        );
+        assert!(!solo.contains("None."), "{solo}");
     }
 
     #[test]

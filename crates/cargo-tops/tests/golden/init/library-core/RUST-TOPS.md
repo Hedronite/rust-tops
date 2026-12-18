@@ -23,6 +23,8 @@ One row per `rust-tops.yaml`. The numbers are that file's `gates`.
 
 ## Run the gate locally
 
+Run from the repository root:
+
 ```sh
 cargo tops check
 cargo tops gate --max-tier 1
@@ -36,11 +38,12 @@ CRAP rises (PROTOCOL.md §2.1, §7.5, §16).
 
 Baseline: `rust-tops-baseline.json`
 
-The crap layer compares each production function with this file. Without it,
-every function is judged as new. To refresh it, run the gate, then
-`cargo tops crap-baseline`, and commit the result with the change that moved
-the scores. Refresh it to record code that got better or code that is new
-and under the threshold. Never refresh it to let a score rise.
+The debt ledger compares each production function with its ledger. Without it, every function is judged as new. To refresh a ledger, run the gate, then `cargo tops baseline`, and commit the result with the change that moved the scores. Refresh it to record code that got better or code that is new and under the threshold. Never refresh it to let a score rise. In a pull request run `cargo tops baseline --check --base origin/main`; a deliberate rise needs a `regressions` record naming the key, from, to, reason, owner and date (PROTOCOL.md §16.2).
+
+```sh
+cargo tops baseline
+cargo tops baseline --check --base origin/main
+```
 
 ## Exemptions in force
 

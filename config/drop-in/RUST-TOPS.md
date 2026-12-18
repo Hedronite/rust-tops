@@ -23,9 +23,10 @@ One row per `rust-tops.yaml`. The numbers are that file's `gates`.
 
 ## Run the gate locally
 
+Run from the repository root:
+
 ```sh
-cargo tops check
-cargo tops gate --max-tier 1
+{{commands}}
 ```
 
 The gate fails when coverage is under a floor above, when a new production
@@ -34,13 +35,7 @@ CRAP rises (PROTOCOL.md §2.1, §7.5, §16).
 
 ## CRAP baseline
 
-Baseline: {{baseline}}
-
-The crap layer compares each production function with this file. Without it,
-every function is judged as new. To refresh it, run the gate, then
-`cargo tops crap-baseline`, and commit the result with the change that moved
-the scores. Refresh it to record code that got better or code that is new
-and under the threshold. Never refresh it to let a score rise.
+{{baseline_section}}
 
 ## Exemptions in force
 
@@ -48,8 +43,7 @@ Copy each `exemptions` entry of each `rust-tops.yaml` here.
 
 | Path | Symbol | Layer | Reason | Owner | Expires |
 | --- | --- | --- | --- | --- | --- |
-
-None.
+{{exemptions_section}}
 
 ## Known deviations
 
