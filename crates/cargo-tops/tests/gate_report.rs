@@ -1346,3 +1346,178 @@ fn report_records_coverage_ratchet_problems() {
         "{doc}"
     );
 }
+
+fn gate_with_env(fixture: &Fixture, args: &[&str], extra: &[(&str, &str)]) -> (Output, String) {
+    lints::write_strict_table(&fixture.repo);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+    cmd.arg("gate")
+        .args(args)
+        .arg("--path")
+        .arg(&fixture.repo)
+        .env("PATH", path(fixture))
+        .env("CARGO_STUB_LOG", fixture.root.join("cargo.log"))
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+        .env_remove("CARGO_LLVM_COV_BUILD_DIR")
+        .env_remove("CARGO_STUB_FAIL")
+        .env_remove("SYNC_LANES");
+    for (key, value) in extra {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("spawn cargo-tops gate");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out, text)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one deterministic cargo stub records order and optionally synchronizes lanes"
+)]
+fn marker_cargo_stub(marker: &Path) -> String {
+    let m = marker.display();
+    let special = format!(
+        r#"
+if [ "$1 $2" = "llvm-cov nextest" ]; then
+  echo coverage >> "{m}/order.log"
+  if [ -n "${{SYNC_LANES:-}}" ]; then
+    : > "{m}/coverage-started"
+    echo MARK-coverage
+    i=0; while [ ! -f "{m}/fmt-started" ] && [ "$i" -lt 1000000 ]; do i=$((i+1)); done
+    [ -f "{m}/fmt-started" ] || exit 1
+  else
+    echo MARK-coverage
+  fi
+  prev=
+  for arg in "$@"; do
+    case $prev in --output-path) mkdir -p "$(dirname "$arg")"; printf 'lcov\n' > "$arg" ;; esac
+    prev=$arg
+  done
+  mkdir -p "$PWD/target/nextest/ci"
+  printf '%s\n' '<testsuites><testsuite name="s"><testcase name="property_pass" classname="s"/></testsuite></testsuites>' > "$PWD/target/nextest/ci/junit.xml"
+  exit 0
+fi
+if [ "$1 $2" = "llvm-cov report" ]; then
+  prev=
+  for arg in "$@"; do
+    case $prev in --output-path) mkdir -p "$(dirname "$arg")"; printf '%s\n' '{{"data":[{{"files":[{{"filename":"./src/lib.rs","summary":{{"lines":{{"count":10,"covered":10}},"regions":{{"count":10,"covered":10}}}}}}]}}]}}' > "$arg" ;; esac
+    prev=$arg
+  done
+  exit 0
+fi
+if [ "$1" = fmt ]; then
+  echo fmt >> "{m}/order.log"
+  if [ -n "${{SYNC_LANES:-}}" ]; then
+    i=0; while [ ! -f "{m}/coverage-started" ] && [ "$i" -lt 1000000 ]; do i=$((i+1)); done
+    [ -f "{m}/coverage-started" ] || exit 1
+  fi
+  echo MARK-static-lint
+  [ -z "${{SYNC_LANES:-}}" ] || : > "{m}/fmt-started"
+  exit 0
+fi
+if [ "$1" = clippy ]; then echo clippy >> "{m}/order.log"; exit 0; fi
+if [ "$1" = test ] && [ "$2" = --doc ]; then echo doc >> "{m}/order.log"; echo MARK-doc; exit 0; fi
+if [ "$1 $2 $3" = "deny check bans" ]; then echo deny-bans >> "{m}/order.log"; exit 0; fi
+if [ "$1 $2 $3" = "deny check advisories" ]; then echo security >> "{m}/order.log"; echo MARK-security-advisory; exit 0; fi
+"#
+    );
+    CARGO_STUB.replacen("\nexit 0\n", &format!("{special}\nexit 0\n"), 1)
+}
+
+fn enable_lanes(fixture: &Fixture) {
+    edit(fixture, |doc| {
+        let layers = doc.pointer_mut("/layers").and_then(Value::as_array_mut);
+        for layer in layers.expect("layers") {
+            let id = layer.get("id").and_then(Value::as_str).unwrap_or_default();
+            let on = stays_on(layer) || matches!(id, "coverage" | "doc");
+            set(layer, "enabled", Value::Bool(on));
+        }
+    });
+    fs::write(
+        fixture.repo.join("rust-tops-baseline.json"),
+        "{\n  \"version\": 2,\n  \"crate\": \"fixture\",\n  \"functions\": {}\n}\n",
+    )
+    .expect("write empty baseline");
+}
+
+fn assert_lane_report(fixture: &Fixture, stdout: &str, text: &str) {
+    for header in [
+        "==> [static-lint] cargo fmt",
+        "==> [doc] cargo test --doc",
+        "==> [coverage]",
+        "==> [security-advisory] cargo deny check advisories",
+    ] {
+        assert!(stdout.contains(header), "missing {header}: {text}");
+    }
+    let report = report(fixture);
+    assert!(
+        at(&report, "/wall_seconds")
+            .as_f64()
+            .is_some_and(|seconds| seconds >= 0.0),
+        "{report}"
+    );
+    assert!(text.contains("wall: "), "{text}");
+    for id in ["static-lint", "doc", "coverage", "security-advisory"] {
+        assert!(
+            at(layer(&report, id), "/tool_version")
+                .as_str()
+                .is_some_and(|version| !version.is_empty()),
+            "{id}: {report}"
+        );
+    }
+}
+
+#[test]
+fn coverage_and_static_lint_lanes_overlap_and_replay_in_protocol_order() {
+    let fixture = fixture("lanes");
+    enable_lanes(&fixture);
+    let marker = fixture.root.join("markers");
+    fs::create_dir_all(&marker).expect("mkdir markers");
+    stub(&fixture.bin, "cargo", &marker_cargo_stub(&marker));
+    stub(&fixture.bin, "cargo-llvm-cov", "#!/bin/sh\nexit 0\n");
+    let (out, text) = gate_with_env(&fixture, &[], &[("SYNC_LANES", "1")]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(marker.join("coverage-started").is_file());
+    assert!(marker.join("fmt-started").is_file());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_lane_report(&fixture, &stdout, &text);
+    let static_pos = stdout.find("MARK-static-lint").expect("static-lint marker");
+    let doc_pos = stdout.find("MARK-doc").expect("doc marker");
+    let coverage_pos = stdout.find("MARK-coverage").expect("coverage marker");
+    let security_pos = stdout
+        .find("MARK-security-advisory")
+        .expect("security marker");
+    assert!(
+        static_pos < doc_pos && doc_pos < coverage_pos && coverage_pos < security_pos,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn equal_coverage_and_cargo_target_dirs_fall_back_to_sequential() {
+    let fixture = fixture("fallback");
+    enable_lanes(&fixture);
+    let marker = fixture.root.join("markers");
+    fs::create_dir_all(&marker).expect("mkdir markers");
+    stub(&fixture.bin, "cargo", &marker_cargo_stub(&marker));
+    stub(&fixture.bin, "cargo-llvm-cov", "#!/bin/sh\nexit 0\n");
+    let target = fixture.root.join("elsewhere");
+    let target = target.to_str().expect("utf8 target");
+    let (out, text) = gate_with_env(
+        &fixture,
+        &[],
+        &[
+            ("CARGO_TARGET_DIR", target),
+            ("CARGO_LLVM_COV_TARGET_DIR", target),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let order = fs::read_to_string(marker.join("order.log")).expect("order log");
+    assert_eq!(
+        order.lines().collect::<Vec<_>>(),
+        ["fmt", "clippy", "deny-bans", "doc", "coverage", "security"]
+    );
+}

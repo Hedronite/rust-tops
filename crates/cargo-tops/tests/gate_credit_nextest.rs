@@ -48,13 +48,13 @@ if [ "$1 $2" = "llvm-cov report" ]; then
   done
   exit 0
 fi
-# A layer that runs before coverage writes a matching report, then waits so
-# the coverage step starts later: a plant for the stale reference.
+# A layer writes a matching report with an old mtime: a deterministic plant
+# for the stale reference, independent of lane scheduling.
 if [ "$1" = fmt ] && [ -n "${EARLY_REPORT:-}" ]; then
   j="$PWD/target/nextest/ci"
   mkdir -p "$j"
   printf '%s\n' '<testsuites><testsuite name="s"><testcase name="property_early" classname="s"/></testsuite></testsuites>' > "$j/junit.xml"
-  sleep 1
+  touch -t 200001010000 "$j/junit.xml"
   exit 0
 fi
 # Only `cargo metadata` is real. Any other subcommand (`cargo deny`, which
@@ -293,8 +293,8 @@ fn a_report_written_before_the_credited_run_began_is_stale() {
     let run = gate(&fixture, Credited::IdleAfterAnEarlyReport, None);
     assert_eq!(run.code, Some(1), "{}", run.text);
     assert_eq!(run.verdict, "fail", "{}", run.text);
-    // It is newer than the gate's start, so only the credited run's own
-    // start tells it apart from a report that run wrote.
+    // The report has an old mtime written during the run; the credited
+    // run's own start still rejects it as stale.
     assert!(
         run.detail.contains("not written during the credited run"),
         "{}",
@@ -328,7 +328,7 @@ fn a_moved_store_dir_is_read_where_nextest_wrote_it() {
 }
 
 #[test]
-fn a_report_from_an_earlier_run_is_stale_and_kept() {
+fn a_report_from_an_earlier_run_is_cleared_before_the_credited_run() {
     let fixture = fixture("stale");
     let first = gate(&fixture, Credited::RealNextest, None);
     assert_eq!(first.verdict, "pass", "{}", first.text);
@@ -349,7 +349,8 @@ fn a_report_from_an_earlier_run_is_stale_and_kept() {
     );
     assert!(moved.detail.contains("no test matches"), "{}", moved.detail);
 
-    // A credited run that writes no report leaves only the old one behind.
+    // A credited run that writes no report: the pre-existing report was
+    // cleared before coverage began, so it is no evidence and is not kept.
     let config = fixture.repo.join(".config/nextest.toml");
     let text = fs::read_to_string(&config)
         .expect("read")
@@ -359,16 +360,15 @@ fn a_report_from_an_earlier_run_is_stale_and_kept() {
     assert_eq!(idle.code, Some(1), "{}", idle.text);
     assert_eq!(idle.verdict, "fail", "{}", idle.text);
     assert!(
-        idle.detail.contains("target/nextest/ci/junit.xml"),
+        idle.detail
+            .contains("no JUnit report at target/nextest/ci/junit.xml"),
         "{}",
         idle.detail
     );
     assert!(
-        idle.detail.contains("not written during the credited run"),
-        "{}",
-        idle.detail
+        !old.is_file(),
+        "the stale report is cleared before coverage"
     );
-    assert!(old.is_file(), "the gate never deletes the report");
 }
 
 #[test]

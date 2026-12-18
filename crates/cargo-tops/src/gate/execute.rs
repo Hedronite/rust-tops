@@ -1,12 +1,14 @@
 //! Run a plan: each command in order, timed. A dry run lists the commands
 //! and runs none.
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Instant, SystemTime};
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 
 use super::plan::{GatePlan, Unit, What};
 use super::{Fault, Mode};
@@ -143,12 +145,14 @@ pub(crate) fn run<'a>(dir: &Path, plan: &GatePlan<'a>, mode: Mode) -> Result<Exe
         versions: HashMap::new(),
         asked: HashMap::new(),
     };
+    if live {
+        clear_junit_evidence(dir, plan)?;
+    }
     announce(plan);
-    for unit in &plan.units {
-        // A layer that needs no pinned tool has no pins to ask.
-        if !runner.pinned_tools_stop(unit.layer) {
-            runner.unit(unit)?;
-        }
+    if runner.parallel_eligible() {
+        runner.run_parallel()?;
+    } else {
+        runner.run_sequential()?;
     }
     if runner.live {
         runner.take_shared();
@@ -224,6 +228,236 @@ fn test_root() -> PathBuf {
     temp
 }
 
+/// What one unit's pin checks decided before the lanes start.
+#[derive(Default)]
+struct PinCheck {
+    header: Option<String>,
+    stop: Option<PinStop>,
+}
+
+struct PinStop {
+    line: String,
+    run: Run,
+    timing: Timing,
+}
+
+struct LaneJob<'p, 'a> {
+    index: usize,
+    layer: &'a Layer,
+    chains: &'p [Vec<Step>],
+    pin: PinCheck,
+}
+
+struct CompletedUnit {
+    index: usize,
+    runs: Vec<Run>,
+    timings: Vec<Timing>,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+struct LaneResult {
+    units: Vec<CompletedUnit>,
+}
+
+/// Raw stdout/stderr captured for one unit while lanes run.
+struct UnitCapture {
+    stdout_path: PathBuf,
+    stderr_path: PathBuf,
+    stdout: File,
+    stderr: File,
+}
+
+impl UnitCapture {
+    fn new(dir: &Path, index: usize) -> Result<Self> {
+        let stdout_path = dir.join(format!("gate-unit-{index}.stdout"));
+        let stderr_path = dir.join(format!("gate-unit-{index}.stderr"));
+        let stdout = File::create(&stdout_path)
+            .with_context(|| format!("create {}", stdout_path.display()))?;
+        let stderr = File::create(&stderr_path)
+            .with_context(|| format!("create {}", stderr_path.display()))?;
+        Ok(Self {
+            stdout_path,
+            stderr_path,
+            stdout,
+            stderr,
+        })
+    }
+
+    fn line(&mut self, text: &str) -> Result<()> {
+        writeln!(self.stdout, "{text}")
+            .with_context(|| format!("write {}", self.stdout_path.display()))
+    }
+
+    fn stdio(&mut self) -> Result<(Stdio, Stdio)> {
+        self.stdout
+            .flush()
+            .with_context(|| format!("flush {}", self.stdout_path.display()))?;
+        self.stderr
+            .flush()
+            .with_context(|| format!("flush {}", self.stderr_path.display()))?;
+        let out = self
+            .stdout
+            .try_clone()
+            .with_context(|| format!("clone {}", self.stdout_path.display()))?;
+        let err = self
+            .stderr
+            .try_clone()
+            .with_context(|| format!("clone {}", self.stderr_path.display()))?;
+        Ok((Stdio::from(out), Stdio::from(err)))
+    }
+
+    fn into_paths(self) -> (PathBuf, PathBuf) {
+        (self.stdout_path, self.stderr_path)
+    }
+}
+
+/// Where a spawned step writes its output.
+enum Sink<'a> {
+    Inherit,
+    Captured(&'a mut UnitCapture),
+}
+
+fn say(sink: &mut Sink<'_>, line: &str) -> Result<()> {
+    match sink {
+        Sink::Inherit => {
+            println!("{line}");
+            Ok(())
+        }
+        Sink::Captured(capture) => capture.line(line),
+    }
+}
+
+fn replay_stream(path: &Path, to: &mut impl Write) -> Result<(), Fault> {
+    let mut from =
+        File::open(path).map_err(|err| Fault::env(anyhow!("read {}: {err}", path.display())))?;
+    std::io::copy(&mut from, to)
+        .map_err(|err| Fault::env(anyhow!("replay {}: {err}", path.display())))?;
+    to.flush()
+        .map_err(|err| Fault::env(anyhow!("flush output: {err}")))?;
+    Ok(())
+}
+
+fn replay_capture(stdout: &Path, stderr: &Path) -> Result<(), Fault> {
+    replay_stream(stdout, &mut std::io::stdout().lock())?;
+    replay_stream(stderr, &mut std::io::stderr().lock())
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(parts.last(), Some(Component::Normal(_))) => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.into_iter().collect()
+}
+
+fn target_path(dir: &Path, raw: Option<&str>, fallback: &Path) -> PathBuf {
+    match raw.filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let path = Path::new(value);
+            let joined = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                dir.join(path)
+            };
+            normalize_path(&joined)
+        }
+        None => normalize_path(fallback),
+    }
+}
+
+fn coverage_targets(
+    dir: &Path,
+    ordinary: &Path,
+    target: Option<&str>,
+    build: Option<&str>,
+) -> (PathBuf, PathBuf) {
+    let default = ordinary.join("llvm-cov-target");
+    (
+        target_path(dir, target, &default),
+        target_path(dir, build, &default),
+    )
+}
+
+fn coverage_targets_distinct(dir: &Path, plan: &GatePlan<'_>) -> bool {
+    let ordinary = plan
+        .report
+        .parent()
+        .map_or_else(|| PathBuf::from("target"), normalize_path);
+    let target = std::env::var("CARGO_LLVM_COV_TARGET_DIR").ok();
+    let build = std::env::var("CARGO_LLVM_COV_BUILD_DIR").ok();
+    let (target, build) = coverage_targets(dir, &ordinary, target.as_deref(), build.as_deref());
+    target != ordinary && build != ordinary
+}
+
+const LANE_B: [&str; 3] = ["static-lint", "doc", "security-advisory"];
+
+fn has_coverage(plan: &GatePlan<'_>) -> bool {
+    plan.units
+        .iter()
+        .any(|unit| unit.layer.id == "coverage" && matches!(&unit.what, What::Chains(_)))
+}
+
+fn has_lane_b(plan: &GatePlan<'_>) -> bool {
+    plan.units.iter().any(|unit| {
+        LANE_B.contains(&unit.layer.id.as_str()) && matches!(&unit.what, What::Chains(_))
+    })
+}
+
+fn lane_jobs<'p, 'a>(
+    plan: &'p GatePlan<'a>,
+    checks: &mut [Option<PinCheck>],
+) -> (Vec<LaneJob<'p, 'a>>, Vec<LaneJob<'p, 'a>>) {
+    let mut lane_a = Vec::new();
+    let mut lane_b = Vec::new();
+    for (index, unit) in plan.units.iter().enumerate() {
+        let is_a = unit.layer.id == "coverage";
+        let is_b = LANE_B.contains(&unit.layer.id.as_str());
+        if !is_a && !is_b {
+            continue;
+        }
+        let What::Chains(chains) = &unit.what else {
+            continue;
+        };
+        let Some(pin) = checks.get_mut(index).and_then(Option::take) else {
+            continue;
+        };
+        let job = LaneJob {
+            index,
+            layer: unit.layer,
+            chains,
+            pin,
+        };
+        if is_a {
+            lane_a.push(job);
+        } else {
+            lane_b.push(job);
+        }
+    }
+    (lane_a, lane_b)
+}
+
+fn clear_junit_evidence(dir: &Path, plan: &GatePlan<'_>) -> Result<(), Fault> {
+    if !has_coverage(plan) {
+        return Ok(());
+    }
+    let root = laws::workspace_root(dir).unwrap_or_else(|| dir.to_path_buf());
+    let Ok(path) = evidence::junit_path(&root) else {
+        return Ok(());
+    };
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(Fault::env(anyhow!("remove {}: {err}", path.display()))),
+    }
+}
+
 /// The state of one execution.
 struct Runner<'p, 'a> {
     dir: &'p Path,
@@ -241,7 +475,133 @@ struct Runner<'p, 'a> {
     asked: HashMap<&'static str, Line>,
 }
 
-impl<'a> Runner<'_, 'a> {
+impl<'p, 'a> Runner<'p, 'a> {
+    fn run_sequential(&mut self) -> Result<(), Fault> {
+        let plan = self.plan;
+        for unit in &plan.units {
+            // A layer that needs no pinned tool has no pins to ask.
+            if !self.pinned_tools_stop(unit.layer) {
+                self.unit(unit)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parallel_eligible(&self) -> bool {
+        self.live
+            && self.tmp.is_some()
+            && has_coverage(self.plan)
+            && has_lane_b(self.plan)
+            && coverage_targets_distinct(self.dir, self.plan)
+    }
+
+    fn precheck_pins(&mut self, layer: &Layer) -> PinCheck {
+        if self.plan.pins_of(&layer.id).is_empty() {
+            return PinCheck::default();
+        }
+        let header = pin_header(self.plan, layer);
+        let clock = Clock::start();
+        let stop = self.ask_pins(layer).map(|run| PinStop {
+            line: pin_stop_line(&run),
+            run,
+            timing: Timing {
+                layer: layer.id.clone(),
+                began: clock.began,
+                seconds: clock.watch.elapsed().as_secs_f64(),
+                tool_version: None,
+            },
+        });
+        PinCheck {
+            header: Some(header),
+            stop,
+        }
+    }
+
+    fn precheck_units(&mut self, plan: &'p GatePlan<'a>) -> Vec<Option<PinCheck>> {
+        let mut checks = Vec::with_capacity(plan.units.len());
+        for unit in &plan.units {
+            let layer = unit.layer;
+            checks.push(Some(self.precheck_pins(layer)));
+        }
+        checks
+    }
+
+    fn run_parallel(&mut self) -> Result<(), Fault> {
+        let plan = self.plan;
+        let dir = self.dir;
+        let Some(tmp) = self.tmp.clone() else {
+            return self.run_sequential();
+        };
+        let mut checks = self.precheck_units(plan);
+        let (lane_a, lane_b) = lane_jobs(plan, &mut checks);
+        let test_tmp = self.test_tmp.clone();
+        let versions_a = self.versions.clone();
+        let versions_b = self.versions.clone();
+        let (left, right) = thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                LaneRunner {
+                    dir,
+                    tmp: &tmp,
+                    test_tmp: test_tmp.as_deref(),
+                    versions: versions_a,
+                }
+                .run(lane_a)
+            });
+            let b = scope.spawn(|| {
+                LaneRunner {
+                    dir,
+                    tmp: &tmp,
+                    test_tmp: test_tmp.as_deref(),
+                    versions: versions_b,
+                }
+                .run(lane_b)
+            });
+            (joined(a), joined(b))
+        });
+        let left = left?;
+        let right = right?;
+        let mut completed: Vec<CompletedUnit> = left.units;
+        completed.extend(right.units);
+        completed.sort_by_key(|unit| unit.index);
+        self.replay_and_run(plan, &mut checks, completed)
+    }
+
+    fn replay_and_run(
+        &mut self,
+        plan: &'p GatePlan<'a>,
+        checks: &mut [Option<PinCheck>],
+        completed: Vec<CompletedUnit>,
+    ) -> Result<(), Fault> {
+        let mut completed = completed.into_iter().peekable();
+        for (index, unit) in plan.units.iter().enumerate() {
+            if let Some(done) = completed.next_if(|done| done.index == index) {
+                replay_capture(&done.stdout, &done.stderr)?;
+                self.done.runs.extend(done.runs);
+                self.done.timing.extend(done.timings);
+            } else {
+                let pin = checks
+                    .get_mut(index)
+                    .and_then(Option::take)
+                    .unwrap_or_default();
+                self.run_prechecked(unit, pin)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_prechecked(&mut self, unit: &Unit<'a>, pin: PinCheck) -> Result<(), Fault> {
+        let PinCheck { header, stop } = pin;
+        if let Some(header) = header {
+            println!("{header}");
+        }
+        if let Some(stop) = stop {
+            println!("{}", stop.line);
+            self.done.push(stop.run, stop.timing);
+            return Ok(());
+        }
+        self.unit(unit)
+    }
+
     fn unit(&mut self, unit: &Unit<'a>) -> Result<(), Fault> {
         let layer = unit.layer;
         match &unit.what {
@@ -261,19 +621,10 @@ impl<'a> Runner<'_, 'a> {
     /// layer's commands ([`Runner::ask_pins`]). `true` when the layer stopped
     /// on one. A dry run only names the pins.
     fn pinned_tools_stop(&mut self, layer: &Layer) -> bool {
-        let pins = self.plan.pins_of(&layer.id);
-        if pins.is_empty() {
+        if self.plan.pins_of(&layer.id).is_empty() {
             return false;
         }
-        let named: Vec<String> = pins
-            .iter()
-            .map(|(row, pin)| format!("{} {pin}", row.key))
-            .collect();
-        println!(
-            "\n==> [{}] {TOOL_LOCK} pins, asked first: {}",
-            layer.id,
-            named.join(", ")
-        );
+        println!("{}", pin_header(self.plan, layer));
         if !self.live {
             return false;
         }
@@ -281,6 +632,7 @@ impl<'a> Runner<'_, 'a> {
         let Some(run) = self.ask_pins(layer) else {
             return false;
         };
+        println!("{}", pin_stop_line(&run));
         self.done.record(run, &clock, None);
         true
     }
@@ -493,6 +845,104 @@ impl<'a> Runner<'_, 'a> {
     }
 }
 
+/// One lane's own execution state and version answers.
+struct LaneRunner<'p> {
+    dir: &'p Path,
+    tmp: &'p Path,
+    test_tmp: Option<&'p Path>,
+    versions: Answers,
+}
+
+impl<'p> LaneRunner<'p> {
+    fn run<'a>(&mut self, jobs: Vec<LaneJob<'p, 'a>>) -> Result<LaneResult, Fault> {
+        let mut units = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            units.push(self.unit(job)?);
+        }
+        Ok(LaneResult { units })
+    }
+
+    fn unit<'a>(&mut self, job: LaneJob<'p, 'a>) -> Result<CompletedUnit, Fault> {
+        let mut capture = UnitCapture::new(self.tmp, job.index).map_err(Fault::env)?;
+        let mut runs = Vec::new();
+        let mut timings = Vec::new();
+        if let Some(header) = &job.pin.header {
+            capture.line(header).map_err(Fault::env)?;
+        }
+        if let Some(stop) = job.pin.stop {
+            capture.line(&stop.line).map_err(Fault::env)?;
+            runs.push(stop.run);
+            timings.push(stop.timing);
+        } else {
+            let (mut chain_runs, mut chain_timings) =
+                self.chains(job.layer, job.chains, &mut capture)?;
+            runs.append(&mut chain_runs);
+            timings.append(&mut chain_timings);
+        }
+        let (stdout, stderr) = capture.into_paths();
+        Ok(CompletedUnit {
+            index: job.index,
+            runs,
+            timings,
+            stdout,
+            stderr,
+        })
+    }
+
+    fn chains(
+        &mut self,
+        layer: &Layer,
+        chains: &[Vec<Step>],
+        capture: &mut UnitCapture,
+    ) -> Result<(Vec<Run>, Vec<Timing>), Fault> {
+        let mut runs = Vec::new();
+        let mut timings = Vec::new();
+        for chain in chains {
+            let line = format!(
+                "\n==> [{}] {}",
+                layer.id,
+                chain
+                    .iter()
+                    .map(Step::display)
+                    .collect::<Vec<_>>()
+                    .join(" && ")
+            );
+            capture.line(&line).map_err(Fault::env)?;
+            let clock = Clock::start();
+            let (run, _code) = {
+                let mut sink = Sink::Captured(capture);
+                run_chain_code_with(
+                    self.dir,
+                    &layer.id,
+                    chain,
+                    Some(self.tmp),
+                    self.test_tmp,
+                    &mut sink,
+                )
+                .map_err(Fault::env)?
+            };
+            let version = first_tool(chain)
+                .filter(|_| run.outcome != Outcome::ToolMissing)
+                .and_then(|argv| version_of(self.dir, argv, &mut self.versions));
+            timings.push(Timing {
+                layer: layer.id.clone(),
+                began: clock.began,
+                seconds: clock.watch.elapsed().as_secs_f64(),
+                tool_version: version,
+            });
+            runs.push(run);
+        }
+        Ok((runs, timings))
+    }
+}
+
+fn joined<T>(handle: thread::ScopedJoinHandle<'_, Result<T, Fault>>) -> Result<T, Fault> {
+    match handle.join() {
+        Ok(result) => result,
+        Err(_) => Err(Fault::env(anyhow!("gate lane thread panicked"))),
+    }
+}
+
 impl Executed<'_> {
     pub(crate) fn is_exempt(&self, layer: &str) -> bool {
         self.exempt.iter().any(|(id, _)| id == layer)
@@ -506,15 +956,20 @@ impl Executed<'_> {
             .map(|(_, why)| why.as_str())
     }
 
+    fn push(&mut self, run: Run, timing: Timing) {
+        self.timing.push(timing);
+        self.runs.push(run);
+    }
+
     /// Keep `run` with the time since `clock` and the tool's version.
     fn record(&mut self, run: Run, clock: &Clock, tool_version: Option<String>) {
-        self.timing.push(Timing {
+        let timing = Timing {
             layer: run.layer.clone(),
             began: clock.began,
             seconds: clock.watch.elapsed().as_secs_f64(),
             tool_version,
-        });
-        self.runs.push(run);
+        };
+        self.push(run, timing);
     }
 
     /// Seconds spent on `layer`, over all its commands.
@@ -567,11 +1022,23 @@ fn run_chain_code(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
 ) -> Result<(Run, Option<i32>)> {
+    let mut sink = Sink::Inherit;
+    run_chain_code_with(dir, layer, chain, tmp, test_tmp, &mut sink)
+}
+
+fn run_chain_code_with(
+    dir: &Path,
+    layer: &str,
+    chain: &[Step],
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+    sink: &mut Sink<'_>,
+) -> Result<(Run, Option<i32>)> {
     let mut ran = Vec::new();
     let mut last = (Outcome::Passed, None);
     for step in chain {
         ran.push(step.display());
-        last = run_step_code(dir, step, tmp, test_tmp)?;
+        last = run_step_code_with(dir, step, tmp, test_tmp, sink)?;
         if !steps::chain_continues(last.0) {
             break;
         }
@@ -579,16 +1046,36 @@ fn run_chain_code(
     Ok((finish(layer, &ran, last.0), last.1))
 }
 
-/// A layer that stopped because a pinned tool prints another version than its
-/// pin (`outcome` is a mismatch) or would not answer (a missing tool). The same `note` is the stdout line,
-/// the layer's detail and its problem.
-fn pin_stop_run(layer: &str, outcome: Outcome, asked: &str, note: String) -> Run {
-    let label = if outcome == Outcome::ToolMismatch {
+fn pin_header(plan: &GatePlan<'_>, layer: &Layer) -> String {
+    let named: Vec<String> = plan
+        .pins_of(&layer.id)
+        .iter()
+        .map(|(row, pin)| format!("{} {pin}", row.key))
+        .collect();
+    format!(
+        "\n==> [{}] {TOOL_LOCK} pins, asked first: {}",
+        layer.id,
+        named.join(", ")
+    )
+}
+
+fn pin_stop_line(run: &Run) -> String {
+    let label = if run.outcome == Outcome::ToolMismatch {
         "tool-mismatch"
     } else {
         "tool-missing"
     };
-    println!("{label} [{layer}]: {note}");
+    format!(
+        "{label} [{}]: {}",
+        run.layer,
+        run.note.as_deref().unwrap_or_default()
+    )
+}
+
+/// A layer that stopped because a pinned tool prints another version than its
+/// pin (`outcome` is a mismatch) or would not answer (a missing tool). The same `note` is the stdout line,
+/// the layer's detail and its problem.
+fn pin_stop_run(layer: &str, outcome: Outcome, asked: &str, note: String) -> Run {
     Run {
         layer: layer.to_string(),
         cmd: String::new(),
@@ -738,23 +1225,40 @@ fn run_step_code(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
 ) -> Result<(Outcome, Option<i32>)> {
-    if let Some(outcome) = unstarted(dir, step) {
-        return Ok((outcome, None));
+    let mut sink = Sink::Inherit;
+    run_step_code_with(dir, step, tmp, test_tmp, &mut sink)
+}
+
+fn run_step_code_with(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+    sink: &mut Sink<'_>,
+) -> Result<(Outcome, Option<i32>)> {
+    match unstarted(dir, step) {
+        Some((outcome, Some(line))) => {
+            say(sink, &line)?;
+            Ok((outcome, None))
+        }
+        Some((outcome, None)) => Ok((outcome, None)),
+        None => Ok(ended_as(&spawn_with(dir, step, tmp, test_tmp, sink)?)),
     }
-    Ok(ended_as(&spawn(dir, step, tmp, test_tmp)?))
 }
 
 /// What `step` comes to with nothing to run: an artifact check, or a tool
 /// that is not there.
-fn unstarted(dir: &Path, step: &Step) -> Option<Outcome> {
+fn unstarted(dir: &Path, step: &Step) -> Option<(Outcome, Option<String>)> {
     match step.kind {
-        Kind::Artifact => Some(step.artifact_path().map_or(Outcome::Failed, |path| {
-            steps::artifact_outcome(&dir.join(path))
-        })),
-        Kind::Tool => steps::check_tool(&step.argv).err().map(|missing| {
-            println!("{missing}");
-            Outcome::ToolMissing
-        }),
+        Kind::Artifact => Some((
+            step.artifact_path().map_or(Outcome::Failed, |path| {
+                steps::artifact_outcome(&dir.join(path))
+            }),
+            None,
+        )),
+        Kind::Tool => steps::check_tool(&step.argv)
+            .err()
+            .map(|missing| (Outcome::ToolMissing, Some(missing.to_string()))),
         Kind::Command => None,
     }
 }
@@ -901,22 +1405,30 @@ enum Spawned {
     NoProgram,
 }
 
-fn spawn(dir: &Path, step: &Step, tmp: Option<&Path>, test_tmp: Option<&Path>) -> Result<Spawned> {
+fn spawn_with(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+    sink: &mut Sink<'_>,
+) -> Result<Spawned> {
     let Some((program, args)) = step.program() else {
         return Ok(Spawned::NoProgram);
     };
     let mut command = Command::new(program);
     command.args(args).current_dir(dir).stdin(Stdio::null());
     step_env(&mut command, tmp, test_tmp);
+    if let Sink::Captured(capture) = sink {
+        let (stdout, stderr) = capture.stdio()?;
+        command.stdout(stdout).stderr(stderr);
+    }
     match command.status() {
         Ok(status) => Ok(Spawned::Exited(status)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            println!(
-                "{}",
-                steps::MissingTool {
-                    binary: program.to_string()
-                }
-            );
+            let missing = steps::MissingTool {
+                binary: program.to_string(),
+            };
+            say(sink, &missing.to_string())?;
             Ok(Spawned::Missing)
         }
         Err(err) => Err(err).with_context(|| format!("spawn: {}", step.display())),
@@ -929,10 +1441,12 @@ mod tests {
         exit_meaning, isolate_worker_builds, run_mutants, run_step, version_ask, worker_build_args,
         Executed, Timing,
     };
+    use crate::config::Layer;
     use crate::facts::Outcome;
+    use crate::gate::plan::{Filters, GatePlan, TestCommands, Unit, What};
     use crate::steps::Step;
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
     #[test]
@@ -1124,5 +1638,132 @@ mod tests {
         assert!(exit_meaning(Some(4)).contains("unmutated tree"));
         assert!(exit_meaning(Some(1)).contains("exited 1"));
         assert_eq!(exit_meaning(Some(77)), "exited 77");
+    }
+
+    #[test]
+    fn target_paths_normalize_and_compare_cleanly() {
+        let dir = Path::new("/work/project");
+        assert_eq!(
+            super::normalize_path(Path::new("/work/./project/../project/target")),
+            PathBuf::from("/work/project/target")
+        );
+        assert_eq!(
+            super::normalize_path(Path::new("../a/../b")),
+            PathBuf::from("../b")
+        );
+        assert_eq!(
+            super::normalize_path(Path::new("/../a")),
+            PathBuf::from("/../a")
+        );
+        let default = dir.join("target/llvm-cov-target");
+        assert_eq!(super::target_path(dir, None, &default), default);
+        assert_eq!(super::target_path(dir, Some(""), &default), default);
+        assert_eq!(
+            super::target_path(dir, Some("target"), &default),
+            dir.join("target")
+        );
+        assert_eq!(
+            super::target_path(dir, Some("/tmp/cov"), &default),
+            PathBuf::from("/tmp/cov")
+        );
+        let ordinary = dir.join("target");
+        let (target, build) =
+            super::coverage_targets(dir, &ordinary, Some("target"), Some("/tmp/build"));
+        assert_eq!(target, ordinary);
+        assert_eq!(build, PathBuf::from("/tmp/build"));
+    }
+
+    #[test]
+    fn capture_replays_raw_bytes_and_reports_unreadable_paths() {
+        let scratch = super::super::tests::Scratch::new("capture");
+        let mut capture = super::UnitCapture::new(&scratch.0, 2)
+            .map_err(|fault| format!("{fault:#}"))
+            .expect("capture files");
+        capture.line("out").expect("write line");
+        {
+            let mut sink = super::Sink::Captured(&mut capture);
+            super::say(&mut sink, "missing line").expect("say line");
+        }
+        let _handles = capture
+            .stdio()
+            .map_err(|fault| format!("{fault:#}"))
+            .expect("capture stdio");
+        let (stdout, stderr) = capture.into_paths();
+        let mut bytes = Vec::new();
+        assert!(super::replay_stream(&stdout, &mut bytes).is_ok());
+        assert_eq!(bytes, b"out\nmissing line\n");
+        let mut errors = Vec::new();
+        assert!(super::replay_stream(&stderr, &mut errors).is_ok());
+        assert!(errors.is_empty());
+        assert!(super::replay_stream(Path::new("/no/such/capture"), &mut bytes).is_err());
+        assert!(super::UnitCapture::new(Path::new("/no/such/capture-dir"), 0).is_err());
+    }
+
+    fn layer(id: &'static str) -> &'static Layer {
+        Box::leak(Box::new(Layer {
+            id: id.to_string(),
+            enabled: true,
+            tier: Some(0),
+            runner: None,
+        }))
+    }
+
+    fn plan_with(units: Vec<Unit<'static>>) -> GatePlan<'static> {
+        GatePlan {
+            max_tier: 1,
+            enabled: Vec::new(),
+            above: Vec::new(),
+            disabled: Vec::new(),
+            laws_on: false,
+            report: PathBuf::from("/tmp/rust-tops"),
+            tests: TestCommands {
+                coverage_in_range: false,
+                coverage: Vec::new(),
+                unit: Vec::new(),
+                integration: Vec::new(),
+            },
+            filters: Filters::default(),
+            pins: Vec::new(),
+            pin_warnings: Vec::new(),
+            excuses: Vec::new(),
+            units,
+        }
+    }
+
+    fn one_unit(layer: &'static Layer, what: What) -> GatePlan<'static> {
+        plan_with(vec![Unit { layer, what }])
+    }
+
+    #[test]
+    fn lane_helpers_require_chain_coverage_and_lane_b() {
+        let coverage = layer("coverage");
+        let lint = layer("static-lint");
+        let chains = || What::Chains(Vec::new());
+        assert!(super::has_coverage(&one_unit(coverage, chains())));
+        assert!(!super::has_coverage(&one_unit(lint, chains())));
+        assert!(!super::has_coverage(&one_unit(coverage, What::NotRun)));
+        assert!(super::has_lane_b(&one_unit(lint, chains())));
+        assert!(!super::has_lane_b(&one_unit(coverage, chains())));
+        assert!(!super::has_lane_b(&one_unit(lint, What::NotRun)));
+    }
+
+    #[test]
+    fn clear_junit_evidence_ignores_non_coverage_and_reports_remove_errors() {
+        let scratch = super::super::tests::Scratch::new("junit-clear");
+        let root = scratch.0.as_path();
+        fs::create_dir_all(root.join(".config")).expect("mkdir .config");
+        fs::write(
+            root.join(".config/nextest.toml"),
+            "[profile.ci.junit]\npath = \"junit.xml\"\n",
+        )
+        .expect("write nextest config");
+        fs::create_dir_all(root.join("target/nextest/ci/junit.xml"))
+            .expect("make junit path a dir");
+        let coverage = layer("coverage");
+        let lint = layer("static-lint");
+        let coverage_plan = one_unit(coverage, What::Chains(Vec::new()));
+        assert!(super::clear_junit_evidence(root, &coverage_plan).is_err());
+        let lint_plan = one_unit(lint, What::Chains(Vec::new()));
+        assert!(super::clear_junit_evidence(root, &lint_plan).is_ok());
     }
 }

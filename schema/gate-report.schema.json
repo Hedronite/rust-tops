@@ -33,6 +33,11 @@
     },
     "max_tier": { "type": "integer", "minimum": 0 },
     "dry_run": { "type": "boolean" },
+    "wall_seconds": {
+      "description": "Total gate wall time in seconds, from gate start to report finish.",
+      "type": "number",
+      "minimum": 0
+    },
     "kind": {
       "description": "What decided the exit code. Where more than one applies, config-invalid wins over environment, and environment over fail.",
       "type": "string",
