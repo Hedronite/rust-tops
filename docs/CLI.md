@@ -4,14 +4,14 @@
 
 ## Quick start
 
-`cargo-tops` 0.8.1 ships protocol 1.7.0, including `doctor`, `adopt`, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
+`cargo-tops` 0.8.2 ships protocol 1.7.0, including `doctor`, `adopt`, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
 
 ### Install the orchestrator
 
 The crate needs a license, a commit and, for `parser-codec`, a test with a `::` name segment starting with `property` (such as `property::roundtrip`), or the first `gate` also fails `static-lint`, `mutation` and `property`.
 
 ```bash
-cargo install cargo-tops --version 0.8.1 --locked
+cargo install cargo-tops --version 0.8.2 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate
 cargo tops check
 cargo tops gate             # fails: enforce is ratchet and there is no ledger yet
@@ -25,7 +25,7 @@ With the `laws` layer on (`init --laws`, or an instance that enables it), commit
 
 `check` validates `rust-tops.yaml` against the instance schema and holds it to the protocol. Among other things it fails a layer whose `tier` is not the one the protocol fixes for its id ([`PROTOCOL.md`](../PROTOCOL.md) §3), a floor looser than the class profile or a disabled layer the class requires (§4), a malformed `advisory` block under `enforce: advisory`, and, when `enforce` is set, a manifest below the strict lint table (§2.3).
 
-`gate` runs enabled layers at or below `--max-tier` (default 1). `--only <LAYER>` (repeatable, comma-separated) runs just the named layers, deduplicated in `rust-tops.yaml` order; an unknown, disabled, or above-`--max-tier` layer exits 2, and `--only crap` without `coverage` exits 2 because `cargo crap` reads the coverage layer's `lcov.info`. `--dry-run` prints the commands and does not run them. A mapped tool missing from `PATH` fails the gate. After the layers run, `gate` judges their reports: the crate's line and region coverage and each production file against the `gates.coverage` floors, and each production function against the CRAP cap (`gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold) as `enforce` says ([`PROTOCOL.md`](../PROTOCOL.md) §2.3). The `laws` layer runs last, on the reports the other layers wrote, and `cargo tops` judges it without running another command. `report.json` records the optional `only` array on a partial run, marks unselected enabled layers `not-run` with detail `not selected by --only`, and records `wall_seconds` (total gate wall time, also printed as `wall: X.Xs`).
+`gate` runs enabled layers at or below `--max-tier` (default 1). `--only <LAYER>` (repeatable, comma-separated) runs just the named layers, deduplicated in `rust-tops.yaml` order; an unknown, disabled, or above-`--max-tier` layer exits 2, and `--only crap` without `coverage` exits 2 because `cargo crap` reads the coverage layer's `lcov.info`. `--dry-run` prints the commands and does not run them. A mapped tool missing from `PATH` fails the gate. After the layers run, `gate` judges their reports: the crate's line and region coverage and each production file against the `gates.coverage` floors, and each production function against the CRAP cap (`gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold) as `enforce` says ([`PROTOCOL.md`](../PROTOCOL.md) §2.3). The `laws` layer runs last, on the reports the other layers wrote, and `cargo tops` judges it without running another command. Timing for the two-lane concurrency change is recorded in [`docs/TIMING-BASELINE.md`](TIMING-BASELINE.md). `report.json` records the optional `only` array on a partial run, marks unselected enabled layers `not-run` with detail `not selected by --only`, and records `wall_seconds` (total gate wall time, also printed as `wall: X.Xs`).
 
 #### Doctor
 
@@ -145,7 +145,7 @@ A record for one file, or one without a `symbol`, does not lift a row.
 
 ### Or copy the files
 
-Run these in your crate, with `kit` naming a checkout of the [`v0.8.1`](https://github.com/Hedronite/rust-tops/tree/v0.8.1) tag:
+Run these in your crate, with `kit` naming a checkout of the [`v0.8.2`](https://github.com/Hedronite/rust-tops/tree/v0.8.2) tag:
 
 ```bash
 kit=../rust-tops

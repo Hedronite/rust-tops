@@ -7,19 +7,21 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.7.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.8.1`, Cargo `0.8.1` |
+| Package | `cargo-tops` and git tag | `v0.8.2`, Cargo `0.8.2` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0.
 
-## [Unreleased]
+## [0.8.2] - 2026-12-18
+
+**Patch release on protocol 1.7.0.** Package `0.8.2` adds two-lane `gate` concurrency with optional `wall_seconds`, `cargo tops gate --only <LAYER>` layer selection, and refusal of partial `--only` reports by `baseline --init` and baseline refresh. No protocol change and no new external crates.
 
 ### Added
 
-- `cargo tops gate --only <LAYER>` (repeatable, comma-separated) runs just the selected layers, normalized to `rust-tops.yaml` order, with fail-closed exit 2 for unknown, disabled, above-`--max-tier`, or `crap`-without-`coverage` selections; `report.json` gains the optional `only` array and unselected enabled layers are marked `not-run` with detail `not selected by --only`. `cargo tops baseline --init` and baseline refresh refuse a partial `--only` report with exit 1 and name the selected layers, while `baseline --check` is unaffected. The schema stays protocol 1.7.0.
+- (#108) `cargo tops gate --only <LAYER>` (repeatable, comma-separated) runs just the selected layers, normalized to `rust-tops.yaml` order, with fail-closed exit 2 for unknown, disabled, above-`--max-tier`, or `crap`-without-`coverage` selections; `report.json` gains the optional `only` array and unselected enabled layers are marked `not-run` with detail `not selected by --only`. `cargo tops baseline --init` and baseline refresh refuse a partial `--only` report with exit 1 and name the selected layers, while `baseline --check` is unaffected. The schema stays protocol 1.7.0.
 
 ### Changed
 
-- `cargo tops gate` runs live `coverage` beside a sequential `static-lint` -> `doc` -> `security-advisory` lane with `std::thread::scope` when the coverage and ordinary Cargo target dirs are distinct, capturing raw lane output and replaying it in `rust-tops.yaml` protocol order; `crap` and `mutation` stay after the join, and equal target dirs, `--dry-run`, or a single active lane fall back to sequential execution. Pre-existing nextest JUnit evidence is cleared before coverage starts, and `report.json` gains the optional `wall_seconds` field (also printed as `wall: X.Xs`) with the protocol unchanged at 1.7.0. Timing results are recorded in [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md).
+- (#107) `cargo tops gate` runs live `coverage` beside a sequential `static-lint` -> `doc` -> `security-advisory` lane with `std::thread::scope` when the coverage and ordinary Cargo target dirs are distinct, capturing raw lane output and replaying it in `rust-tops.yaml` protocol order; `crap` and `mutation` stay after the join, and equal target dirs, `--dry-run`, or a single active lane fall back to sequential execution. Pre-existing nextest JUnit evidence is cleared before coverage starts, and `report.json` gains the optional `wall_seconds` field (also printed as `wall: X.Xs`) with the protocol unchanged at 1.7.0. Timing results are recorded in [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md).
 
 ## [0.8.1] - 2026-12-17
 
@@ -429,7 +431,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/Hedronite/rust-tops/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Hedronite/rust-tops/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Hedronite/rust-tops/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Hedronite/rust-tops/compare/v0.6.0...v0.7.0

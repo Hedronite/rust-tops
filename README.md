@@ -41,7 +41,7 @@ Rust-TOPS turns standard Cargo quality tools into **one deterministic CI gate** 
 Requires **Rust 1.99.1** to compile `cargo-tops`.
 
 ```bash
-cargo install cargo-tops --version 0.8.1 --locked
+cargo install cargo-tops --version 0.8.2 --locked
 ```
 
 **Adopt an existing Cargo workspace** (two steps, so `rust-tops.lock` is tracked before the first gate):
@@ -107,6 +107,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | [`POLICIES.md`](POLICIES.md) | CI floor and operational rules |
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
+| [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md) | Gate timing baseline for two-lane concurrency |
 | [`spec/`](spec/) & [`laws/`](laws/) | Lean 4 specification, proofs, and `H-01`–`H-53` law catalog |
 | [`profiles/`](profiles/) & [`schema/`](schema/) | Per-class floor profiles and JSON Schemas (draft 2020-12) |
 | [`config/`](config/) & [`examples/`](examples/) | Drop-in configs, GitHub Actions floor, and fixture crates |
@@ -117,7 +118,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Plane | Pin | Details |
 | --- | --- | --- |
 | Protocol | 1.7.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.8.1 | [`Cargo.toml`](Cargo.toml), [`v0.8.1`](https://github.com/Hedronite/rust-tops/releases/tag/v0.8.1), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
+| Package | 0.8.2 | [`Cargo.toml`](Cargo.toml), [`v0.8.2`](https://github.com/Hedronite/rust-tops/releases/tag/v0.8.2), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
