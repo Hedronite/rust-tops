@@ -21,6 +21,8 @@ use crate::profiles;
 use crate::steps;
 pub(crate) use crate::steps::Outcome;
 
+mod commands;
+
 /// One chain of steps `gate` ran, or could not run, for a layer.
 pub(crate) struct Run {
     pub layer: String,
@@ -310,9 +312,20 @@ fn not_evaluated_because(reason: &str) -> Choice {
 /// Run `body` on the parsed workflows, or say why there are none.
 fn with_workflows(ctx: &Ctx<'_>, body: impl FnOnce(&[Workflow], Vec<String>) -> Choice) -> Choice {
     match &ctx.workflows {
-        Workflows::Absent => not_evaluated_because("no workflow under .github/workflows"),
+        Workflows::Absent => no_workflow(ctx.dir),
         Workflows::Broken(err) => not_evaluated_owned(format!("workflow did not parse: {err}")),
         Workflows::Parsed(wfs) => body(wfs, wfs.iter().map(|wf| wf.rel.clone()).collect()),
+    }
+}
+
+fn no_workflow(dir: &Path) -> Choice {
+    match commands::ci_system(dir) {
+        commands::CiSystem::Other => not_evaluated_because(
+            "no GitHub Actions workflow; another CI system is not evaluated (Q10)",
+        ),
+        commands::CiSystem::None | commands::CiSystem::GitHubActions => {
+            not_evaluated_because("no workflow under .github/workflows")
+        }
     }
 }
 
@@ -399,32 +412,6 @@ fn steps(job: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Job id and `name:`, lowercased, for keyword matches.
-fn job_labels(wfs: &[Workflow]) -> Vec<String> {
-    wfs.iter()
-        .flat_map(jobs)
-        .map(|(id, job)| {
-            let name = job.get("name").and_then(Value::as_str).unwrap_or("");
-            format!("{id} {name}").to_lowercase()
-        })
-        .collect()
-}
-
-fn job_segments(job: &Value) -> Vec<Vec<String>> {
-    steps(job)
-        .iter()
-        .filter_map(|step| step.get("run").and_then(Value::as_str))
-        .flat_map(segments)
-        .collect()
-}
-
-fn wf_segments(wfs: &[Workflow]) -> Vec<Vec<String>> {
-    wfs.iter()
-        .flat_map(jobs)
-        .flat_map(|(_, job)| job_segments(job))
-        .collect()
-}
-
 fn starts_comment(current: &str, line: &str) -> bool {
     current.is_empty() && line.starts_with('#')
 }
@@ -468,11 +455,25 @@ enum Quote {
     Double,
 }
 
-/// One shell command segment, and whether a word in it can expand at run time.
-#[derive(Debug, PartialEq, Eq)]
+/// The operator before a shell segment on its logical line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum ShellOp {
+    #[default]
+    Start,
+    And,
+    Or,
+    Semi,
+    Pipe,
+}
+
+/// One shell command segment: its words, whether a word can expand at run
+/// time, its logical line in the `run:` block, and the operator before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ShellSegment {
     words: Vec<String>,
     opaque: bool,
+    line: usize,
+    op: ShellOp,
 }
 
 #[derive(Default)]
@@ -484,6 +485,8 @@ struct ShellState {
     opaque: bool,
     quote: Quote,
     escape: bool,
+    line: usize,
+    op: ShellOp,
 }
 
 impl ShellState {
@@ -557,17 +560,25 @@ impl ShellState {
     }
 
     fn operator(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-        if ch == '&' {
-            self.ampersand(chars);
-        } else {
-            self.end_segment();
+        match ch {
+            '&' => self.ampersand(chars),
+            '|' => {
+                let op = if chars.peek() == Some(&'|') {
+                    chars.next();
+                    ShellOp::Or
+                } else {
+                    ShellOp::Pipe
+                };
+                self.end_segment(op);
+            }
+            _ => self.end_segment(ShellOp::Semi),
         }
     }
 
     fn ampersand(&mut self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         if chars.peek() == Some(&'&') {
             chars.next();
-            self.end_segment();
+            self.end_segment(ShellOp::And);
         } else {
             self.word_char('&');
         }
@@ -602,7 +613,7 @@ impl ShellState {
         }
     }
 
-    fn end_segment(&mut self) {
+    fn end_segment(&mut self, next_op: ShellOp) {
         self.end_word();
         if self.words.is_empty() {
             return;
@@ -610,18 +621,24 @@ impl ShellState {
         self.segments.push(ShellSegment {
             words: std::mem::take(&mut self.words),
             opaque: self.opaque,
+            line: self.line,
+            op: self.op,
         });
+        self.op = next_op;
         self.opaque = false;
     }
 
     fn finish(mut self) -> Vec<ShellSegment> {
-        self.end_segment();
+        self.end_segment(ShellOp::Start);
         self.segments
     }
 }
 
-fn split_segments(line: &str) -> Vec<ShellSegment> {
-    let mut state = ShellState::default();
+fn split_segments(line: &str, line_no: usize) -> Vec<ShellSegment> {
+    let mut state = ShellState {
+        line: line_no,
+        ..ShellState::default()
+    };
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
         if state.step(ch, &mut chars) {
@@ -634,12 +651,14 @@ fn split_segments(line: &str) -> Vec<ShellSegment> {
 fn shell_segments(run: &str) -> Vec<ShellSegment> {
     logical_lines(run)
         .iter()
-        .flat_map(|line| split_segments(line))
+        .enumerate()
+        .flat_map(|(line_no, line)| split_segments(line, line_no))
         .collect()
 }
 
 /// Shell commands in a `run:` block: comment lines dropped, backslash
 /// continuations joined, then split on unquoted `&&`, `||`, `;` and `|`.
+#[cfg(test)]
 pub(crate) fn segments(run: &str) -> Vec<Vec<String>> {
     shell_segments(run)
         .into_iter()
@@ -659,6 +678,7 @@ fn cargo_sub(segment: &[String]) -> Option<&str> {
 }
 
 /// Whether a segment is `cargo tops gate ...`.
+#[cfg(test)]
 fn is_tops_gate(segment: &[String]) -> bool {
     if cargo_sub(segment) != Some("tops") {
         return false;
@@ -666,11 +686,6 @@ fn is_tops_gate(segment: &[String]) -> bool {
     let mut tokens = segment.iter().skip_while(|token| token.as_str() != "tops");
     let _ = tokens.next();
     tokens.next().map(String::as_str) == Some("gate")
-}
-
-/// Whether any `run:` segment of the workflows runs `cargo tops gate`.
-fn wf_has_tops_gate(wfs: &[Workflow]) -> bool {
-    wf_segments(wfs).iter().any(|seg| is_tops_gate(seg))
 }
 
 fn has(segment: &[String], flag: &str) -> bool {
@@ -744,16 +759,6 @@ fn rustflags_tokens(table: &toml::Table) -> Vec<String> {
     out
 }
 
-const CARGO_CONFIGS: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
-
-pub(crate) fn cargo_config_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<String> {
-    CARGO_CONFIGS
-        .iter()
-        .filter_map(|rel| read_toml(dir, rel, read))
-        .flat_map(|table| rustflags_tokens(&table))
-        .collect()
-}
-
 fn layer_ran(ctx: &Ctx<'_>, layer: &str) -> bool {
     ctx.runs
         .iter()
@@ -804,14 +809,8 @@ fn class_jobs(ctx: &Ctx<'_>) -> Choice {
         return not_evaluated_owned(format!("class {} has no row in §4", ctx.cfg.crate_.class));
     };
     with_workflows(ctx, |wfs, mut read| {
-        let labels = job_labels(wfs);
-        let gate = wf_has_tops_gate(wfs);
-        let met = keywords.iter().all(|word| {
-            labels.iter().any(|label| label.contains(word))
-                || (gate && CORE_KEYWORDS.contains(word))
-        });
         read.insert(0, "rust-tops.yaml".into());
-        fact(met, read)
+        fact(commands::class_commands_match(wfs, keywords), read)
     })
 }
 
@@ -822,35 +821,20 @@ fn static_lint_tier0(cfg: &TopsConfig) -> bool {
     })
 }
 
-/// Whether the workflow files (or their absence) gate formatting: a direct
-/// `cargo fmt --check` segment or `cargo tops gate`.
-fn workflows_fmt_gated(ctx: &Ctx<'_>, read: &mut Vec<String>) -> Result<bool, String> {
-    match &ctx.workflows {
-        Workflows::Absent => Ok(true),
-        Workflows::Broken(err) => Err(format!("workflow did not parse: {err}")),
-        Workflows::Parsed(wfs) => {
-            read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-            let fmt = wf_segments(wfs)
-                .iter()
-                .any(|seg| cargo_sub(seg) == Some("fmt") && has(seg, "--check"));
-            Ok(fmt || wf_has_tops_gate(wfs))
-        }
-    }
-}
-
-/// H-22. `static-lint` is an enabled tier-0 layer with `fmt_check`, and every
-/// workflow set, when there is one, runs `cargo fmt --check` or `cargo tops
-/// gate`.
+/// H-22. `static-lint` is an enabled tier-0 layer with `fmt_check`, and the
+/// GitHub Actions workflows run `cargo fmt --check` or a live gate with
+/// `static-lint`, unless the command is neutralized or only echoed.
 fn fmt_is_tier0(ctx: &Ctx<'_>) -> Choice {
     let tier0 = static_lint_tier0(ctx.cfg);
     let fmt_check =
         yaml_at(&ctx.yaml, &["gates", "lint", "fmt_check"]).and_then(Value::as_bool) != Some(false);
-    let mut read = vec!["rust-tops.yaml".to_string()];
-    let in_ci = match workflows_fmt_gated(ctx, &mut read) {
-        Ok(in_ci) => in_ci,
-        Err(err) => return not_evaluated_owned(err),
-    };
-    fact(tier0 && fmt_check && in_ci, read)
+    with_workflows(ctx, |wfs, mut read| {
+        read.insert(0, "rust-tops.yaml".into());
+        fact(
+            tier0 && fmt_check && commands::fmt_workflow_gated(wfs),
+            read,
+        )
+    })
 }
 
 /// git in `dir` with optional locks off: no read here refreshes or rewrites
@@ -1042,11 +1026,17 @@ fn agrees(
     index.0 == head.0 && index.1 == head.1 && work == head.1 && worktree_matches(top, rel, &head.0)
 }
 
-/// H-24. Some workflow job is an MSRV job.
+/// H-24. A workflow job pins or uses the declared MSRV toolchain and runs a
+/// real cargo check/build/test/nextest/clippy command.
 fn msrv_enforced(ctx: &Ctx<'_>) -> Choice {
+    let expected = commands::is_msrv_target(ctx);
+    let channel = commands::file_channel(ctx.dir);
     with_workflows(ctx, |wfs, read| {
+        let Some(expected) = expected.as_deref() else {
+            return not_evaluated_because("no declared MSRV or toolchain channel");
+        };
         fact(
-            job_labels(wfs).iter().any(|label| label.contains("msrv")),
+            commands::msrv_jobs_match(wfs, expected, channel.as_deref()),
             read,
         )
     })
@@ -1089,19 +1079,6 @@ pub(crate) fn toolchain_channel(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A toolchain step with a versioned `toolchain:` input or a versioned
-/// `dtolnay/rust-toolchain@<ref>`.
-fn job_pins_toolchain(job: &Value) -> bool {
-    steps(job).iter().any(|step| {
-        let input = yaml_at(step, &["with", "toolchain"]).and_then(Value::as_str);
-        let reference = step
-            .get("uses")
-            .and_then(Value::as_str)
-            .and_then(|uses| uses.strip_prefix("dtolnay/rust-toolchain@"));
-        input.is_some_and(versioned) || reference.is_some_and(versioned)
-    })
-}
-
 /// The toolchain file that applies to `dir`, named from it, and its text: the
 /// nearest directory up to the workspace root with a file that reads.
 fn toolchain_text(dir: &Path) -> Option<(String, String)> {
@@ -1118,22 +1095,6 @@ fn toolchain_text(dir: &Path) -> Option<(String, String)> {
     Some((named, raw))
 }
 
-fn runs_clippy_or_gate(job: &Value) -> bool {
-    job_segments(job)
-        .iter()
-        .any(|seg| cargo_sub(seg) == Some("clippy") || is_tops_gate(seg))
-}
-
-fn clippy_jobs_pinned(wfs: &[Workflow]) -> bool {
-    let clippy_jobs: Vec<&Value> = wfs
-        .iter()
-        .flat_map(jobs)
-        .map(|(_, job)| job)
-        .filter(|job| runs_clippy_or_gate(job))
-        .collect();
-    !clippy_jobs.is_empty() && clippy_jobs.iter().all(|job| job_pins_toolchain(job))
-}
-
 /// H-25. A rust-toolchain file names a version; without one, every workflow
 /// job that runs clippy or `cargo tops gate` installs a versioned toolchain.
 fn clippy_toolchain_pinned(ctx: &Ctx<'_>) -> Choice {
@@ -1144,49 +1105,26 @@ fn clippy_toolchain_pinned(ctx: &Ctx<'_>) -> Choice {
     let absent = "rust-toolchain.toml (absent)".to_string();
     let wfs = match ctx.workflows.checked() {
         Ok(Some(wfs)) => wfs,
-        Ok(None) => return fact(false, vec![absent, ".github/workflows (absent)".into()]),
+        Ok(None) => return no_workflow(ctx.dir),
         Err(reason) => return not_evaluated_owned(reason),
     };
     let mut read = vec![absent];
     read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-    fact(clippy_jobs_pinned(wfs), read)
+    fact(commands::clippy_jobs_pinned(wfs, None), read)
 }
 
 const GROUPS: [&str; 2] = ["clippy::pedantic", "clippy::restriction"];
 
 /// H-26. No `clippy::pedantic` or `clippy::restriction` turned on as a group
-/// in `rust-tops.yaml`, `Cargo.toml` lints, Cargo config rustflags, or a
-/// workflow command. Crate attributes in source are not read.
+/// in `rust-tops.yaml` (`gates.lint.clippy_deny`), `Cargo.toml` lints, Cargo
+/// config rustflags, workflow environment, or a workflow command. Crate
+/// attributes in source are not read.
 fn no_pedantic_group(ctx: &Ctx<'_>) -> Choice {
     let mut read = vec!["rust-tops.yaml".to_string()];
-    let mut group = yaml_at(&ctx.yaml, &["gates", "lint", "clippy_deny"])
-        .and_then(Value::as_array)
-        .is_some_and(|lints| {
-            lints
-                .iter()
-                .any(|lint| lint.as_str().is_some_and(|s| GROUPS.contains(&s)))
-        });
-    if let Some(manifest) = read_toml(ctx.dir, "Cargo.toml", &mut read) {
-        group |= ["pedantic", "restriction"].iter().any(|name| {
-            applied_level(ctx.dir, &manifest, "clippy", name, &mut read)
-                .is_some_and(|level| matches!(level.as_str(), "warn" | "deny" | "forbid"))
-        });
+    match commands::pedantic_group(ctx, &mut read) {
+        Ok(group) => fact(!group, read),
+        Err(reason) => not_evaluated_owned(reason),
     }
-    let flags = cargo_config_tokens(ctx.dir, &mut read);
-    group |= GROUPS.iter().any(|g| sets_level(&flags, ENABLE, g));
-    match &ctx.workflows {
-        Workflows::Absent => {}
-        Workflows::Broken(err) => {
-            return not_evaluated_owned(format!("workflow did not parse: {err}"))
-        }
-        Workflows::Parsed(wfs) => {
-            read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-            group |= wf_segments(wfs)
-                .iter()
-                .any(|seg| GROUPS.iter().any(|g| sets_level(seg, ENABLE, g)));
-        }
-    }
-    fact(!group, read)
 }
 
 fn skips_baseline(tokens: &[String]) -> bool {
@@ -1286,7 +1224,7 @@ fn tool_present(ctx: &Ctx<'_>) -> Choice {
     if runs.is_empty() {
         return not_evaluated_because("no command ran in this gate");
     }
-    let met = runs.iter().all(|run| run.outcome != Outcome::ToolMissing);
+    let met = runs.iter().all(|run| !run.outcome.lacks_tool());
     fact(met, vec!["gate: tool lookup".into()])
 }
 
@@ -1315,34 +1253,13 @@ fn crap_wires_coverage(ctx: &Ctx<'_>) -> Choice {
 }
 
 /// H-45. Workflow coverage runs with every `--all-features` / `--workspace`
-/// flag a workflow test run uses.
+/// flag a workflow test run uses, or a live gate runs coverage.
 fn coverage_features(ctx: &Ctx<'_>) -> Choice {
-    with_workflows(ctx, |wfs, read| {
-        let segs = wf_segments(wfs);
-        let coverage: Vec<&Vec<String>> = segs
-            .iter()
-            .filter(|seg| cargo_sub(seg) == Some("llvm-cov"))
-            .collect();
-        let tests: Vec<&Vec<String>> = segs
-            .iter()
-            .filter(|seg| match cargo_sub(seg) {
-                Some("nextest") => true,
-                Some("test") => !has(seg, "--doc"),
-                _ => false,
-            })
-            .collect();
-        if coverage.is_empty() || tests.is_empty() {
-            if wf_has_tops_gate(wfs) {
-                return fact(true, read);
-            }
-            return not_evaluated_because(
-                "workflows lack a cargo llvm-cov run or a test run to compare",
-            );
+    with_workflows(ctx, |wfs, read| match commands::coverage_features(wfs) {
+        Some(met) => fact(met, read),
+        None => {
+            not_evaluated_because("workflows lack a cargo llvm-cov run or a test run to compare")
         }
-        let narrow = ["--all-features", "--workspace"].iter().any(|flag| {
-            tests.iter().any(|seg| has(seg, flag)) && coverage.iter().any(|seg| !has(seg, flag))
-        });
-        fact(!narrow, read)
     })
 }
 
@@ -1374,52 +1291,16 @@ fn perf_runner(ctx: &Ctx<'_>) -> Choice {
     )
 }
 
-/// Whether one logical `run:` line chains a cargo command and a `test -s`
-/// check with `&&`.
-fn chains_cargo_test_s(run: &str) -> bool {
-    logical_lines(run).iter().any(|line| {
-        let parts: Vec<Vec<String>> = line
-            .split("&&")
-            .map(|part| part.split_whitespace().map(str::to_string).collect())
-            .collect();
-        let cargo = parts.iter().any(|part| cargo_sub(part).is_some());
-        let check = parts.iter().any(|part| {
-            part.windows(2).any(|pair| {
-                pair.first().map(String::as_str) == Some("test")
-                    && pair.get(1).map(String::as_str) == Some("-s")
-            })
-        });
-        parts.len() > 1 && cargo && check
-    })
-}
-
-/// H-50. No `test -s` is an argument of a cargo command (a backslash
-/// continuation folds it in) or chained onto one with `&&`; without a
-/// standalone check, `cargo tops gate` fails closed on both artifacts.
+/// H-50. No `test -s` is an argument of a cargo command or chained to one on
+/// the same logical line; a real standalone `test -s <path>` or a live gate
+/// running coverage or crap covers the artifacts.
 fn artifact_own_step(ctx: &Ctx<'_>) -> Choice {
-    with_workflows(ctx, |wfs, read| {
-        let segs = wf_segments(wfs);
-        let is_check = |pair: &[String]| {
-            pair.first().map(String::as_str) == Some("test")
-                && pair.get(1).map(String::as_str) == Some("-s")
-        };
-        let folded = segs
-            .iter()
-            .any(|seg| cargo_sub(seg).is_some() && seg.windows(2).any(is_check));
-        let chained = wfs.iter().flat_map(jobs).any(|(_, job)| {
-            steps(job)
-                .iter()
-                .filter_map(|step| step.get("run").and_then(Value::as_str))
-                .any(chains_cargo_test_s)
-        });
-        if folded || chained {
-            return fact(false, read);
+    with_workflows(ctx, |wfs, read| match commands::artifact_check(wfs) {
+        commands::ArtifactCheck::Folded => fact(false, read),
+        commands::ArtifactCheck::Covered => fact(true, read),
+        commands::ArtifactCheck::Missing => {
+            not_evaluated_because("no test -s artifact check in a workflow")
         }
-        let own = segs.iter().any(|seg| is_check(seg));
-        if !own && !wf_has_tops_gate(wfs) {
-            return not_evaluated_because("no test -s artifact check in a workflow");
-        }
-        fact(true, read)
     })
 }
 
@@ -1435,15 +1316,20 @@ pub(crate) fn floor_jobs() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// H-52. Every job of the drop-in workflow is still a job somewhere.
+/// H-52. The drop-in floor jobs run real commands: an `msrv` job checks the
+/// declared toolchain and `tops-gate` (or a `tops-gate-member` matrix plus a
+/// `tops-gate` fan-in that needs it) runs a live full gate.
 fn drop_in_floor(ctx: &Ctx<'_>) -> Choice {
-    let floor = floor_jobs();
-    if floor.is_empty() {
+    if floor_jobs().is_empty() {
         return not_evaluated_because("the drop-in workflow template did not parse");
     }
+    let expected = commands::is_msrv_target(ctx);
+    let channel = commands::file_channel(ctx.dir);
     with_workflows(ctx, |wfs, read| {
-        let present: Vec<&str> = wfs.iter().flat_map(jobs).map(|(id, _)| id).collect();
-        fact(floor.iter().all(|id| present.contains(&id.as_str())), read)
+        fact(
+            commands::drop_in_floor_ok(wfs, expected.as_deref(), channel.as_deref()),
+            read,
+        )
     })
 }
 
@@ -1466,30 +1352,30 @@ fn manifest_denies_warnings(ctx: &Ctx<'_>, read: &mut Vec<String>) -> bool {
         .is_some_and(|level| matches!(level.as_str(), "deny" | "forbid"))
 }
 
-fn workflow_rustflags_deny_warnings(ctx: &Ctx<'_>, read: &mut Vec<String>) -> Result<bool, String> {
-    let Some(wfs) = ctx.workflows.checked()? else {
-        return Ok(false);
-    };
-    read.extend(wfs.iter().map(|wf| wf.rel.clone()));
-    Ok(wfs.iter().any(|wf| {
-        env_values(wf, "RUSTFLAGS").any(|flags| sets_level(&flag_tokens(flags), DENY, "warnings"))
-    }))
-}
-
-/// H-53. `-D warnings` has no second site: not in workflow `RUSTFLAGS`, Cargo
-/// config rustflags, or `Cargo.toml` `[lints.rust] warnings`.
+/// H-53. `-D warnings` has no second site: not in workflow rustflags or
+/// command prefixes, Cargo config rustflags, or `Cargo.toml` `[lints.rust]
+/// warnings`. With no GitHub Actions workflow the workflow site cannot be read,
+/// so it is not evaluated unless a file already refuses; non-GitHub CI is not
+/// evaluated (Q10).
 fn single_deny_site(ctx: &Ctx<'_>) -> Choice {
     let mut read = Vec::new();
-    let mut extra = manifest_denies_warnings(ctx, &mut read);
-    extra |= sets_level(&cargo_config_tokens(ctx.dir, &mut read), DENY, "warnings");
-    match workflow_rustflags_deny_warnings(ctx, &mut read) {
-        Ok(workflow_extra) => extra |= workflow_extra,
-        Err(reason) => return not_evaluated_owned(reason),
+    let manifest = manifest_denies_warnings(ctx, &mut read);
+    let config = sets_level(
+        &commands::config_flag_tokens(ctx.dir, &mut read),
+        DENY,
+        "warnings",
+    );
+    if manifest || config {
+        return fact(false, read);
     }
-    if read.is_empty() {
-        return not_evaluated_because("no Cargo.toml, Cargo config, or workflow to read");
+    match &ctx.workflows {
+        Workflows::Absent => no_workflow(ctx.dir),
+        Workflows::Broken(err) => not_evaluated_owned(format!("workflow did not parse: {err}")),
+        Workflows::Parsed(wfs) => {
+            read.extend(wfs.iter().map(|wf| wf.rel.clone()));
+            fact(!commands::workflow_denies_warnings(wfs), read)
+        }
     }
-    fact(!extra, read)
 }
 
 /// Every group name `cargo clippy -- -W help` lists: clippy's ten and the
@@ -2647,7 +2533,7 @@ mod tests {
         };
         assert_eq!(reason, "workflow did not parse: ci.yml: bad");
         let ctx = ctx_with(&cfg, &[]);
-        assert!(matches!(fmt_is_tier0(&ctx), Choice::Fact { met: true, .. }));
+        assert!(matches!(fmt_is_tier0(&ctx), Choice::NotEvaluated { .. }));
     }
 
     /// The table's law names, in order.
@@ -2795,14 +2681,14 @@ mod tests {
         let pinned = workflow(
             "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy -- -D warnings\n",
         );
-        assert!(clippy_jobs_pinned(&[pinned]));
+        assert!(commands::clippy_jobs_pinned(&[pinned], None));
         let unpinned =
             workflow("jobs:\n  lint:\n    steps:\n      - run: cargo clippy -- -D warnings\n");
-        assert!(!clippy_jobs_pinned(&[unpinned]));
+        assert!(!commands::clippy_jobs_pinned(&[unpinned], None));
         let no_clippy = workflow(
             "jobs:\n  test:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo test\n",
         );
-        assert!(!clippy_jobs_pinned(&[no_clippy]));
+        assert!(!commands::clippy_jobs_pinned(&[no_clippy], None));
     }
 
     #[test]
@@ -2862,12 +2748,17 @@ mod tests {
             class_jobs(&ctx_for_workflows(&library, gate)),
             Choice::Fact { met: true, .. }
         ));
-        let legacy = "jobs:\n  clippy:\n    steps: []\n  nextest:\n    steps: []\n  coverage:\n    steps: []\n";
+        let labels_only = "jobs:\n  clippy:\n    steps: []\n  nextest:\n    steps: []\n  coverage:\n    steps: []\n";
+        assert!(matches!(
+            class_jobs(&ctx_for_workflows(&library, labels_only)),
+            Choice::Fact { met: false, .. }
+        ));
+        let legacy = "jobs:\n  clippy:\n    steps:\n      - run: cargo clippy -- -D warnings\n  nextest:\n    steps:\n      - run: cargo nextest run\n  coverage:\n    steps:\n      - run: cargo llvm-cov nextest --lcov\n";
         assert!(matches!(
             class_jobs(&ctx_for_workflows(&library, legacy)),
             Choice::Fact { met: true, .. }
         ));
-        let missing = "jobs:\n  clippy:\n    steps: []\n  nextest:\n    steps: []\n";
+        let missing = "jobs:\n  clippy:\n    steps:\n      - run: cargo clippy -- -D warnings\n  nextest:\n    steps:\n      - run: cargo nextest run\n";
         assert!(matches!(
             class_jobs(&ctx_for_workflows(&library, missing)),
             Choice::Fact { met: false, .. }
@@ -2878,7 +2769,12 @@ mod tests {
             class_jobs(&ctx_for_workflows(&parser, gate)),
             Choice::Fact { met: false, .. }
         ));
-        let with_fuzz = "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n  fuzz-smoke:\n    steps: []\n";
+        let echo_fuzz = "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n  fuzz-smoke:\n    steps:\n      - run: echo ok\n";
+        assert!(matches!(
+            class_jobs(&ctx_for_workflows(&parser, echo_fuzz)),
+            Choice::Fact { met: false, .. }
+        ));
+        let with_fuzz = "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n  fuzz-smoke:\n    steps:\n      - run: cargo +nightly fuzz run target\n";
         assert!(matches!(
             class_jobs(&ctx_for_workflows(&parser, with_fuzz)),
             Choice::Fact { met: true, .. }
@@ -2940,23 +2836,26 @@ mod tests {
         let pinned_gate = workflow(
             "jobs:\n  tops-gate:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo tops gate --max-tier 1\n",
         );
-        assert!(clippy_jobs_pinned(&[pinned_gate]));
+        assert!(commands::clippy_jobs_pinned(&[pinned_gate], None));
         let unpinned_gate = workflow(
             "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n",
         );
-        assert!(!clippy_jobs_pinned(&[unpinned_gate]));
+        assert!(!commands::clippy_jobs_pinned(&[unpinned_gate], None));
         let dynamic_gate = workflow(
             "jobs:\n  tops-gate:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: ${{ steps.toolchain.outputs.channel }}\n      - run: cargo tops gate --max-tier 1\n",
         );
-        assert!(!clippy_jobs_pinned(&[dynamic_gate]));
+        assert!(!commands::clippy_jobs_pinned(&[dynamic_gate], None));
         let pinned_lint_unpinned_gate = workflow(
             "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n",
         );
-        assert!(!clippy_jobs_pinned(&[pinned_lint_unpinned_gate]));
+        assert!(!commands::clippy_jobs_pinned(
+            &[pinned_lint_unpinned_gate],
+            None
+        ));
         let pinned_lint_and_gate = workflow(
             "jobs:\n  lint:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo clippy\n  tops-gate:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n      - run: cargo tops gate --max-tier 1\n",
         );
-        assert!(clippy_jobs_pinned(&[pinned_lint_and_gate]));
+        assert!(commands::clippy_jobs_pinned(&[pinned_lint_and_gate], None));
     }
 
     #[test]
@@ -3022,35 +2921,71 @@ mod tests {
             artifact_own_step(&ctx_for_workflows(&cfg, none)),
             Choice::NotEvaluated { .. }
         ));
-        assert!(chains_cargo_test_s("cargo llvm-cov x && test -s y"));
-        assert!(chains_cargo_test_s("test -s y && cargo crap"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x\ntest -s y"));
-        assert!(!chains_cargo_test_s("test -s y && echo hi"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x && echo hi"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x && test -f y"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x && foo -s y"));
-        assert!(!chains_cargo_test_s("cargo llvm-cov x test -s y"));
     }
 
     #[test]
     fn drop_in_floor_passes_legacy_and_multi_member_but_not_a_missing_job() {
         let cfg = cfg();
-        let legacy = "jobs:\n  fmt-clippy-deny:\n    steps: []\n  nextest:\n    steps: []\n  msrv:\n    steps: []\n  feature-matrix:\n    steps: []\n  coverage-crap:\n    steps: []\n  tops-gate:\n    steps: []\n";
+        let pin = "      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.99.1\n";
+        let legacy = format!("jobs:\n  fmt-clippy-deny:\n    steps:\n      - run: cargo fmt --all -- --check\n  nextest:\n    steps:\n      - run: cargo nextest run\n  msrv:\n    steps:\n{pin}      - run: cargo check --locked\n  feature-matrix:\n    steps:\n      - run: cargo check --no-default-features\n  coverage-crap:\n    steps:\n      - run: cargo llvm-cov nextest --lcov\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n");
         assert!(matches!(
-            drop_in_floor(&ctx_for_workflows(&cfg, legacy)),
+            drop_in_floor(&ctx_for_workflows(&cfg, &legacy)),
             Choice::Fact { met: true, .. }
         ));
-        let multi = "jobs:\n  msrv:\n    steps: []\n  tops-gate-member:\n    steps: []\n  tops-gate:\n    needs: [tops-gate-member]\n    steps: []\n";
+        let multi = format!("jobs:\n  msrv:\n    steps:\n{pin}      - run: cargo check --locked\n  tops-gate-member:\n    steps:\n      - run: cargo tops gate --max-tier 1\n  tops-gate:\n    needs: [tops-gate-member]\n    steps: []\n");
         assert!(matches!(
-            drop_in_floor(&ctx_for_workflows(&cfg, multi)),
+            drop_in_floor(&ctx_for_workflows(&cfg, &multi)),
             Choice::Fact { met: true, .. }
         ));
-        let missing = "jobs:\n  tops-gate:\n    steps: []\n";
+        let echo_ok = format!("jobs:\n  msrv:\n    steps:\n{pin}      - run: echo ok\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n");
+        assert!(matches!(
+            drop_in_floor(&ctx_for_workflows(&cfg, &echo_ok)),
+            Choice::Fact { met: false, .. }
+        ));
+        let dry = format!("jobs:\n  msrv:\n    steps:\n{pin}      - run: cargo check\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1 --dry-run\n");
+        assert!(matches!(
+            drop_in_floor(&ctx_for_workflows(&cfg, &dry)),
+            Choice::Fact { met: false, .. }
+        ));
+        let missing =
+            "jobs:\n  tops-gate:\n    steps:\n      - run: cargo tops gate --max-tier 1\n";
         assert!(matches!(
             drop_in_floor(&ctx_for_workflows(&cfg, missing)),
             Choice::Fact { met: false, .. }
         ));
+    }
+
+    #[test]
+    fn perf_runner_requires_every_enabled_perf_layer_to_pass() {
+        let mut cfg = cfg();
+        for layer in cfg.layers.iter_mut() {
+            if layer.id == "bench-criterion" {
+                layer.enabled = true;
+            }
+        }
+        let passed = [
+            run("bench-criterion", "cargo bench", Outcome::Passed),
+            run("bench-callgrind", "cargo bench", Outcome::Passed),
+        ];
+        let ctx = Ctx {
+            max_tier: 5,
+            ..ctx_with(&cfg, &passed)
+        };
+        assert!(matches!(perf_runner(&ctx), Choice::Fact { met: true, .. }));
+        let failed = [
+            run("bench-criterion", "cargo bench", Outcome::Failed),
+            run("bench-callgrind", "cargo bench", Outcome::Passed),
+        ];
+        let ctx = Ctx {
+            max_tier: 5,
+            ..ctx_with(&cfg, &failed)
+        };
+        assert!(matches!(perf_runner(&ctx), Choice::Fact { met: false, .. }));
+        let ctx = Ctx {
+            max_tier: 1,
+            ..ctx_with(&cfg, &passed)
+        };
+        assert!(matches!(perf_runner(&ctx), Choice::NotEvaluated { .. }));
     }
 
     #[test]

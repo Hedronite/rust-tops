@@ -741,7 +741,7 @@ mod tests {
         let core = super::adoption_record(&super::profile_yaml("library-core", "demo").unwrap());
         assert!(!core.contains("{{"), "{core}");
         for want in [
-            "| Protocol version | `1.7.0` |",
+            "| Protocol version | `1.8.0` |",
             "| `demo` | `library-core` | `rust-tops.yaml` | 95 | 90 | 90 | 6 | 4 |",
             concat!(
                 "cargo install cargo-tops --version ",
@@ -777,7 +777,7 @@ mod tests {
             format!("exemptions:\n{exemptions}")
         };
         format!(
-            "protocol:\n  version: \"1.7.0\"\ncrate:\n  name: {name}\n  class: library-core\nenforce: ratchet\n{baseline}{exemptions}gates:\n  coverage:\n    line_min_pct: 90\n    region_min_pct: 85\n    per_file_line_min_pct: 90\n  crap:\n    threshold_agent: 6\n    threshold_human: 4\n"
+            "protocol:\n  version: \"1.8.0\"\ncrate:\n  name: {name}\n  class: library-core\nenforce: ratchet\n{baseline}{exemptions}gates:\n  coverage:\n    line_min_pct: 90\n    region_min_pct: 85\n    per_file_line_min_pct: 90\n  crap:\n    threshold_agent: 6\n    threshold_human: 4\n"
         )
     }
 

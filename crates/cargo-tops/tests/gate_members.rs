@@ -275,7 +275,7 @@ fn nothing_above_the_workspace_root_is_read() {
     assert!(!text.contains("tool-mismatch"), "{text}");
     assert_eq!(
         read_by(&cases, "clippy_toolchain_pinned"),
-        ["rust-toolchain.toml (absent)", ".github/workflows (absent)"],
+        Vec::<String>::new(),
         "{text}"
     );
 }

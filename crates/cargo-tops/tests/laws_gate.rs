@@ -750,7 +750,7 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     drop(fs::remove_dir_all(&fresh.root));
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&serde_json::json!("1.7.0"))
+        Some(&serde_json::json!("1.8.0"))
     );
     assert_eq!(
         doc.pointer("/crate/msrv"),
@@ -967,10 +967,13 @@ fn the_report_carries_the_laws_cases_json_holds_and_cases_json_is_unchanged() {
 fn a_refusing_case_fails_the_gate() {
     let fixture = fixture("refuse");
     unpin_toolchain(&fixture);
+    adopt(&fixture, Origin::None);
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("laws: refused clippy_toolchain_pinned (target/rust-tops/cases.json)"),
+        text.contains(
+            "laws: refused msrv_enforced, clippy_toolchain_pinned, drop_in_is_a_floor_not_a_ceiling (target/rust-tops/cases.json)"
+        ),
         "{text}"
     );
     let cases = cases_json(&fixture);
@@ -1043,6 +1046,7 @@ fn every_refusal_is_listed() {
 #[test]
 fn a_non_refusing_case_passes_and_lists_not_evaluated_laws() {
     let fixture = fixture("allow");
+    adopt(&fixture, Origin::None);
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     let cases = cases_json(&fixture);
@@ -1320,25 +1324,33 @@ fn a_retired_runner_warns_and_is_judged_natively() {
 #[test]
 fn a_workflow_that_does_not_parse_leaves_its_laws_not_evaluated() {
     let fixture = fixture("broken-workflow");
+    adopt(&fixture, Origin::None);
     fs::write(
         fixture.repo.join(".github/workflows/rust-tops.yml"),
         "jobs: [unclosed\n",
     )
     .expect("write workflow");
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(
+            "laws: required law msrv_enforced is not-evaluated (workflow did not parse: "
+        ),
+        "{text}"
+    );
     let cases = cases_json(&fixture);
     let msrv = law(&cases, "msrv_enforced");
     assert_eq!(msrv["status"], "not-evaluated", "{msrv}");
     assert_eq!(msrv["verdict"], serde_json::Value::Null, "{msrv}");
     assert_eq!(msrv["reason_code"], "run_dependent", "{msrv}");
+    assert_eq!(msrv["required"], true, "{msrv}");
     assert!(
         msrv["reason"]
             .as_str()
             .is_some_and(|why| why.starts_with("workflow did not parse: ")),
         "{msrv}"
     );
-    assert_eq!(at(&cases, "/passed"), true);
+    assert_eq!(at(&cases, "/passed"), false);
 }
 
 #[test]
@@ -1416,6 +1428,7 @@ fn a_disabled_layer_is_printed_as_not_run() {
 #[test]
 fn laws_report_follows_cargo_target_dir() {
     let fixture = fixture("target-dir");
+    adopt(&fixture, Origin::None);
     let custom = fixture.root.join("custom-target");
     let (out, text) = gate_at(&fixture, stub_path(&fixture.bin), Some(&custom));
     assert_eq!(out.status.code(), Some(0), "{text}");
@@ -1441,6 +1454,7 @@ fn laws_report_follows_cargo_target_dir() {
 )]
 fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     let fixture = fixture_with("artifact-dir", &["static-lint", "coverage", "crap", "laws"]);
+    adopt(&fixture, Origin::None);
     let custom = fixture.root.join("custom-target");
     let (out, text) = gate_at(&fixture, stub_path(&fixture.bin), Some(&custom));
     assert_eq!(out.status.code(), Some(0), "{text}");
@@ -1510,6 +1524,7 @@ fn a_failed_coverage_run_reads_no_file_an_earlier_gate_wrote() {
         "stale-coverage",
         &["static-lint", "coverage", "crap", "laws"],
     );
+    adopt(&fixture, Origin::None);
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{text}");
@@ -2236,6 +2251,9 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
       - run: cargo check --workspace --all-features --locked
   feature-matrix:
     runs-on: ubuntu-latest
@@ -2265,6 +2283,9 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
       - run: cargo check --workspace --all-features --locked
   tops-gate-member:
     strategy:
@@ -2409,11 +2430,20 @@ fn a_committed_adopter_is_refused_with_no_judge_to_install() {
     let (out, text) = gate(&refused, stub_path(&refused.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("laws: refused clippy_toolchain_pinned"),
+        text.contains(
+            "laws: refused msrv_enforced, clippy_toolchain_pinned, drop_in_is_a_floor_not_a_ceiling"
+        ),
         "{text}"
     );
     let cases = cases_json(&refused);
-    assert_eq!(refused_laws(&cases), ["clippy_toolchain_pinned"]);
+    assert_eq!(
+        refused_laws(&cases),
+        [
+            "msrv_enforced",
+            "clippy_toolchain_pinned",
+            "drop_in_is_a_floor_not_a_ceiling",
+        ]
+    );
     assert_eq!(law(&cases, "clippy_toolchain_pinned")["verdict"], "Refuse");
 }
 
