@@ -323,20 +323,13 @@ pub(super) fn class_commands_match(wfs: &[Workflow], keywords: &[&str]) -> bool 
 }
 
 fn version_triplet(version: &str) -> Option<(u32, u32, u32)> {
-    let parts: Vec<&str> = version.trim().split('.').collect();
-    if !(2..=3).contains(&parts.len())
-        || !parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().map_or(Some(0), |part| part.parse().ok())?;
+    if parts.next().is_some() {
         return None;
     }
-    let major = parts.first()?.parse().ok()?;
-    let minor = parts.get(1)?.parse().ok()?;
-    let patch = match parts.get(2) {
-        Some(part) => part.parse().ok()?,
-        None => 0,
-    };
     Some((major, minor, patch))
 }
 
@@ -745,9 +738,35 @@ pub(super) fn config_flag_tokens(dir: &Path, read: &mut Vec<String>) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::super::shell_segments;
-    use super::{cargo_call, ci_system, versions_match, CiSystem};
+    use serde_json::json;
+
+    use super::super::{parse_yaml, shell_segments, ShellOp, Workflow};
+    use super::{
+        artifact_check, cargo_call, ci_system, gate_covers, gate_max_tier, gate_only,
+        is_real_cargo, is_test_command, job_needs, loom_matches, neutralized, reads_toolchain_file,
+        step_id_reads_toolchain, version_triplet, versions_match, yaml_pedantic, ArtifactCheck,
+        Call, CiSystem,
+    };
     use std::fs;
+
+    fn call<'a>(sub: &'a str, args: &'a [String]) -> Call<'a> {
+        Call {
+            toolchain: None,
+            sub,
+            args,
+        }
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    fn workflow(doc: &str) -> Vec<Workflow> {
+        vec![Workflow {
+            rel: "ci.yml".to_string(),
+            doc: parse_yaml(doc).expect("workflow yaml"),
+        }]
+    }
 
     #[test]
     fn cargo_call_reads_toolchains_flags_prefixes_and_rejects_echo() {
@@ -767,6 +786,153 @@ mod tests {
         assert!(versions_match("nightly-2026-11-16", "nightly-2026-11-16"));
         assert!(!versions_match("1.99.1", "1.99.2"));
         assert!(!versions_match("stable", "1.99.1"));
+        assert_eq!(version_triplet("1.95"), Some((1, 95, 0)));
+        assert_eq!(version_triplet("1.2.3"), Some((1, 2, 3)));
+        assert_eq!(version_triplet("1.2.3.4"), None);
+        assert_eq!(version_triplet("1"), None);
+        assert_eq!(version_triplet("1.x.3"), None);
+        assert_eq!(version_triplet(""), None);
+    }
+
+    #[test]
+    fn is_real_cargo_requires_build_subcommands_without_version_flags() {
+        let empty: &[String] = &[];
+        let version = args(&["--version"]);
+        let short = args(&["-V"]);
+        assert!(is_real_cargo(&call("check", empty)));
+        assert!(is_real_cargo(&call("nextest", empty)));
+        assert!(!is_real_cargo(&call("fmt", empty)));
+        assert!(!is_real_cargo(&call("check", &version)));
+        assert!(!is_real_cargo(&call("check", &short)));
+    }
+
+    #[test]
+    fn gate_argument_parsing_keeps_tiers_and_only_layers() {
+        assert_eq!(
+            gate_only(&args(&["--only", "static-lint,unit"])),
+            Some(vec!["static-lint".to_string(), "unit".to_string()])
+        );
+        assert_eq!(
+            gate_only(&args(&["--only=static-lint,,unit"])),
+            Some(vec!["static-lint".to_string(), "unit".to_string()])
+        );
+        assert_eq!(gate_only(&args(&[])), None);
+        assert_eq!(gate_max_tier(&args(&["--max-tier", "3"])), 3);
+        assert_eq!(gate_max_tier(&args(&["--max-tier=0"])), 0);
+        assert_eq!(gate_max_tier(&args(&[])), 1);
+    }
+
+    #[test]
+    fn gate_covers_a_layer_at_its_exact_tier() {
+        let segments = shell_segments("cargo tops gate --max-tier 1");
+        let gate = segments.first().expect("gate segment");
+        assert!(gate_covers(gate, "integration"));
+        assert!(!gate_covers(gate, "fuzz"));
+        let only = shell_segments("cargo tops gate --max-tier 1 --only coverage");
+        let gate = only.first().expect("only gate");
+        assert!(gate_covers(gate, "coverage"));
+        assert!(!gate_covers(gate, "unit"));
+    }
+
+    #[test]
+    fn neutralized_requires_same_line_separator() {
+        let and = shell_segments("cargo fmt --check && cargo clippy");
+        assert!(!neutralized(&and, 0));
+        let next_line_or = shell_segments("cargo fmt --check\n|| true");
+        assert!(!neutralized(&next_line_or, 0));
+        let same_line_or = shell_segments("cargo fmt --check || true");
+        assert!(neutralized(&same_line_or, 0));
+    }
+
+    #[test]
+    fn shell_segments_keep_or_and_pipe_operators() {
+        let or = shell_segments("a || b");
+        assert_eq!(or.get(1).expect("or rhs").op, ShellOp::Or);
+        let pipe = shell_segments("a | b");
+        assert_eq!(pipe.get(1).expect("pipe rhs").op, ShellOp::Pipe);
+    }
+
+    #[test]
+    fn loom_matches_requires_a_test_or_run_with_a_loom_word() {
+        let yes = shell_segments("cargo test --workspace --features loom");
+        let yes_seg = yes.first().expect("segment");
+        let yes_call = cargo_call(&yes_seg.words).expect("cargo call");
+        assert!(loom_matches(yes_seg, &yes_call));
+        let no = shell_segments("cargo test --workspace");
+        let no_seg = no.first().expect("segment");
+        let no_call = cargo_call(&no_seg.words).expect("cargo call");
+        assert!(!loom_matches(no_seg, &no_call));
+        let build = shell_segments("cargo build --features loom");
+        let build_seg = build.first().expect("segment");
+        let build_call = cargo_call(&build_seg.words).expect("cargo call");
+        assert!(!loom_matches(build_seg, &build_call));
+    }
+
+    #[test]
+    fn toolchain_reader_matches_sed_and_step_identity() {
+        assert!(reads_toolchain_file("sed -n p rust-toolchain.toml"));
+        assert!(!reads_toolchain_file("echo rust-toolchain.toml"));
+        assert!(!reads_toolchain_file("sed -n p other.toml"));
+        let reading = json!({
+            "steps": [{"id": "toolchain", "run": "sed -n p rust-toolchain.toml"}]
+        });
+        assert!(step_id_reads_toolchain(&reading, "toolchain"));
+        assert!(!step_id_reads_toolchain(&reading, "other"));
+        let echo = json!({
+            "steps": [{"id": "toolchain", "run": "echo rust-toolchain.toml"}]
+        });
+        assert!(!step_id_reads_toolchain(&echo, "toolchain"));
+    }
+
+    #[test]
+    fn job_needs_reads_string_or_array() {
+        let string_job = json!({"needs": "tops-gate-member"});
+        assert!(job_needs(&string_job, "tops-gate-member"));
+        assert!(!job_needs(&string_job, "other"));
+        let array_job = json!({"needs": ["a", "tops-gate-member"]});
+        assert!(job_needs(&array_job, "tops-gate-member"));
+        assert!(!job_needs(&array_job, "b"));
+        assert!(!job_needs(&json!({}), "tops-gate-member"));
+    }
+
+    #[test]
+    fn test_command_excludes_doc_and_requires_nextest_run() {
+        let is_test = |run: &str| {
+            let segments = shell_segments(run);
+            is_test_command(segments.first().expect("segment"))
+        };
+        assert!(is_test("cargo nextest run"));
+        assert!(!is_test("cargo nextest list"));
+        assert!(is_test("cargo test --workspace"));
+        assert!(!is_test("cargo test --doc"));
+        assert!(!is_test("cargo fmt"));
+    }
+
+    #[test]
+    fn artifact_check_accepts_each_live_gate_layer_and_standalone_check() {
+        let coverage = workflow(
+            "jobs:\n  cov:\n    steps:\n      - run: cargo tops gate --max-tier 1 --only coverage\n",
+        );
+        assert_eq!(artifact_check(&coverage), ArtifactCheck::Covered);
+        let crap = workflow(
+            "jobs:\n  crap:\n    steps:\n      - run: cargo tops gate --max-tier 1 --only crap\n",
+        );
+        assert_eq!(artifact_check(&crap), ArtifactCheck::Covered);
+        let own = workflow(
+            "jobs:\n  cov:\n    steps:\n      - run: test -s target/rust-tops/lcov.info\n",
+        );
+        assert_eq!(artifact_check(&own), ArtifactCheck::Covered);
+        let missing = workflow("jobs:\n  cov:\n    steps:\n      - run: echo ok\n");
+        assert_eq!(artifact_check(&missing), ArtifactCheck::Missing);
+    }
+
+    #[test]
+    fn yaml_pedantic_reads_clippy_deny_group() {
+        let grouped = json!({"gates": {"lint": {"clippy_deny": ["warnings", "clippy::pedantic"]}}});
+        assert!(yaml_pedantic(&grouped));
+        let per_lint = json!({"gates": {"lint": {"clippy_deny": ["clippy::needless_return"]}}});
+        assert!(!yaml_pedantic(&per_lint));
+        assert!(!yaml_pedantic(&json!({})));
     }
 
     #[test]
@@ -787,10 +953,25 @@ mod tests {
     }
 
     #[test]
+    fn ci_system_ignores_non_yaml_and_broken_workflow_entries() {
+        let base = crate::scratch::Scratch::temp("tops-ci-probe").expect("scratch");
+        fs::create_dir_all(base.join(".github/workflows")).expect("mk github");
+        fs::write(base.join(".github/workflows/README.md"), "name: notes\n").expect("readme");
+        assert_eq!(ci_system(&base), CiSystem::None);
+        fs::write(
+            base.join(".github/workflows/broken.yml"),
+            "jobs: [unclosed\n",
+        )
+        .expect("broken workflow");
+        assert_eq!(ci_system(&base), CiSystem::None);
+        drop(fs::remove_dir_all(&base));
+    }
+
+    #[test]
     fn a_workflow_segment_keeps_newlines_apart_from_and_chains() {
         let segments = shell_segments("cargo build && test -s x\necho y");
-        assert_eq!(segments.get(1).expect("segment").op, super::ShellOp::And);
-        assert_eq!(segments.get(2).expect("segment").op, super::ShellOp::Start);
+        assert_eq!(segments.get(1).expect("segment").op, ShellOp::And);
+        assert_eq!(segments.get(2).expect("segment").op, ShellOp::Start);
         assert_eq!(segments.get(2).expect("segment").line, 1);
     }
 }

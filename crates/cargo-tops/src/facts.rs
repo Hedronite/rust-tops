@@ -3114,6 +3114,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shell_segments_keep_or_and_pipe_operators() {
+        let parsed = shell_segments("a || b | c");
+        assert_eq!(parsed.get(1).expect("or rhs").op, ShellOp::Or);
+        assert_eq!(parsed.get(2).expect("pipe rhs").op, ShellOp::Pipe);
+    }
+
     fn shell(run: &str) -> (Vec<Vec<String>>, Vec<bool>) {
         let parsed = shell_segments(run);
         (
