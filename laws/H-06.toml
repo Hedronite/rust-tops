@@ -1,0 +1,6 @@
+id = "H-06"
+name = "ci_matrix_matches_class"
+severity = "hard"
+reader = "workflow"
+rationale = "A workflow missing a job required by the crate class leaves that class guarantee unenforced."
+fix = "Add the class-required jobs to the CI matrix and make each job run the real command."

@@ -1,0 +1,6 @@
+id = "H-11"
+name = "contract_lives_near_its_owner"
+severity = "hard"
+reader = "none"
+rationale = "A contract kept far from the code that owns it drifts and is easy to overlook."
+fix = "Keep the contract beside its owning module or crate and link it from the implementation."

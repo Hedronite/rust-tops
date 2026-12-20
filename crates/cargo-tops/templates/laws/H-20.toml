@@ -1,0 +1,6 @@
+id = "H-20"
+name = "pub_contract_doc_example"
+severity = "soft"
+reader = "none"
+rationale = "A public contract without a runnable documentation example is harder to use and verify."
+fix = "Add a runnable doc example or a documented reason for skipping one to the public item."

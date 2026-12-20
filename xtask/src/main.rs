@@ -11,7 +11,8 @@
 //! are under `crates/cargo-tops/templates/`, except
 //! `schema/rust-tops.schema.json`, which the template vendors,
 //! `conformance/laws.json`, which `spec/Gen.lean` writes, and its `.sha256`,
-//! both vendored by the template, and `LICENSES/BeautifulRust-MIT.txt`, which
+//! both vendored by the template, `laws/H-NN.toml` law metadata, which the
+//! template laws directory keeps, and `LICENSES/BeautifulRust-MIT.txt`, which
 //! the crate package ships.
 //!
 //! - `sync` rewrites every dest that is missing or differs from its source.
@@ -283,6 +284,19 @@ fn read_list(root: &Path) -> Result<Vec<Pair>> {
     Ok(pairs)
 }
 
+/// A law metadata source: `laws/H-NN.toml` for `H-01` through `H-53`.
+fn is_law_meta(source: &str) -> bool {
+    law_meta_number(source).is_some_and(|number| (1..=53).contains(&number))
+}
+
+fn law_meta_number(source: &str) -> Option<u8> {
+    let stem = source.strip_prefix("laws/H-")?.strip_suffix(".toml")?;
+    if stem.len() != 2 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
 /// A source is a template, or one of the files the templates vendor.
 fn check_source(source: &str) -> Result<()> {
     inside(source)?;
@@ -293,9 +307,9 @@ fn check_source(source: &str) -> Result<()> {
         LAW_DIGEST,
         BEAUTIFULRUST_MIT,
     ];
-    if !vendored.contains(&source) && !source.starts_with(TEMPLATES) {
+    if !vendored.contains(&source) && !source.starts_with(TEMPLATES) && !is_law_meta(source) {
         bail!(
-            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, is {LAW_DIGEST}, or is {BEAUTIFULRUST_MIT}"
+            "source {source}: a source is under {TEMPLATES}, is {SCHEMA}, is {BASELINE_SCHEMA}, is {LAW_TABLE}, is {LAW_DIGEST}, is {BEAUTIFULRUST_MIT}, or is laws/H-NN.toml"
         );
     }
     Ok(())

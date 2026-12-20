@@ -1,0 +1,6 @@
+id = "H-16"
+name = "spec_schema_shipped"
+severity = "hard"
+reader = "none"
+rationale = "Shipping code without its specification and schema leaves consumers without a verifiable contract."
+fix = "Ship the specification and schema with the package and keep them synchronized."

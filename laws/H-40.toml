@@ -1,0 +1,6 @@
+id = "H-40"
+name = "arg_group_becomes_a_name"
+severity = "hard"
+reader = "none"
+rationale = "Arguments that always travel together without a named domain type hide their shared meaning."
+fix = "Introduce a named domain type or struct instead of passing loosely grouped arguments."

@@ -1,0 +1,6 @@
+id = "H-09"
+name = "cap_is_named_or_it_is_a_bug"
+severity = "hard"
+reader = "none"
+rationale = "An unnamed numeric cap hides its policy and lets the bound drift silently."
+fix = "Give the cap a descriptive named constant and document the bound it enforces."

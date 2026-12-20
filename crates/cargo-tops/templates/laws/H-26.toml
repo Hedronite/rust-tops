@@ -1,0 +1,6 @@
+id = "H-26"
+name = "no_pedantic_group"
+severity = "hard"
+reader = "file"
+rationale = "Enabling pedantic or restriction as a group pulls unrelated lints into changes and obscures the curated set."
+fix = "Enable the curated individual lints instead of turning on a clippy group."

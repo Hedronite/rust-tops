@@ -12,9 +12,25 @@ are `no_write_only_state`, `bounded_range_io` and `pub_contract_doc_example`.
 | File | What |
 | --- | --- |
 | [`NAMES`](NAMES) | the law names, one to a line, in H-01 to H-53 order |
+| [`H-01.toml`..`H-53.toml`](H-01.toml) | one metadata file per law: `id`, `name`, `severity`, `reader`, `rationale` and `fix`, in `NAMES` order |
 | [`../spec/Laws.lean`](../spec/Laws.lean) | the source: every law's cases and verdicts, in Lean |
 | [`../conformance/laws.json`](../conformance/laws.json) | the table `spec/Gen.lean` writes from it, 110 cases |
 | [`../crates/cargo-tops/templates/laws.json`](../crates/cargo-tops/templates/laws.json) | the copy `cargo-tops` is built with |
+
+## Consulting the catalog
+
+`cargo tops laws list [--class CLASS]` prints all 53 laws in `H-01` to `H-53`
+order with id, name, severity, reader kind and the classes that require the law;
+`--class` filters to one class and rejects an unknown class with exit 2.
+`cargo tops laws explain H-24` (or `h-24`, or `msrv_enforced`) prints the law
+metadata, its verdict function and cases from the embedded table, and the
+`required_by` classes.
+
+Class membership lives only in `profiles/*.yaml` under `required_laws`, not in
+these metadata files; the CLI derives `required_by` from the embedded profiles at
+run time. Both commands work offline without `rust-tops.yaml`, git, the network
+or Lean. The metadata files are synced to `crates/cargo-tops/templates/laws/`
+by `cargo run -p xtask -- sync` so `cargo publish` packages them.
 
 ## On an adopting crate
 
@@ -31,6 +47,8 @@ folder.
 ## Changing a law
 
 1. Edit `../spec/Laws.lean`. A new law goes at the end, there and in `NAMES`.
+   Add or update its `H-NN.toml` metadata beside `NAMES`, and update the
+   `required_laws` lists in `profiles/*.yaml` when class membership changes.
 2. `scripts/lean-spec-check.sh --write`, then `cargo run -p xtask -- sync`, then
    `scripts/lean-spec-check.sh` ([`../spec/README.md`](../spec/README.md)).
 3. A change to the number of hard or soft laws also changes the theorem

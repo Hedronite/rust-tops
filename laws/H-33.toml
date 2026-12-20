@@ -1,0 +1,6 @@
+id = "H-33"
+name = "cap_constants_have_boundary_tests"
+severity = "hard"
+reader = "none"
+rationale = "A boundary cap without tests at the limit can be off by one or unenforced."
+fix = "Add tests at, below, and above each cap boundary."

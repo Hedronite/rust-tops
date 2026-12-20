@@ -40,6 +40,29 @@ pub(crate) struct InitArgs {
     pub(crate) laws: bool,
 }
 
+/// The flags and subcommands of `cargo tops laws`.
+#[derive(clap::Args)]
+pub(crate) struct LawsArgs {
+    #[command(subcommand)]
+    pub(crate) command: LawsCommand,
+}
+
+/// `laws list` or `laws explain`.
+#[derive(Subcommand)]
+pub(crate) enum LawsCommand {
+    /// List all laws, or only those required by one class
+    List {
+        /// Only laws required by this crate class
+        #[arg(long)]
+        class: Option<String>,
+    },
+    /// Show one law's metadata and verdict cases
+    Explain {
+        /// Law id (H-NN) or exact snake name
+        law: String,
+    },
+}
+
 #[derive(clap::Args)]
 pub(crate) struct LockArgs {
     /// Ask each pinned tool for its version and compare it with the pin
@@ -360,6 +383,8 @@ adoption needs is missing or at another version (nothing was written); or, under
 environment is wrong and no baseline is left"
     )]
     Adopt(AdoptArgs),
+    /// List the embedded law catalog or explain one law, offline
+    Laws(LawsArgs),
     #[command(flatten)]
     Project(ProjectCommand),
     /// Print the package version, the protocol it implements, and the pins in ./rust-tops.lock

@@ -1,0 +1,6 @@
+id = "H-03"
+name = "primitive_port_knows_its_source"
+severity = "hard"
+reader = "none"
+rationale = "A ported primitive without a named source is hard to audit or update when the original changes."
+fix = "Name the source specification or implementation in the port and keep that reference beside the code."

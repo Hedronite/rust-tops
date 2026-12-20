@@ -1,0 +1,6 @@
+id = "H-52"
+name = "drop_in_is_a_floor_not_a_ceiling"
+severity = "hard"
+reader = "workflow"
+rationale = "A custom workflow that drops the drop-in floor jobs removes the baseline MSRV and gate checks."
+fix = "Keep the msrv and tops-gate floor jobs, or the matrix gate equivalent, in the workflow."

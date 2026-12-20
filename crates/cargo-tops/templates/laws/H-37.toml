@@ -1,0 +1,6 @@
+id = "H-37"
+name = "missing_tool_not_green"
+severity = "hard"
+reader = "run"
+rationale = "A gate that could not run a required tool is not a passing gate."
+fix = "Install the missing or mismatched tool and rerun the gate."

@@ -49,6 +49,14 @@ The layers come from the instance in `--path` and, when `--path` is a workspace 
 
 Where more than one applies, 2 wins over 3, and 3 over 1. Each finding has a fix line. `--json` prints one object: `schema`, `exit_code`, `findings` (`check`, `status`, `detail`, `fix`), `info` and `ok` (`check`, `detail`).
 
+#### Laws catalog
+
+`cargo tops laws list [--class CLASS]` prints the 53 embedded laws in `H-01`..`H-53` order, one line per law: id, name, severity (`hard` or `soft`), reader (`none`, `file`, `git`, `workflow` or `run`), and the comma-separated classes whose embedded profile `required_laws` names it (`-` when none). `--class CLASS` filters to the laws required by that class and exits 2 on an unknown class.
+
+`cargo tops laws explain <H-NN|name>` accepts `H-24`, `h-24` or the exact snake name (`msrv_enforced`) and prints id, name, severity, reader, `required_by` classes, verdict function, every verdict case from the embedded `conformance/laws.json` table, rationale and fix. Unknown laws exit 2.
+
+Both commands read only the embedded metadata (`laws/H-NN.toml`), profile `required_laws` and law table; they work offline with no `rust-tops.yaml`, git repository, network or Lean installation. The metadata files own `id`, `name`, `severity`, `reader`, `rationale` and `fix`; class membership lives only in `profiles/*.yaml` `required_laws`, so `required_by` is derived at run time.
+
 #### Adopt a workspace
 
 `cargo tops adopt` takes a Cargo workspace to one `rust-tops.yaml` per member, with the shared files written once at the root. Run it at the workspace root of a git repository. It takes two steps, because the `lock_honesty` law refuses a lock that git does not track at `HEAD`, and `adopt` never commits.

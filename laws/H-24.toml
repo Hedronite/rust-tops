@@ -1,0 +1,6 @@
+id = "H-24"
+name = "msrv_enforced"
+severity = "hard"
+reader = "workflow"
+rationale = "Without an MSRV job in CI, code can start requiring a newer compiler than declared."
+fix = "Add an msrv CI job that checks the crate on the declared minimum toolchain."

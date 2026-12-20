@@ -1,0 +1,6 @@
+id = "H-47"
+name = "sysdeps_before_all_features"
+severity = "hard"
+reader = "none"
+rationale = "A feature build that needs system dependencies fails CI before tests when headers are missing."
+fix = "Install the required system dependencies in every job that builds all features."

@@ -1,0 +1,6 @@
+id = "H-22"
+name = "fmt_is_tier0"
+severity = "hard"
+reader = "workflow"
+rationale = "Formatting must be gated at tier 0 so style drift cannot bypass the merge queue."
+fix = "Enable static-lint at tier 0 with fmt_check and run cargo fmt --check in CI or a live gate."

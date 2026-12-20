@@ -1,0 +1,6 @@
+id = "H-14"
+name = "fuzz_untrusted_ingress"
+severity = "hard"
+reader = "none"
+rationale = "Parser or ingress code exposed to untrusted bytes needs fuzzing to catch panics and crashes."
+fix = "Add a fuzz target for the parser's untrusted ingress and run it in CI."

@@ -19,6 +19,9 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(crate) mod catalog;
+pub(crate) mod meta;
+
 use crate::config::Layer;
 use crate::facts::{self, Choice, Ctx};
 use crate::profiles;
@@ -186,7 +189,7 @@ pub(crate) enum LawResult {
 impl LawResult {
     /// The word printed in gate output and, for a verdict, written to
     /// `cases.json`.
-    fn status(self) -> &'static str {
+    pub(crate) fn status(self) -> &'static str {
         match self {
             LawResult::Refuse => "Refuse",
             LawResult::Ack => "Ack",

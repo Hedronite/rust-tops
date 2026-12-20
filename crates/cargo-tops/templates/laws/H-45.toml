@@ -1,0 +1,6 @@
+id = "H-45"
+name = "coverage_features_match_workspace"
+severity = "hard"
+reader = "workflow"
+rationale = "Coverage run with narrower features or workspace scope than the tests misses executed code paths."
+fix = "Run coverage with the same --workspace and --all-features scope as the test run."

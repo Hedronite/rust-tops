@@ -1,0 +1,6 @@
+id = "H-49"
+name = "msrv_is_lock_max_including_target_gated"
+severity = "hard"
+reader = "none"
+rationale = "Declaring an MSRV below the lock graph maximum rustc, including target-gated dependencies, breaks the declared toolchain."
+fix = "Set MSRV to the lock graph maximum rustc requirement, including target-gated crates."

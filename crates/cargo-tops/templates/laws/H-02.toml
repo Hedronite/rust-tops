@@ -1,0 +1,6 @@
+id = "H-02"
+name = "vector_replay_required"
+severity = "hard"
+reader = "none"
+rationale = "Test vectors that were recorded but never replayed can let a broken build pass unnoticed."
+fix = "Replay the stored vectors against the current build and fail when a vector did not run."

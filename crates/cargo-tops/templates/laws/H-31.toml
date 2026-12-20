@@ -1,0 +1,6 @@
+id = "H-31"
+name = "marker_sweep_is_not_a_sweep"
+severity = "hard"
+reader = "none"
+rationale = "Clearing markers or TODOs without resolving the underlying bug hides unfinished work."
+fix = "Close or verify the bug before removing its marker."

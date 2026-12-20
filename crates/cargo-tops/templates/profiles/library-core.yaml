@@ -1,6 +1,17 @@
 # First-class profile: library-core
 # Copy via `cargo tops init --class library-core`
 class: library-core
+required_laws:
+  - ci_matrix_matches_class
+  - fmt_is_tier0
+  - lock_honesty
+  - msrv_enforced
+  - clippy_toolchain_pinned
+  - no_pedantic_group
+  - coverage_features_match_workspace
+  - artifact_check_is_its_own_step
+  - drop_in_is_a_floor_not_a_ceiling
+  - single_deny_site
 coverage:
   line_min_pct: 95
   region_min_pct: 90

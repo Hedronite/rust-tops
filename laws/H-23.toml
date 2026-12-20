@@ -1,0 +1,6 @@
+id = "H-23"
+name = "lock_honesty"
+severity = "hard"
+reader = "git"
+rationale = "An untracked lock file or one that differs from HEAD makes the reported dependency set untrustworthy."
+fix = "Commit Cargo.lock and rust-tops.lock at HEAD with no uncommitted changes."

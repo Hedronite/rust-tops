@@ -1,0 +1,6 @@
+id = "H-13"
+name = "artifact_asserted_by_structure"
+severity = "hard"
+reader = "none"
+rationale = "An artifact check based on a loose name or text guess can pass when the artifact is missing or malformed."
+fix = "Assert the artifact structure or non-empty bytes with an explicit check."

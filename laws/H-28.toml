@@ -1,0 +1,6 @@
+id = "H-28"
+name = "event_safe_emission"
+severity = "hard"
+reader = "none"
+rationale = "An event or log line that emits secret material leaks it to observers."
+fix = "Redact or omit secret fields before emitting the event."

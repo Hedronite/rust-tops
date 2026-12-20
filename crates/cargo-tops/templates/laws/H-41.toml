@@ -1,0 +1,6 @@
+id = "H-41"
+name = "scaffold_runs_once"
+severity = "hard"
+reader = "none"
+rationale = "A scaffold step that collides or reruns over existing output can corrupt a repository."
+fix = "Make the scaffold detect existing output and run once, or refuse to overwrite."

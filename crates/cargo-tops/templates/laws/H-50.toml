@@ -1,0 +1,6 @@
+id = "H-50"
+name = "artifact_check_is_its_own_step"
+severity = "hard"
+reader = "workflow"
+rationale = "Folding an artifact existence check into another command can skip it or read the wrong exit status."
+fix = "Make test -s its own step or run a live cargo tops gate that checks artifacts."

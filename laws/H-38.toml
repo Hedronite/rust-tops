@@ -1,0 +1,6 @@
+id = "H-38"
+name = "mutant_kill_without_scar"
+severity = "hard"
+reader = "none"
+rationale = "Killing a mutant by distorting production code hides the real behavior instead of testing it."
+fix = "Kill the mutant with a meaningful test without adding scars to production code."

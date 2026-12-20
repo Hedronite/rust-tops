@@ -1,0 +1,6 @@
+id = "H-27"
+name = "fallible_integrity_root"
+severity = "hard"
+reader = "none"
+rationale = "Unwrapping a fallible integrity check can panic on corrupted input instead of failing closed."
+fix = "Propagate the integrity error as a result and reject corrupted data."

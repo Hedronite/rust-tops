@@ -1,0 +1,6 @@
+id = "H-51"
+name = "job_declares_merge_semantics"
+severity = "hard"
+reader = "none"
+rationale = "A CI job that does not declare merge semantics leaves blocking and advisory behavior ambiguous."
+fix = "Declare the job merge semantics and keep it consistent across workflows."

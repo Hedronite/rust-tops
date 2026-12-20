@@ -1,0 +1,6 @@
+id = "H-36"
+name = "slice_completes_with_killtest"
+severity = "hard"
+reader = "none"
+rationale = "A slice without a test that would catch a deliberate break is not proven complete."
+fix = "Add a test that fails when the implemented behavior is broken."

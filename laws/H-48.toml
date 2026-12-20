@@ -1,0 +1,6 @@
+id = "H-48"
+name = "every_cfg_target_has_a_lane"
+severity = "hard"
+reader = "none"
+rationale = "A target-gated cfg without a CI lane can fail only on that target after merge."
+fix = "Add a CI lane for every cfg-gated target, or remove the unbuilt cfg."
