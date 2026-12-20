@@ -6,7 +6,9 @@
 //! member copy of a root file.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use std::path::Path;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
@@ -27,9 +29,26 @@ pub(super) struct Planned {
     pub(super) replace: bool,
 }
 
+/// Whether `adopt` mounts the managed `.agents/skills/rust-tops-*` files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SkillsMode {
+    Mount,
+    Skip,
+}
+
+/// One managed `.agents/skills/rust-tops-*` file to mount or refresh.
+#[derive(Debug)]
+pub(super) struct Mounted {
+    pub(super) rel: String,
+    pub(super) contents: String,
+    /// The file is there with different bytes and is refreshed without `--force`.
+    pub(super) refresh: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Writes {
     pub(super) files: Vec<Planned>,
+    pub(super) skills: Vec<Mounted>,
     /// Root files that are there already, with the name found.
     pub(super) kept: Vec<String>,
     /// A line for each needed tool or component the host lacks, or has at
@@ -37,6 +56,8 @@ pub(super) struct Writes {
     pub(super) unready: Vec<String>,
     /// The toolchain the runs of `adopt` use, once the file is written or kept.
     pub(super) toolchain: Option<String>,
+    /// `--no-skills` left the managed skill tree untouched.
+    pub(super) no_skills: bool,
 }
 
 /// A member with the class chosen for it.
@@ -59,11 +80,15 @@ pub(super) fn plan(
     workspace: &Workspace,
     chosen: &[Chosen<'_>],
     force: Force,
+    skills: SkillsMode,
     (fixes, terms): (&[Vec<Fix>], &Terms<'_>),
 ) -> Result<Writes> {
     let rustc = template_rustc()?;
     let msrv = workspace.msrv.clone().unwrap_or(rustc.clone());
-    let mut writes = Writes::default();
+    let mut writes = Writes {
+        no_skills: skills == SkillsMode::Skip,
+        ..Writes::default()
+    };
     let mut records = Vec::new();
     for (at, (member, guess)) in chosen.iter().enumerate() {
         let (rel, yaml) = instance(member, guess, &rustc)?;
@@ -85,8 +110,133 @@ pub(super) fn plan(
     for (rel, contents) in root_files(chosen, &records, (lock, written))? {
         root_file(&workspace.root, (rel, contents), force, &mut writes);
     }
+    if skills == SkillsMode::Mount {
+        mount_skills(&workspace.root, &mut writes)?;
+    }
     writes.files.extend(manifests(workspace, chosen)?);
     Ok(writes)
+}
+
+/// The state of one managed skill file at `rel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkillState {
+    Missing,
+    Same,
+    Drifted,
+}
+
+/// What one directory on a managed skill path is.
+enum DirState {
+    Dir,
+    Missing,
+    Fault(String),
+}
+
+/// Plan the 11 managed `.agents/skills/rust-tops-*` files. A symlink,
+/// non-directory, non-file or read-only conflict anywhere on the managed path
+/// refuses the whole adoption before anything is staged.
+fn mount_skills(root: &Path, writes: &mut Writes) -> Result<()> {
+    for (rel, contents) in crate::skills::mount_plan() {
+        let state = skill_state(root, &rel, &contents)?;
+        if state == SkillState::Same {
+            writes.kept.push(rel);
+        } else {
+            writes.skills.push(Mounted {
+                rel,
+                contents,
+                refresh: state == SkillState::Drifted,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn skill_state(root: &Path, rel: &str, expected: &str) -> Result<SkillState> {
+    let Some((path, meta)) = skill_present_path(root, rel)? else {
+        return Ok(SkillState::Missing);
+    };
+    check_skill_file(&path, &meta, rel)?;
+    let current = read_skill(&path)?;
+    Ok(if current == expected.as_bytes() {
+        SkillState::Same
+    } else {
+        SkillState::Drifted
+    })
+}
+
+fn skill_present_path(root: &Path, rel: &str) -> Result<Option<(PathBuf, fs::Metadata)>> {
+    check_skill_parents(root, rel)?;
+    let path = root.join(rel);
+    let meta = skill_meta(&path)?;
+    Ok(meta.map(|meta| (path, meta)))
+}
+
+fn skill_meta(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(anyhow::Error::new(err).context(format!("inspect {}", path.display()))),
+    }
+}
+
+fn read_skill(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path)
+        .map_err(|err| anyhow::Error::new(err).context(format!("read {}", path.display())))
+}
+
+fn check_skill_file(path: &Path, meta: &fs::Metadata, rel: &str) -> Result<()> {
+    if meta.file_type().is_symlink() {
+        return Err(anyhow!(
+            "refusing to mount {rel}: {} is a symlink",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "refusing to mount {rel}: {} is not a regular file",
+            path.display()
+        ));
+    }
+    if meta.permissions().readonly() {
+        return Err(anyhow!(
+            "refusing to mount {rel}: {} is read-only",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_skill_parents(root: &Path, rel: &str) -> Result<()> {
+    let mut at = root.to_path_buf();
+    let parent = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+    for part in parent.components() {
+        at.push(part);
+        let fault = |why| anyhow!("refusing to mount {rel}: {why}");
+        match skill_dir(&at).map_err(fault)? {
+            DirState::Dir => {}
+            DirState::Missing => return Ok(()),
+            DirState::Fault(why) => return Err(fault(why)),
+        }
+    }
+    Ok(())
+}
+
+fn skill_dir(at: &Path) -> Result<DirState, String> {
+    match fs::symlink_metadata(at) {
+        Ok(meta) => Ok(classify_dir(at, &meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(DirState::Missing),
+        Err(err) => Err(format!("{} cannot be inspected: {err}", at.display())),
+    }
+}
+
+fn classify_dir(at: &Path, meta: &fs::Metadata) -> DirState {
+    if meta.file_type().is_symlink() {
+        return DirState::Fault(format!("{} is a symlink", at.display()));
+    }
+    if meta.is_dir() {
+        return DirState::Dir;
+    }
+    DirState::Fault(format!("{} is not a directory", at.display()))
 }
 
 /// What the host has for the instances, and the toolchain file: the lock to

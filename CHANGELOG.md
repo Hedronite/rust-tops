@@ -11,6 +11,12 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0.
 
+## [Unreleased]
+
+### Added
+
+- `cargo tops adopt` now mounts the 11 managed `.agents/skills/rust-tops-{adopt,gate,port,review,style}` files at the workspace root by default: missing files are written, drifted files are refreshed without `--force`, identical files are skipped, non-`rust-tops-*` skills and other harness roots are preserved, and symlink, file-vs-directory or read-only conflicts refuse the whole adoption atomically before any file lands. `--no-skills` skips the mount and conflicts with `--resume`; `--plan` lists planned writes, refreshes and the `--no-skills` skip, and the handover `git add` line includes written skill paths. `cargo tops doctor` reports an info line when no managed skills are mounted and a repo finding (exit 1) when any managed skill path exists with missing, drifted, symlinked or type-conflicting files, with an actionable fix; `cargo tops init --skills` keeps its 46-file four-root layout.
+
 ## [0.8.2] - 2026-12-18
 
 **Patch release on protocol 1.7.0.** Package `0.8.2` adds two-lane `gate` concurrency with optional `wall_seconds`, `cargo tops gate --only <LAYER>` layer selection, and refusal of partial `--only` reports by `baseline --init` and baseline refresh. No protocol change and no new external crates.

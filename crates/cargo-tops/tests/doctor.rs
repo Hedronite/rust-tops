@@ -15,6 +15,8 @@ mod support {
 
 use serde_json::{json, Value};
 
+const NO_SKILLS_NOTE: &str = "skills no rust-tops-* skills mounted";
+
 struct Scratch {
     root: PathBuf,
     _scratch: support::scratch::Scratch,
@@ -306,6 +308,7 @@ fn a_clean_repo_exits_0_lists_each_check_and_writes_nothing() {
             "tool-pin cargo-crap: no pin in rust-tops.lock",
             "tool-pin cargo-deny: no pin in rust-tops.lock",
             "tool-pin proptest: a library or name, not a tool on PATH",
+            "skills no rust-tops-* skills mounted",
         ]
     );
     assert_eq!(repo.tree(), before);
@@ -379,8 +382,7 @@ fn leave_as_an_older_kit_did(repo: &Scratch) {
 fn one_bad_pin_hides_no_other() {
     let repo = Scratch::clean("old-lock");
     leave_as_an_older_kit_did(&repo);
-    let before = repo.tree();
-    let (code, doc) = repo.json(&[]);
+    let (before, (code, doc)) = (repo.tree(), repo.json(&[]));
     assert_eq!(code, 2, "{doc}");
     assert!(first(&doc).starts_with("instance config "), "{doc}");
     assert_eq!(
@@ -396,7 +398,10 @@ fn one_bad_pin_hides_no_other() {
     );
     assert_eq!(
         info(&doc),
-        ["tool-pin msrv: not a tool rust-tops knows, not checked"]
+        [
+            "tool-pin msrv: not a tool rust-tops knows, not checked",
+            NO_SKILLS_NOTE
+        ]
     );
     for (part, fix) in [
         (
@@ -453,6 +458,7 @@ fn only_the_tools_the_layers_up_to_max_tier_need_are_judged() {
             "tool-pin cargo-fuzz 0.12: not needed at tier 0",
             "tool-pin cargo-mutants 1.0.0: not needed at tier 0",
             "tool-pin kani-verifier 0.68.0: not needed at tier 0",
+            "skills no rust-tops-* skills mounted",
         ]
     );
     // The default is tier 1, which runs mutation.
@@ -606,6 +612,7 @@ fn no_instance_anywhere_is_config_with_a_hint_and_judges_no_tool() {
             [
                 "tool-pin cargo-crap 0.0.1: no instance to judge it by",
                 "tool-pin cargo-fuzz 0.12: no instance to judge it by",
+                "skills no rust-tops-* skills mounted",
             ]
         );
     }
@@ -1394,5 +1401,227 @@ fn the_help_names_every_cause_of_each_exit() {
         "A toolchain the host lacks is reported, not installed.",
     ] {
         assert!(help.contains(part), "{part}: {help}");
+    }
+}
+
+const SKILL_ENTRIES: [(&str, &[&str]); 5] = [
+    ("rust-tops-adopt", &["SKILL.md", "rust-tops-adopt.nu"]),
+    ("rust-tops-gate", &["SKILL.md", "rust-tops-gate.nu"]),
+    ("rust-tops-review", &["SKILL.md", "rust-tops-review.nu"]),
+    (
+        "rust-tops-style",
+        &["SKILL.md", "rust-tops-style.nu", "rules.toml"],
+    ),
+    ("rust-tops-port", &["SKILL.md", "rust-tops-port.nu"]),
+];
+
+fn skill_files() -> Vec<(String, String)> {
+    let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/skills");
+    let pinned = format!(
+        "](https://github.com/Hedronite/rust-tops/blob/v{}/PROTOCOL.md)",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut files = Vec::new();
+    for (skill, entries) in SKILL_ENTRIES {
+        for entry in entries {
+            let text = fs::read_to_string(templates.join(skill).join(entry)).expect("template");
+            let text = text.replace("](../PROTOCOL.md)", &pinned);
+            files.push((format!(".agents/skills/{skill}/{entry}"), text));
+        }
+    }
+    files
+}
+
+fn mount_skills(repo: &Scratch) {
+    for (rel, text) in skill_files() {
+        repo.write(&rel, &text);
+    }
+}
+
+fn skill_fix(fix: &str) {
+    for want in ["cargo tops adopt", "cargo tops init --skills --force"] {
+        assert!(fix.contains(want), "{want}: {fix}");
+    }
+}
+
+#[test]
+fn only_custom_skills_is_an_info_note_with_no_finding() {
+    let repo = Scratch::clean("skills-custom");
+    repo.write(".agents/skills/custom/SKILL.md", "mine\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(at(&doc, "/findings"), json!([]));
+    assert!(
+        info(&doc).contains(&"skills no rust-tops-* skills mounted".into()),
+        "{doc}"
+    );
+}
+
+#[test]
+fn mounted_skills_match_and_doctor_passes() {
+    let repo = Scratch::clean("skills-clean");
+    mount_skills(&repo);
+    let before = repo.tree();
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(at(&doc, "/findings"), json!([]));
+    assert!(
+        at(&doc, "/ok")
+            .to_string()
+            .contains("11 .agents/skills/rust-tops-* file(s) match"),
+        "{doc}"
+    );
+    assert!(
+        !info(&doc).iter().any(|line| line.starts_with("skills ")),
+        "{doc}"
+    );
+    assert_eq!(repo.tree(), before);
+}
+
+#[test]
+fn a_missing_managed_skill_file_is_a_repo_finding_with_a_fix() {
+    let repo = Scratch::clean("skills-missing");
+    mount_skills(&repo);
+    repo.remove(".agents/skills/rust-tops-adopt/SKILL.md");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-adopt/SKILL.md is missing"]
+    );
+    let fix = fix_of(&doc, "rust-tops-adopt/SKILL.md");
+    skill_fix(&fix);
+}
+
+#[test]
+fn a_drifted_managed_skill_file_is_a_repo_finding_with_a_fix() {
+    let repo = Scratch::clean("skills-drift");
+    mount_skills(&repo);
+    repo.write(".agents/skills/rust-tops-gate/SKILL.md", "stale\n");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-gate/SKILL.md \
+             differs from the embedded skill"]
+    );
+    let fix = fix_of(&doc, "rust-tops-gate/SKILL.md");
+    skill_fix(&fix);
+}
+
+#[test]
+fn a_symlinked_managed_skill_file_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-link");
+    mount_skills(&repo);
+    let path = repo
+        .repo()
+        .join(".agents/skills/rust-tops-style/rules.toml");
+    let moved = repo.root.join("rules-copy.toml");
+    fs::rename(&path, &moved).expect("move");
+    std::os::unix::fs::symlink(&moved, &path).expect("symlink");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-style/rules.toml is a symlink"]
+    );
+}
+
+#[test]
+fn a_symlinked_managed_skill_directory_is_one_repo_finding() {
+    let repo = Scratch::clean("skills-dir-link");
+    mount_skills(&repo);
+    let path = repo.repo().join(".agents/skills/rust-tops-adopt");
+    let moved = repo.root.join("adopt-copy");
+    fs::rename(&path, &moved).expect("move");
+    std::os::unix::fs::symlink(&moved, &path).expect("symlink");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-adopt is a symlink"]
+    );
+}
+
+#[test]
+fn a_file_where_a_skill_directory_belongs_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-type-dir");
+    mount_skills(&repo);
+    let dir = repo.repo().join(".agents/skills/rust-tops-style");
+    fs::remove_dir_all(&dir).expect("remove dir");
+    fs::write(&dir, "not a directory\n").expect("write file");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-style is not a directory"]
+    );
+}
+
+#[test]
+fn a_directory_where_a_skill_file_belongs_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-type-file");
+    mount_skills(&repo);
+    let file = repo.repo().join(".agents/skills/rust-tops-port/SKILL.md");
+    fs::remove_file(&file).expect("remove file");
+    fs::create_dir(&file).expect("mkdir");
+    let (code, doc) = repo.json(&[]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-port/SKILL.md \
+             is not a regular file"]
+    );
+}
+
+#[test]
+fn a_read_only_managed_skill_file_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-read-only");
+    mount_skills(&repo);
+    let path = repo.repo().join(".agents/skills/rust-tops-adopt/SKILL.md");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
+    let (code, doc) = repo.json(&[]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(
+        findings(&doc),
+        ["skills repo .agents/skills/rust-tops-adopt/SKILL.md is read-only"]
+    );
+}
+
+#[test]
+fn an_unreadable_managed_skill_file_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-unreadable");
+    mount_skills(&repo);
+    let path = repo.repo().join(".agents/skills/rust-tops-gate/SKILL.md");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).expect("chmod");
+    let (code, doc) = repo.json(&[]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(findings(&doc).len(), 1, "{doc}");
+    assert!(
+        first(&doc)
+            .starts_with("skills repo .agents/skills/rust-tops-gate/SKILL.md cannot be read: "),
+        "{doc}"
+    );
+}
+
+#[test]
+fn an_unsearchable_managed_skill_directory_is_a_repo_finding() {
+    let repo = Scratch::clean("skills-unsearchable-dir");
+    mount_skills(&repo);
+    let dir = repo.repo().join(".agents/skills/rust-tops-gate");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, doc) = repo.json(&[]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("restore");
+    assert_eq!(code, 1, "{doc}");
+    let said = findings(&doc);
+    assert_eq!(said.len(), 2, "{doc}");
+    for line in said {
+        assert!(
+            line.starts_with("skills repo .agents/skills/rust-tops-gate/"),
+            "{line}"
+        );
+        assert!(line.contains(" cannot be inspected: "), "{line}");
     }
 }

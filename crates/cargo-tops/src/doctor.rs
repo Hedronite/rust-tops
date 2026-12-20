@@ -284,6 +284,7 @@ fn examine(request: Request<'_>) -> Report {
     for rel in AGENT_FILES {
         file_links(dir, rel, &mut report);
     }
+    skills(dir, &mut report);
     report
 }
 
@@ -870,6 +871,126 @@ fn file_links(dir: &Path, rel: &str, report: &mut Report) {
             "link to a file in the repo, or to a pinned URL",
         );
     }
+}
+
+const SKILLS_FIX: &str = "run `cargo tops adopt` (with `--force` on an already adopted workspace) or `cargo tops init --skills --force` to remount the managed skills";
+
+/// Check the 11 managed `.agents/skills/rust-tops-*` files when any managed
+/// skill path exists. Legacy and `--no-skills` repositories have none and get
+/// an info line, never a finding.
+fn skills(dir: &Path, report: &mut Report) {
+    let plan = crate::skills::mount_plan();
+    if !skill_present(dir, &plan) {
+        report.note("skills", "no rust-tops-* skills mounted");
+        return;
+    }
+    let faults = skill_faults(dir, &plan);
+    if faults.is_empty() {
+        report.pass(
+            "skills",
+            format!("{} .agents/skills/rust-tops-* file(s) match", plan.len()),
+        );
+        return;
+    }
+    for fault in faults {
+        report.find("skills", Class::Repo, fault, SKILLS_FIX);
+    }
+}
+
+fn skill_present(dir: &Path, plan: &[(String, String)]) -> bool {
+    plan.iter().any(|(rel, _)| {
+        let path = dir.join(rel);
+        if fs::symlink_metadata(&path).is_ok() {
+            return true;
+        }
+        Path::new(rel)
+            .parent()
+            .is_some_and(|parent| fs::symlink_metadata(dir.join(parent)).is_ok())
+    })
+}
+
+fn skill_faults(dir: &Path, plan: &[(String, String)]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (rel, expected) in plan {
+        if let Some(fault) = skill_fault(dir, rel, expected) {
+            if !faults.contains(&fault) {
+                faults.push(fault);
+            }
+        }
+    }
+    faults
+}
+
+fn skill_fault(dir: &Path, rel: &str, expected: &str) -> Option<String> {
+    if let Some(fault) = skill_parent_fault(dir, rel) {
+        return Some(fault);
+    }
+    let path = dir.join(rel);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) => return Some(skill_missing(rel, &err)),
+    };
+    skill_file_fault(&path, rel, expected, &meta)
+}
+
+fn skill_missing(rel: &str, err: &std::io::Error) -> String {
+    if err.kind() == ErrorKind::NotFound {
+        format!("{rel} is missing")
+    } else {
+        format!("{rel} cannot be inspected: {err}")
+    }
+}
+
+fn skill_file_fault(path: &Path, rel: &str, expected: &str, meta: &fs::Metadata) -> Option<String> {
+    if let Some(fault) = skill_type_fault(rel, meta) {
+        return Some(fault);
+    }
+    read_fault(path, rel, expected)
+}
+
+fn skill_type_fault(rel: &str, meta: &fs::Metadata) -> Option<String> {
+    if meta.file_type().is_symlink() {
+        return Some(format!("{rel} is a symlink"));
+    }
+    if !meta.is_file() {
+        return Some(format!("{rel} is not a regular file"));
+    }
+    if meta.permissions().readonly() {
+        return Some(format!("{rel} is read-only"));
+    }
+    None
+}
+
+fn read_fault(path: &Path, rel: &str, expected: &str) -> Option<String> {
+    match fs::read(path) {
+        Ok(bytes) if bytes == expected.as_bytes() => None,
+        Ok(_) => Some(format!("{rel} differs from the embedded skill")),
+        Err(err) => Some(format!("{rel} cannot be read: {err}")),
+    }
+}
+
+fn skill_parent_fault(dir: &Path, rel: &str) -> Option<String> {
+    let mut at = dir.to_path_buf();
+    let parent = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+    for part in parent.components() {
+        at.push(part);
+        let meta = fs::symlink_metadata(&at).ok()?;
+        if let Some(fault) = parent_fault(dir, &at, &meta) {
+            return Some(fault);
+        }
+    }
+    None
+}
+
+fn parent_fault(dir: &Path, at: &Path, meta: &fs::Metadata) -> Option<String> {
+    let named = || at.strip_prefix(dir).unwrap_or(at).display();
+    if meta.file_type().is_symlink() {
+        return Some(format!("{} is a symlink", named()));
+    }
+    if !meta.is_dir() {
+        return Some(format!("{} is not a directory", named()));
+    }
+    None
 }
 
 /// Why `target` would not resolve in another clone, on any file system. A
