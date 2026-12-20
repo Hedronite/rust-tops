@@ -1,0 +1,6 @@
+id = "H-46"
+name = "perf_without_runner_is_not_gate"
+severity = "hard"
+reader = "run"
+rationale = "Enabling a performance layer without a runner that measured it makes the gate falsely green."
+fix = "Run the enabled performance layer and require a passing measurement."

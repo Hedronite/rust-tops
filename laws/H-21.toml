@@ -1,0 +1,6 @@
+id = "H-21"
+name = "library_public_oracle"
+severity = "hard"
+reader = "none"
+rationale = "A library whose only oracle is its command-line interface cannot be tested as a library contract."
+fix = "Expose a library-level public oracle or test seam for the behavior."

@@ -1,0 +1,6 @@
+id = "H-10"
+name = "class_declared_before_edit"
+severity = "hard"
+reader = "none"
+rationale = "Editing gated code before declaring the crate class leaves its floors and required layers ambiguous."
+fix = "Declare the crate class in rust-tops.yaml before changing gated code."

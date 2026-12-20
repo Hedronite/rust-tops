@@ -1,0 +1,6 @@
+id = "H-35"
+name = "record_only_artifacts_are_nonempty"
+severity = "hard"
+reader = "run"
+rationale = "A record-only layer that produced an empty or missing artifact has recorded no evidence."
+fix = "Make the layer write a non-empty artifact, or fix the run that produced none."

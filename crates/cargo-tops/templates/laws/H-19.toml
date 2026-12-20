@@ -1,0 +1,6 @@
+id = "H-19"
+name = "zeroize_confidential_buffers"
+severity = "hard"
+reader = "none"
+rationale = "Confidential buffers left in memory after use can leak through core dumps or later reuse."
+fix = "Zeroize confidential buffers when they are no longer needed."

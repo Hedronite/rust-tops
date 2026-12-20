@@ -225,3 +225,215 @@ to = ["profiles/unsafe-kernel.yaml"]
 [[copy]]
 from = "crates/cargo-tops/templates/profiles/workspace-root.yaml"
 to = ["profiles/workspace-root.yaml"]
+[[copy]]
+from = "laws/H-01.toml"
+to = ["crates/cargo-tops/templates/laws/H-01.toml"]
+
+[[copy]]
+from = "laws/H-02.toml"
+to = ["crates/cargo-tops/templates/laws/H-02.toml"]
+
+[[copy]]
+from = "laws/H-03.toml"
+to = ["crates/cargo-tops/templates/laws/H-03.toml"]
+
+[[copy]]
+from = "laws/H-04.toml"
+to = ["crates/cargo-tops/templates/laws/H-04.toml"]
+
+[[copy]]
+from = "laws/H-05.toml"
+to = ["crates/cargo-tops/templates/laws/H-05.toml"]
+
+[[copy]]
+from = "laws/H-06.toml"
+to = ["crates/cargo-tops/templates/laws/H-06.toml"]
+
+[[copy]]
+from = "laws/H-07.toml"
+to = ["crates/cargo-tops/templates/laws/H-07.toml"]
+
+[[copy]]
+from = "laws/H-08.toml"
+to = ["crates/cargo-tops/templates/laws/H-08.toml"]
+
+[[copy]]
+from = "laws/H-09.toml"
+to = ["crates/cargo-tops/templates/laws/H-09.toml"]
+
+[[copy]]
+from = "laws/H-10.toml"
+to = ["crates/cargo-tops/templates/laws/H-10.toml"]
+
+[[copy]]
+from = "laws/H-11.toml"
+to = ["crates/cargo-tops/templates/laws/H-11.toml"]
+
+[[copy]]
+from = "laws/H-12.toml"
+to = ["crates/cargo-tops/templates/laws/H-12.toml"]
+
+[[copy]]
+from = "laws/H-13.toml"
+to = ["crates/cargo-tops/templates/laws/H-13.toml"]
+
+[[copy]]
+from = "laws/H-14.toml"
+to = ["crates/cargo-tops/templates/laws/H-14.toml"]
+
+[[copy]]
+from = "laws/H-15.toml"
+to = ["crates/cargo-tops/templates/laws/H-15.toml"]
+
+[[copy]]
+from = "laws/H-16.toml"
+to = ["crates/cargo-tops/templates/laws/H-16.toml"]
+
+[[copy]]
+from = "laws/H-17.toml"
+to = ["crates/cargo-tops/templates/laws/H-17.toml"]
+
+[[copy]]
+from = "laws/H-18.toml"
+to = ["crates/cargo-tops/templates/laws/H-18.toml"]
+
+[[copy]]
+from = "laws/H-19.toml"
+to = ["crates/cargo-tops/templates/laws/H-19.toml"]
+
+[[copy]]
+from = "laws/H-20.toml"
+to = ["crates/cargo-tops/templates/laws/H-20.toml"]
+
+[[copy]]
+from = "laws/H-21.toml"
+to = ["crates/cargo-tops/templates/laws/H-21.toml"]
+
+[[copy]]
+from = "laws/H-22.toml"
+to = ["crates/cargo-tops/templates/laws/H-22.toml"]
+
+[[copy]]
+from = "laws/H-23.toml"
+to = ["crates/cargo-tops/templates/laws/H-23.toml"]
+
+[[copy]]
+from = "laws/H-24.toml"
+to = ["crates/cargo-tops/templates/laws/H-24.toml"]
+
+[[copy]]
+from = "laws/H-25.toml"
+to = ["crates/cargo-tops/templates/laws/H-25.toml"]
+
+[[copy]]
+from = "laws/H-26.toml"
+to = ["crates/cargo-tops/templates/laws/H-26.toml"]
+
+[[copy]]
+from = "laws/H-27.toml"
+to = ["crates/cargo-tops/templates/laws/H-27.toml"]
+
+[[copy]]
+from = "laws/H-28.toml"
+to = ["crates/cargo-tops/templates/laws/H-28.toml"]
+
+[[copy]]
+from = "laws/H-29.toml"
+to = ["crates/cargo-tops/templates/laws/H-29.toml"]
+
+[[copy]]
+from = "laws/H-30.toml"
+to = ["crates/cargo-tops/templates/laws/H-30.toml"]
+
+[[copy]]
+from = "laws/H-31.toml"
+to = ["crates/cargo-tops/templates/laws/H-31.toml"]
+
+[[copy]]
+from = "laws/H-32.toml"
+to = ["crates/cargo-tops/templates/laws/H-32.toml"]
+
+[[copy]]
+from = "laws/H-33.toml"
+to = ["crates/cargo-tops/templates/laws/H-33.toml"]
+
+[[copy]]
+from = "laws/H-34.toml"
+to = ["crates/cargo-tops/templates/laws/H-34.toml"]
+
+[[copy]]
+from = "laws/H-35.toml"
+to = ["crates/cargo-tops/templates/laws/H-35.toml"]
+
+[[copy]]
+from = "laws/H-36.toml"
+to = ["crates/cargo-tops/templates/laws/H-36.toml"]
+
+[[copy]]
+from = "laws/H-37.toml"
+to = ["crates/cargo-tops/templates/laws/H-37.toml"]
+
+[[copy]]
+from = "laws/H-38.toml"
+to = ["crates/cargo-tops/templates/laws/H-38.toml"]
+
+[[copy]]
+from = "laws/H-39.toml"
+to = ["crates/cargo-tops/templates/laws/H-39.toml"]
+
+[[copy]]
+from = "laws/H-40.toml"
+to = ["crates/cargo-tops/templates/laws/H-40.toml"]
+
+[[copy]]
+from = "laws/H-41.toml"
+to = ["crates/cargo-tops/templates/laws/H-41.toml"]
+
+[[copy]]
+from = "laws/H-42.toml"
+to = ["crates/cargo-tops/templates/laws/H-42.toml"]
+
+[[copy]]
+from = "laws/H-43.toml"
+to = ["crates/cargo-tops/templates/laws/H-43.toml"]
+
+[[copy]]
+from = "laws/H-44.toml"
+to = ["crates/cargo-tops/templates/laws/H-44.toml"]
+
+[[copy]]
+from = "laws/H-45.toml"
+to = ["crates/cargo-tops/templates/laws/H-45.toml"]
+
+[[copy]]
+from = "laws/H-46.toml"
+to = ["crates/cargo-tops/templates/laws/H-46.toml"]
+
+[[copy]]
+from = "laws/H-47.toml"
+to = ["crates/cargo-tops/templates/laws/H-47.toml"]
+
+[[copy]]
+from = "laws/H-48.toml"
+to = ["crates/cargo-tops/templates/laws/H-48.toml"]
+
+[[copy]]
+from = "laws/H-49.toml"
+to = ["crates/cargo-tops/templates/laws/H-49.toml"]
+
+[[copy]]
+from = "laws/H-50.toml"
+to = ["crates/cargo-tops/templates/laws/H-50.toml"]
+
+[[copy]]
+from = "laws/H-51.toml"
+to = ["crates/cargo-tops/templates/laws/H-51.toml"]
+
+[[copy]]
+from = "laws/H-52.toml"
+to = ["crates/cargo-tops/templates/laws/H-52.toml"]
+
+[[copy]]
+from = "laws/H-53.toml"
+to = ["crates/cargo-tops/templates/laws/H-53.toml"]
+

@@ -1,0 +1,6 @@
+id = "H-07"
+name = "no_sealed_class_data_in_side_channels"
+severity = "hard"
+reader = "none"
+rationale = "Sealed class or test data passed through side files or environment channels can bypass the intended boundary."
+fix = "Keep sealed data behind its owning abstraction and do not route it through ad hoc side channels."

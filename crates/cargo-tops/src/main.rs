@@ -38,7 +38,7 @@ mod tiers;
 #[cfg(test)]
 mod parse_oracle;
 
-use cli::{BaselineArgs, Cli, Commands, ProjectCommand};
+use cli::{BaselineArgs, Cli, Commands, InitArgs, ProjectCommand};
 use config::TopsConfig;
 
 /// The protocol version this build implements.
@@ -107,18 +107,25 @@ fn subcommand_argv(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString>
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse_from(subcommand_argv(std::env::args_os().collect()));
-    match cli.command {
-        Commands::Init(args) => {
-            init::init(&args)?;
-            Ok(ExitCode::SUCCESS)
-        }
+    dispatch(cli.command)
+}
+
+fn dispatch(command: Commands) -> Result<ExitCode> {
+    match command {
+        Commands::Init(args) => init_command(&args),
         Commands::Adopt(args) => adopt::command(&args.request()),
+        Commands::Laws(args) => laws::catalog::command(&args),
         Commands::Project(command) => run_project(command),
         Commands::Version => {
             print_version();
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn init_command(args: &InitArgs) -> Result<ExitCode> {
+    init::init(args)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// A command that acts on a project.

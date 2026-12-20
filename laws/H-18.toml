@@ -1,0 +1,6 @@
+id = "H-18"
+name = "bounded_range_io"
+severity = "soft"
+reader = "none"
+rationale = "An unbounded range read or write can let a small input cause excessive work or memory use."
+fix = "Validate or clamp the range against input bounds before performing I/O."

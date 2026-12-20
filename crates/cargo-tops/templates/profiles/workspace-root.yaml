@@ -2,6 +2,17 @@
 # A workspace root sets no floors of its own. Each member package keeps
 # the coverage, CRAP, and mutation floors of its own class (PROTOCOL.md §4).
 class: workspace-root
+required_laws:
+  - ci_matrix_matches_class
+  - fmt_is_tier0
+  - lock_honesty
+  - msrv_enforced
+  - clippy_toolchain_pinned
+  - no_pedantic_group
+  - coverage_features_match_workspace
+  - artifact_check_is_its_own_step
+  - drop_in_is_a_floor_not_a_ceiling
+  - single_deny_site
 inherits: per-package
 strict:
   library_only: false

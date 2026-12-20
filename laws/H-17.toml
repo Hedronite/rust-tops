@@ -1,0 +1,6 @@
+id = "H-17"
+name = "constant_time_tag_cmp"
+severity = "hard"
+reader = "none"
+rationale = "Comparing authentication tags with ordinary equality can leak timing information."
+fix = "Compare tags with a constant-time equality primitive."

@@ -1,0 +1,6 @@
+id = "H-30"
+name = "baseline_green_before_mutants"
+severity = "hard"
+reader = "run"
+rationale = "Mutation results are meaningless when the unmutated baseline is failing or skipped."
+fix = "Run the unmutated baseline first and do not pass --baseline skip."

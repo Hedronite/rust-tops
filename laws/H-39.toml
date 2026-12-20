@@ -1,0 +1,6 @@
+id = "H-39"
+name = "report_names_its_argv"
+severity = "hard"
+reader = "none"
+rationale = "A report that omits the exact command it ran cannot be reproduced or audited."
+fix = "Record the full argv of every command the report covers."

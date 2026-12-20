@@ -1,0 +1,6 @@
+id = "H-53"
+name = "single_deny_site"
+severity = "hard"
+reader = "file"
+rationale = "Setting -D warnings in more than one place creates duplicate policy sites that can disagree."
+fix = "Keep -D warnings in one place, normally on the clippy command, and remove duplicate deny sites."

@@ -1,0 +1,6 @@
+id = "H-44"
+name = "density_extract_has_domain_name"
+severity = "hard"
+reader = "none"
+rationale = "Extracting a helper without naming its domain hides why the arguments belong together."
+fix = "Name the extracted helper after its domain rather than its argument count."

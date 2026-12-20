@@ -1,0 +1,6 @@
+id = "H-25"
+name = "clippy_toolchain_pinned"
+severity = "hard"
+reader = "file"
+rationale = "An unpinned clippy toolchain makes lint results change silently between runs."
+fix = "Pin a versioned toolchain in rust-toolchain.toml or in every clippy and gate CI job."

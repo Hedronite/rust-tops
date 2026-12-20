@@ -1,0 +1,6 @@
+id = "H-01"
+name = "evidence_not_self_served"
+severity = "hard"
+reader = "none"
+rationale = "Evidence taken only from the implementation grades the code against itself and hides contract drift."
+fix = "Grade the behavior from a contract case or an independent oracle, not from implementation output."

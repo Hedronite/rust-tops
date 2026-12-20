@@ -1,0 +1,6 @@
+id = "H-05"
+name = "every_cfg_is_seen_by_ci"
+severity = "hard"
+reader = "none"
+rationale = "A cfg-gated branch that CI never builds can rot or fail only on the target that was skipped."
+fix = "Build or test each cfg target in CI, or remove the unexercised branch."

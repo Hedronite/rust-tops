@@ -1,0 +1,6 @@
+id = "H-43"
+name = "crap_wires_coverage"
+severity = "hard"
+reader = "run"
+rationale = "CRAP scores computed without the current coverage run measure the wrong inputs."
+fix = "Run coverage first and point cargo crap at that run fresh lcov.info."

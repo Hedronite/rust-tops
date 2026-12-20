@@ -140,6 +140,55 @@ pub(crate) fn class_profile(class: &str) -> Option<Value> {
     parse_yaml(profile_source(class)?).ok()
 }
 
+/// The class ids of the embedded profiles, in `PROFILES` order.
+pub(crate) fn classes() -> Vec<&'static str> {
+    PROFILES.iter().map(|(name, _)| *name).collect()
+}
+
+/// The laws `class` requires, checked against the embedded catalog: every
+/// entry must be a known law with a fact reader.
+pub(crate) fn required_laws(class: &str) -> Result<Vec<String>, ProfileError> {
+    let source = profile_source(class).ok_or_else(|| ProfileError::UnknownClass {
+        class: class.to_string(),
+    })?;
+    let profile = parse_yaml(source).map_err(|detail| invalid(class, detail))?;
+    required_laws_in(class, &profile)
+}
+
+fn required_laws_in(class: &str, profile: &Value) -> Result<Vec<String>, ProfileError> {
+    let raw = profile
+        .get("required_laws")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid(class, "required_laws is not an array"))?;
+    let catalog = crate::laws::meta::all().map_err(|err| invalid(class, err))?;
+    raw.iter()
+        .map(|entry| required_name(class, entry, &catalog))
+        .collect()
+}
+
+fn required_name(
+    class: &str,
+    entry: &Value,
+    catalog: &[crate::laws::meta::LawMeta],
+) -> Result<String, ProfileError> {
+    let name = entry
+        .as_str()
+        .ok_or_else(|| invalid(class, "required_laws entry is not a string"))?;
+    let Some(law) = catalog.iter().find(|law| law.name == name) else {
+        return Err(invalid(
+            class,
+            format!("required law {name} is not in the catalog"),
+        ));
+    };
+    if law.reader == crate::laws::meta::Reader::None {
+        return Err(invalid(
+            class,
+            format!("required law {name} has no fact reader"),
+        ));
+    }
+    Ok(name.to_string())
+}
+
 fn profile_source(class: &str) -> Option<&'static str> {
     PROFILES
         .iter()
@@ -581,5 +630,72 @@ mod errors {
         let equal = json!({"gates": {"crap": {"threshold_agent": 6, "threshold_human": 6}}});
         assert_eq!(reject_tighter_agent(&equal, "x"), Ok(()));
         assert_eq!(reject_tighter_agent(&json!({}), "x"), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod required {
+    use super::{classes, required_laws, required_laws_in, ProfileError};
+    use serde_json::json;
+
+    const REQUIRED: [&str; 10] = [
+        "ci_matrix_matches_class",
+        "fmt_is_tier0",
+        "lock_honesty",
+        "msrv_enforced",
+        "clippy_toolchain_pinned",
+        "no_pedantic_group",
+        "coverage_features_match_workspace",
+        "artifact_check_is_its_own_step",
+        "drop_in_is_a_floor_not_a_ceiling",
+        "single_deny_site",
+    ];
+
+    #[test]
+    fn every_embedded_profile_lists_the_static_ten_required_laws() {
+        let classes = classes();
+        assert_eq!(classes.len(), 8, "{classes:?}");
+        for class in classes {
+            let found = required_laws(class).expect("required laws");
+            assert_eq!(found, REQUIRED, "{class}");
+        }
+    }
+
+    #[test]
+    fn unknown_classes_and_malformed_required_sets_fail_closed() {
+        assert_eq!(
+            required_laws("no-such-class"),
+            Err(ProfileError::UnknownClass {
+                class: "no-such-class".to_string()
+            })
+        );
+        let cases = [
+            (json!({}), "required_laws is not an array"),
+            (
+                json!({"required_laws": "ci_matrix_matches_class"}),
+                "required_laws is not an array",
+            ),
+            (
+                json!({"required_laws": [3]}),
+                "required_laws entry is not a string",
+            ),
+            (
+                json!({"required_laws": ["no_such_law"]}),
+                "required law no_such_law is not in the catalog",
+            ),
+            (
+                json!({"required_laws": ["evidence_not_self_served"]}),
+                "required law evidence_not_self_served has no fact reader",
+            ),
+        ];
+        for (profile, want) in cases {
+            let err = required_laws_in("x", &profile).expect_err(want);
+            assert!(err.to_string().contains(want), "{err}");
+        }
+        assert_eq!(
+            required_laws_in("x", &json!({"required_laws": ["ci_matrix_matches_class"]}))
+                .expect("valid"),
+            ["ci_matrix_matches_class"]
+        );
     }
 }

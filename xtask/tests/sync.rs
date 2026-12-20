@@ -495,12 +495,37 @@ fn a_list_that_writes_a_source_or_a_non_copy_is_refused() {
         (
             pair("config/drop-in/clippy.toml", "clippy.toml"),
             "clippy.toml",
-            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, or is LICENSES/BeautifulRust-MIT.txt",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
         ),
         (
             pair(&format!("{TEMPLATES}/AGENTS.md"), "../AGENTS.md"),
             "AGENTS.md",
             "a listed path is relative, with no `.` or `..`",
+        ),
+        (
+            pair("laws/H-00.toml", "config/H-00.toml"),
+            "config/H-00.toml",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
+        ),
+        (
+            pair("laws/H-54.toml", "config/H-54.toml"),
+            "config/H-54.toml",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
+        ),
+        (
+            pair("laws/H-1.toml", "config/H-1.toml"),
+            "config/H-1.toml",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
+        ),
+        (
+            pair("laws/H-01.yaml", "config/H-01.yaml"),
+            "config/H-01.yaml",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
+        ),
+        (
+            pair("laws/H-AB.toml", "config/H-AB.toml"),
+            "config/H-AB.toml",
+            "a source is under crates/cargo-tops/templates/, is schema/rust-tops.schema.json, is schema/baseline.schema.json, is conformance/laws.json, is conformance/laws.json.sha256, is LICENSES/BeautifulRust-MIT.txt, or is laws/H-NN.toml",
         ),
         (
             pair(
@@ -735,7 +760,34 @@ fn the_list_names_the_hand_copies_and_nothing_else() {
         &format!("{TEMPLATES}/drop-in/jobs/mutants-nightly.yml"),
         "config/drop-in/jobs/mutants-nightly.yml"
     ));
-    assert_eq!(pairs.len(), 77);
+    for number in 1..=53 {
+        let name = format!("H-{number:02}.toml");
+        assert!(
+            has(&format!("laws/{name}"), &format!("{TEMPLATES}/laws/{name}")),
+            "{name}"
+        );
+    }
+    assert_eq!(pairs.len(), 130);
+}
+
+#[test]
+fn law_metadata_sources_copy_into_the_package_templates() {
+    let root = fixture("law-meta");
+    fs::write(
+        root.join("copies.toml"),
+        "[[copy]]\nfrom = \"laws/H-01.toml\"\nto = [\"config/H-01.toml\"]\n",
+    )
+    .expect("write list");
+    let (code, text) = sync(&root, Mode::Write);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("wrote config/H-01.toml from laws/H-01.toml\nsync: wrote 1 of 1 copies"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read(root.join("config/H-01.toml")).expect("copy"),
+        fs::read(root.join("laws/H-01.toml")).expect("source"),
+    );
 }
 
 /// A link at `config` that comes and goes while sync writes

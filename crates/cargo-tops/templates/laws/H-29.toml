@@ -1,0 +1,6 @@
+id = "H-29"
+name = "apply_proves_the_gates"
+severity = "hard"
+reader = "none"
+rationale = "Claiming a change applies cleanly without running the gates is an unverified assertion."
+fix = "Run the gates against the applied change and report the actual result."

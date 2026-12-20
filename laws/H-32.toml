@@ -1,0 +1,6 @@
+id = "H-32"
+name = "security_primitive_has_a_unit_oracle"
+severity = "hard"
+reader = "none"
+rationale = "A security primitive tested only through transitive callers can mask a failure in the primitive itself."
+fix = "Add a direct unit oracle for the primitive security property."

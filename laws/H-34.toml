@@ -1,0 +1,6 @@
+id = "H-34"
+name = "measurement_is_isolated"
+severity = "hard"
+reader = "none"
+rationale = "Benchmark or measurement runs sharing a target directory interfere with each other's artifacts and timings."
+fix = "Give each measurement run an isolated target directory."

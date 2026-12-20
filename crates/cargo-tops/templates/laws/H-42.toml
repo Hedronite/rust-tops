@@ -1,0 +1,6 @@
+id = "H-42"
+name = "canonical_form_is_a_fixed_point"
+severity = "hard"
+reader = "none"
+rationale = "Canonicalizing a value that is not a fixed point can drift on every roundtrip."
+fix = "Make canonicalization idempotent and test the fixed-point property."

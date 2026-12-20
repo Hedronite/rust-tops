@@ -1,0 +1,6 @@
+id = "H-08"
+name = "no_unowned_hardening_todo"
+severity = "hard"
+reader = "none"
+rationale = "A hardening TODO with no owner is debt that nobody is accountable for closing."
+fix = "Assign an owner and a dated plan to the hardening item, or remove the TODO."
