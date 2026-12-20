@@ -2205,7 +2205,7 @@ fn refused(name: &str, seed: impl FnOnce(&Fixture), parts: &[&str]) {
 }
 
 #[test]
-fn adopt_refuses_symlinks_at_agents_or_skills_before_writing() {
+fn adopt_refuses_a_symlinked_agents_directory_before_writing() {
     refused(
         "skills-link-agents",
         |fixture| {
@@ -2214,6 +2214,10 @@ fn adopt_refuses_symlinks_at_agents_or_skills_before_writing() {
         },
         &["refusing to mount", ".agents is a symlink"],
     );
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_skills_directory_before_writing() {
     refused(
         "skills-link-skills",
         |fixture| {
@@ -2247,7 +2251,7 @@ fn adopt_refuses_a_symlinked_skill_file_before_writing() {
 }
 
 #[test]
-fn adopt_refuses_type_conflicts_and_read_only_skill_files_before_writing() {
+fn adopt_refuses_a_file_where_a_skill_directory_belongs() {
     refused(
         "skills-type-dir",
         |fixture| fixture.write(".agents/skills/rust-tops-style", "not a directory\n"),
@@ -2256,6 +2260,10 @@ fn adopt_refuses_type_conflicts_and_read_only_skill_files_before_writing() {
             "is not a directory",
         ],
     );
+}
+
+#[test]
+fn adopt_refuses_a_directory_where_a_skill_file_belongs() {
     refused(
         "skills-type-file",
         |fixture| {
@@ -2267,6 +2275,10 @@ fn adopt_refuses_type_conflicts_and_read_only_skill_files_before_writing() {
             "is not a regular file",
         ],
     );
+}
+
+#[test]
+fn adopt_refuses_a_read_only_skill_file_before_writing() {
     refused(
         "skills-read-only",
         |fixture| {
