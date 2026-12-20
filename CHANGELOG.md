@@ -11,6 +11,12 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0.
 
+## [Unreleased]
+
+### Added
+
+- `source_facts`: a single-pass `syn` source scanner for the `laws` layer. It walks the crate tree without following symlinks (skipping `.git/`, `target/`, `vendor/`, `tests/fixtures/**`, `tests/golden/**`), scans production, test, and fuzz sources, and builds a `SourceSnapshot` once per laws run on `facts::Ctx`. Parse or read failures are fail-closed (`SourceSnapshot::Unparseable`, reason code `source_unparseable`); empty production source is `Empty`. Production facts cover closure decision counts attributed to the enclosing function, `unwrap_or*` sites with syntactic `Result`/parse/IO provenance, and production-only `Box::leak` sites. No new law readers are registered in this slice (kit laws remain 13 evaluated). `crates/cargo-tops` adds direct dependency edges to already-locked `syn 3.0.6` and `proc-macro2 1.0.107` with no new external crates.
+
 ## [0.9.0] - 2026-12-20
 
 **Additive protocol minor.** Protocol **1.8.0** adds `X3` required-law honesty and GitHub Actions-only command-matching readers, with optional `required` booleans on law rows while 1.7.0 instances keep legacy semantics. Package `0.9.0` adds `cargo tops adopt` default `.agents/skills/rust-tops-*` mounting with `--no-skills` and opt-in `doctor` skill drift checks, the 53-law metadata catalog with 10-law profile `required_laws` and offline `cargo tops laws list/explain`, and the #98-tokenized 68-fixture met/unmet/attack reader suite. No default threshold and no part of the CRAP formula changed.

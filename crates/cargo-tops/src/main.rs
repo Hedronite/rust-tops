@@ -30,6 +30,7 @@ mod schema;
 mod scope;
 mod scratch;
 mod skills;
+mod source_facts;
 mod steps;
 mod strict_lints;
 mod suppressions;

@@ -173,6 +173,7 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "clap",
+ "proc-macro2",
  "proptest",
  "regex",
  "rustix",
@@ -181,6 +182,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
+ "syn 3.0.6",
  "toml",
  "toml_edit",
 ]
