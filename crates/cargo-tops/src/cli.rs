@@ -88,6 +88,9 @@ pub(crate) struct AdoptArgs {
     path: PathBuf,
     #[command(flatten)]
     mode: AdoptMode,
+    /// Do not mount .agents/skills/rust-tops-* in the workspace root
+    #[arg(long, conflicts_with = "resume")]
+    no_skills: bool,
     /// Take the guessed classes without asking
     #[arg(long)]
     yes: bool,
@@ -125,6 +128,7 @@ impl AdoptArgs {
             mode: self.mode.chosen(),
             owner: self.owner.as_deref(),
             expires: self.expires.as_deref(),
+            no_skills: self.no_skills,
         }
     }
 }
@@ -287,6 +291,20 @@ impl BaselineArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adopt_no_skills_parses_and_conflicts_with_resume() {
+        let parsed = Cli::try_parse_from(["cargo-tops", "adopt", "--no-skills", "--plan"])
+            .expect("parse adopt --no-skills");
+        let Commands::Adopt(args) = parsed.command else {
+            unreachable!("expected adopt command");
+        };
+        assert!(args.no_skills);
+        assert!(
+            Cli::try_parse_from(["cargo-tops", "adopt", "--resume", "--no-skills"]).is_err(),
+            "--resume and --no-skills conflict"
+        );
+    }
 
     #[test]
     fn gate_only_accepts_repeated_and_comma_separated_layers_in_order() {

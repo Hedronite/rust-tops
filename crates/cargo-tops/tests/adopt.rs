@@ -3,7 +3,7 @@
 //! the tests and every tool the gate runs are stubs, so nothing is built.
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -694,6 +694,7 @@ fn resume_takes_no_flag_that_would_write_and_adopt_hints_at_it() {
         &["--force"],
         &["--plan"],
         &["--owner", "me"],
+        &["--no-skills"],
     ] {
         let mut args = vec!["--resume"];
         args.extend(flag);
@@ -2004,4 +2005,319 @@ fn a_hand_maintained_record_is_kept_and_resume_never_rewrites_it() {
     let (code, out, err) = fixture.adopt(&["--resume"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(fixture.read("RUST-TOPS.md"), "# Hand maintained record\n");
+}
+
+const SKILL_ENTRIES: [(&str, &[&str]); 5] = [
+    ("rust-tops-adopt", &["SKILL.md", "rust-tops-adopt.nu"]),
+    ("rust-tops-gate", &["SKILL.md", "rust-tops-gate.nu"]),
+    ("rust-tops-review", &["SKILL.md", "rust-tops-review.nu"]),
+    (
+        "rust-tops-style",
+        &["SKILL.md", "rust-tops-style.nu", "rules.toml"],
+    ),
+    ("rust-tops-port", &["SKILL.md", "rust-tops-port.nu"]),
+];
+
+fn skill_files() -> Vec<(String, Vec<u8>)> {
+    let templates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/skills");
+    let pinned = format!(
+        "](https://github.com/Hedronite/rust-tops/blob/v{}/PROTOCOL.md)",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut files = Vec::new();
+    for (skill, entries) in SKILL_ENTRIES {
+        for entry in entries {
+            let text = fs::read_to_string(templates.join(skill).join(entry)).expect("template");
+            let text = text.replace("](../PROTOCOL.md)", &pinned);
+            files.push((format!(".agents/skills/{skill}/{entry}"), text.into_bytes()));
+        }
+    }
+    files
+}
+
+#[test]
+fn plan_surfaces_all_eleven_skill_writes_and_the_no_skills_skip() {
+    let fixture = Fixture::new("plan-skills");
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    for (rel, _) in skill_files() {
+        assert!(
+            out.lines().any(|line| line == format!("would write {rel}")),
+            "{rel}: {out}"
+        );
+    }
+    assert!(!out.contains("would not mount"), "{out}");
+    assert_eq!(fixture.tree(), before);
+    let (code, out, err) = fixture.adopt(&["--plan", "--no-skills"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let skip = "would not mount .agents/skills/rust-tops-* (--no-skills)";
+    assert!(out.lines().any(|line| line == skip), "{out}");
+    assert!(
+        !out.lines()
+            .any(|line| line.contains(".agents/skills/rust-tops-") && line != skip),
+        "{out}"
+    );
+    assert_eq!(fixture.tree(), before);
+}
+
+fn seed_skills(fixture: &Fixture, stale: &str) {
+    for (rel, bytes) in &skill_files() {
+        if rel != stale {
+            fixture.write(rel, std::str::from_utf8(bytes).expect("skill UTF-8"));
+        }
+    }
+}
+
+#[test]
+fn plan_marks_a_drifted_skill_for_refresh_and_identical_skills_as_kept() {
+    let fixture = Fixture::new("plan-skill-refresh");
+    let files = skill_files();
+    let drifted = ".agents/skills/rust-tops-gate/SKILL.md";
+    seed_skills(&fixture, drifted);
+    fixture.write(drifted, "stale\n");
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--plan"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.lines()
+            .any(|line| line == format!("would refresh {drifted}")),
+        "{out}"
+    );
+    for (rel, _) in &files {
+        if rel != drifted {
+            assert!(
+                out.lines()
+                    .any(|line| line == format!("would keep existing {rel}")),
+                "{rel}: {out}"
+            );
+        }
+    }
+    assert_eq!(fixture.tree(), before);
+}
+
+#[test]
+fn adopt_mounts_eleven_managed_skills_and_hands_them_to_git_add() {
+    let fixture = Fixture::new("mount-skills");
+    let out = fixture.written(&["--yes"]);
+    let files = skill_files();
+    assert_eq!(files.len(), 11);
+    for (rel, bytes) in &files {
+        let path = fixture.root.join(rel);
+        let meta = fs::symlink_metadata(&path).expect("skill metadata");
+        assert!(meta.file_type().is_file(), "{rel}");
+        assert_eq!(&fs::read(&path).expect("skill bytes"), bytes, "{rel}");
+        assert!(out.contains(&format!("\n  {rel}")), "{rel}: {out}");
+    }
+    let add = out
+        .lines()
+        .find(|line| line.trim_start().starts_with("git add -- "))
+        .expect("git add line");
+    for (rel, _) in &files {
+        assert!(add.contains(rel), "{rel}: {add}");
+    }
+    for rel in [".claude", ".cursor", ".grok", "CLAUDE.md", "docs/REVIEW.md"] {
+        assert!(!fixture.root.join(rel).exists(), "{rel}");
+    }
+}
+
+fn assert_refreshed_output(
+    fixture: &Fixture,
+    files: &[(String, Vec<u8>)],
+    drifted: &str,
+) -> String {
+    let out = fixture.written(&["--yes"]);
+    for (rel, bytes) in files {
+        assert_eq!(
+            &fs::read(fixture.root.join(rel)).expect("skill"),
+            bytes,
+            "{rel}"
+        );
+        let kept = format!("kept existing {rel}");
+        let found = out.lines().any(|line| line == kept);
+        assert_eq!(found, rel != drifted, "{rel}: {out}");
+    }
+    let add = out
+        .lines()
+        .find(|line| line.trim_start().starts_with("git add -- "))
+        .expect("git add line");
+    assert!(add.contains(drifted), "{add}");
+    for (rel, _) in files {
+        assert!(rel == drifted || !add.contains(rel), "{rel}: {add}");
+    }
+    out
+}
+
+#[test]
+fn adopt_refreshes_drifted_skills_skips_identical_and_preserves_other_skills() {
+    let fixture = Fixture::new("refresh-skills");
+    let files = skill_files();
+    let drifted = ".agents/skills/rust-tops-gate/SKILL.md";
+    seed_skills(&fixture, drifted);
+    fixture.write(drifted, "stale\n");
+    fixture.write(".agents/skills/custom/SKILL.md", "mine\n");
+    fixture.write(".claude/skills/rust-tops-adopt/SKILL.md", "claude mine\n");
+    fixture.write(".cursor/skills/rust-tops-adopt/SKILL.md", "cursor mine\n");
+    fixture.write(".grok/skills/rust-tops-gate/SKILL.md", "grok mine\n");
+    let out = assert_refreshed_output(&fixture, &files, drifted);
+    assert!(
+        !out.contains(".grok/skills/rust-tops-gate/SKILL.md"),
+        "{out}"
+    );
+    assert_eq!(fixture.read(".agents/skills/custom/SKILL.md"), "mine\n");
+    assert_eq!(
+        fixture.read(".claude/skills/rust-tops-adopt/SKILL.md"),
+        "claude mine\n"
+    );
+    assert_eq!(
+        fixture.read(".cursor/skills/rust-tops-adopt/SKILL.md"),
+        "cursor mine\n"
+    );
+    assert_eq!(
+        fixture.read(".grok/skills/rust-tops-gate/SKILL.md"),
+        "grok mine\n"
+    );
+}
+
+#[test]
+fn no_skills_skips_the_mount_and_resume_stays_clean() {
+    let fixture = Fixture::new("no-skills");
+    fixture.write(".agents/skills/custom/SKILL.md", "mine\n");
+    let out = fixture.written(&["--yes", "--no-skills"]);
+    assert!(!out.contains(".agents/skills/rust-tops-"), "{out}");
+    assert!(!fixture.root.join(".agents/skills/rust-tops-adopt").exists());
+    assert_eq!(fixture.read(".agents/skills/custom/SKILL.md"), "mine\n");
+    fixture.commit();
+    let (code, out, err) = fixture.adopt(&["--resume"]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+fn refused(name: &str, seed: impl FnOnce(&Fixture), parts: &[&str]) {
+    let fixture = Fixture::new(name);
+    seed(&fixture);
+    let before = fixture.tree();
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    assert_eq!(code, 2, "{out}{err}");
+    for part in parts {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert_eq!(fixture.tree(), before, "{name}: {err}");
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_agents_directory_before_writing() {
+    refused(
+        "skills-link-agents",
+        |fixture| {
+            fs::create_dir(fixture.root.join("real-agents")).expect("mkdir");
+            symlink("real-agents", fixture.root.join(".agents")).expect("symlink");
+        },
+        &["refusing to mount", ".agents is a symlink"],
+    );
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_skills_directory_before_writing() {
+    refused(
+        "skills-link-skills",
+        |fixture| {
+            fs::create_dir_all(fixture.root.join(".agents")).expect("mkdir");
+            fs::create_dir(fixture.root.join("real-skills")).expect("mkdir");
+            symlink("../real-skills", fixture.root.join(".agents/skills")).expect("symlink");
+        },
+        &["refusing to mount", ".agents/skills is a symlink"],
+    );
+}
+
+#[test]
+fn adopt_refuses_a_symlinked_skill_file_before_writing() {
+    refused(
+        "skills-link-file",
+        |fixture| {
+            fixture.write("target.txt", "target\n");
+            let dir = fixture.root.join(".agents/skills/rust-tops-port");
+            fs::create_dir_all(&dir).expect("mkdir");
+            symlink(
+                fixture.root.join("target.txt"),
+                dir.join("rust-tops-port.nu"),
+            )
+            .expect("symlink");
+        },
+        &[
+            "refusing to mount .agents/skills/rust-tops-port/rust-tops-port.nu",
+            "is a symlink",
+        ],
+    );
+}
+
+#[test]
+fn adopt_refuses_a_file_where_a_skill_directory_belongs() {
+    refused(
+        "skills-type-dir",
+        |fixture| fixture.write(".agents/skills/rust-tops-style", "not a directory\n"),
+        &[
+            "refusing to mount .agents/skills/rust-tops-style/SKILL.md",
+            "is not a directory",
+        ],
+    );
+}
+
+#[test]
+fn adopt_refuses_a_directory_where_a_skill_file_belongs() {
+    refused(
+        "skills-type-file",
+        |fixture| {
+            fs::create_dir_all(fixture.root.join(".agents/skills/rust-tops-adopt/SKILL.md"))
+                .expect("mkdir");
+        },
+        &[
+            "refusing to mount .agents/skills/rust-tops-adopt/SKILL.md",
+            "is not a regular file",
+        ],
+    );
+}
+
+#[test]
+fn adopt_refuses_a_read_only_skill_file_before_writing() {
+    refused(
+        "skills-read-only",
+        |fixture| {
+            let path = fixture.root.join(".agents/skills/rust-tops-adopt/SKILL.md");
+            fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            fs::write(&path, "stale\n").expect("write");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("chmod");
+        },
+        &[
+            "refusing to mount .agents/skills/rust-tops-adopt/SKILL.md",
+            "is read-only",
+        ],
+    );
+}
+
+#[test]
+fn adopt_refuses_an_unreadable_skill_file_before_writing() {
+    let fixture = Fixture::new("skills-unreadable-file");
+    let path = fixture.root.join(".agents/skills/rust-tops-adopt/SKILL.md");
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(&path, "target\n").expect("write");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).expect("chmod");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("restore");
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("Permission denied"), "{err}");
+    assert!(!fixture.root.join("rust-tops.lock").exists());
+}
+
+#[test]
+fn adopt_refuses_an_unsearchable_agents_directory_before_writing() {
+    let fixture = Fixture::new("skills-unsearchable");
+    let agents = fixture.root.join(".agents");
+    fs::create_dir(&agents).expect("mkdir");
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let (code, out, err) = fixture.adopt(&["--yes"]);
+    fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).expect("restore");
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(err.contains("cannot be inspected"), "{err}");
+    assert!(err.contains("Permission denied"), "{err}");
+    assert!(!fixture.root.join("rust-tops.lock").exists());
 }

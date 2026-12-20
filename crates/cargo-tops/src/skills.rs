@@ -64,29 +64,43 @@ const SKILLS: &[Skill] = &[
     },
 ];
 
+/// One skill's files under `root`, in the order `init --skills` writes them.
+fn push_skill(files: &mut Vec<(String, String)>, root: &str, skill: &Skill) {
+    let script = format!("{}.nu", skill.name);
+    let skill_dir = Path::new(root).join(skill.name);
+    files.push((
+        skill_dir.join("SKILL.md").display().to_string(),
+        skill.skill_md.to_string(),
+    ));
+    files.push((
+        skill_dir.join(&script).display().to_string(),
+        skill.script.to_string(),
+    ));
+    for (name, body) in skill.data {
+        files.push((
+            skill_dir.join(name).display().to_string(),
+            (*body).to_string(),
+        ));
+    }
+}
+
+/// Every skill's files under one root, in skill-table order, with their bytes.
+fn root_plan(root: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for skill in SKILLS {
+        push_skill(&mut files, root, skill);
+    }
+    files
+}
+
 /// Every file `init --skills` writes, with its contents. Nothing is written
 /// here: the run stages these with the protocol files and the manifest, so all
 /// of it lands together or none of it does.
 pub(crate) fn plan() -> Vec<(String, String)> {
     let mut files = Vec::new();
     for skill in SKILLS {
-        let script = format!("{}.nu", skill.name);
         for root in SKILL_ROOTS {
-            let skill_dir = Path::new(root).join(skill.name);
-            files.push((
-                skill_dir.join("SKILL.md").display().to_string(),
-                skill.skill_md.to_string(),
-            ));
-            files.push((
-                skill_dir.join(&script).display().to_string(),
-                skill.script.to_string(),
-            ));
-            for (name, body) in skill.data {
-                files.push((
-                    skill_dir.join(name).display().to_string(),
-                    (*body).to_string(),
-                ));
-            }
+            push_skill(&mut files, root, skill);
         }
     }
     files.push(("CLAUDE.md".to_string(), CLAUDE_MD.to_string()));
@@ -94,11 +108,59 @@ pub(crate) fn plan() -> Vec<(String, String)> {
     files
 }
 
+/// The 11 managed skill files `cargo tops adopt` mounts under
+/// `.agents/skills/`, with the same pinned protocol links `init --skills`
+/// writes.
+pub(crate) fn mount_plan() -> Vec<(String, String)> {
+    root_plan(".agents/skills")
+        .into_iter()
+        .map(|(rel, contents)| (rel, crate::profiles::pinned_protocol_links(&contents)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn mount_plan_is_the_eleven_agents_skill_files() {
+        let plan = mount_plan();
+        assert_eq!(plan.len(), 11);
+        assert!(plan
+            .iter()
+            .all(|(rel, _)| rel.starts_with(".agents/skills/rust-tops-")));
+        let mut names: Vec<&str> = plan.iter().map(|(rel, _)| rel.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 11);
+        assert!(!plan
+            .iter()
+            .any(|(rel, _)| rel == "CLAUDE.md" || rel == "docs/REVIEW.md"));
+    }
+
+    #[test]
+    fn init_plan_keeps_all_four_roots_and_the_shared_files() {
+        let plan = plan();
+        assert_eq!(plan.len(), 46);
+        for root in SKILL_ROOTS {
+            assert!(plan
+                .iter()
+                .any(|(rel, _)| rel.starts_with(&format!("{root}/rust-tops-"))));
+        }
+        assert!(plan.iter().any(|(rel, _)| rel == "CLAUDE.md"));
+        assert!(plan.iter().any(|(rel, _)| rel == "docs/REVIEW.md"));
+        let names: Vec<&str> = plan.iter().map(|(rel, _)| rel.as_str()).collect();
+        assert_eq!(
+            names.first().copied(),
+            Some(".agents/skills/rust-tops-adopt/SKILL.md")
+        );
+        assert_eq!(
+            names.get(2).copied(),
+            Some(".claude/skills/rust-tops-adopt/SKILL.md")
+        );
+    }
 
     #[test]
     fn claude_md_imports_agents_md() {

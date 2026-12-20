@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
 
-use files::{Chosen, Force, Writes};
+use files::{Chosen, Force, SkillsMode, Writes};
 use presence::{Fix, NewLock, Terms};
 use workspace::{Guess, Workspace};
 
@@ -59,6 +59,8 @@ pub(crate) struct Request<'a> {
     pub(crate) owner: Option<&'a str>,
     /// When they expire.
     pub(crate) expires: Option<&'a str>,
+    /// Skip mounting `.agents/skills/rust-tops-*`.
+    pub(crate) no_skills: bool,
 }
 
 /// `cargo tops adopt`. Anything that stops it before it writes is an error,
@@ -82,7 +84,8 @@ pub(crate) fn command(request: &Request<'_>) -> Result<ExitCode> {
     refuse_existing(&workspace, request)?;
     // What would be written before any test is built: the tools are checked
     // against it.
-    let draft = files::plan(&workspace, &chosen, force(request), (&[], &terms))?;
+    let skills = skills_mode(request);
+    let draft = files::plan(&workspace, &chosen, force(request), skills, (&[], &terms))?;
     if request.mode == Mode::Plan {
         print_plan(&draft, &chosen);
         return Ok(ExitCode::SUCCESS);
@@ -134,6 +137,14 @@ fn force(request: &Request<'_>) -> Force {
     }
 }
 
+fn skills_mode(request: &Request<'_>) -> SkillsMode {
+    if request.no_skills {
+        SkillsMode::Skip
+    } else {
+        SkillsMode::Mount
+    }
+}
+
 /// List, say, confirm and write; then hand over to the one who commits.
 fn adopt(
     request: &Request<'_>,
@@ -143,7 +154,13 @@ fn adopt(
 ) -> Result<ExitCode> {
     let lock = NewLock::watch(&workspace.root);
     let fixes = presence_fixes(workspace, chosen, terms, toolchain)?;
-    let writes = files::plan(workspace, chosen, force(request), (&fixes, terms))?;
+    let writes = files::plan(
+        workspace,
+        chosen,
+        force(request),
+        skills_mode(request),
+        (&fixes, terms),
+    )?;
     confirm(request, chosen, || {
         // A terminal to ask at is one at both ends.
         let stdin = std::io::stdin();
@@ -154,7 +171,12 @@ fn adopt(
     // Kept only once the files are written: until then a failure removes it.
     write(&workspace.root, &writes)?;
     let made = lock.keep();
-    let written = writes.files.iter().map(|file| file.rel.clone()).collect();
+    let written = writes
+        .files
+        .iter()
+        .map(|file| file.rel.clone())
+        .chain(writes.skills.iter().map(|skill| skill.rel.clone()))
+        .collect();
     println!("{}", resume::handover(workspace, written, made)?);
     Ok(ExitCode::from(1))
 }
@@ -290,9 +312,7 @@ fn existing(workspace: &Workspace) -> Vec<String> {
 }
 
 fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
-    for file in &writes.files {
-        println!("would write {}", file.rel);
-    }
+    print_writes(writes);
     for name in &writes.kept {
         println!("would keep existing {name}");
     }
@@ -303,6 +323,19 @@ fn print_plan(writes: &Writes, chosen: &[Chosen<'_>]) {
     println!("this plan builds nothing, so which layers would get a test_filter or a dated exemption is not verified");
     println!("would stop for the files to be committed; then `cargo tops adopt --resume` would:");
     print_runs(chosen);
+}
+
+fn print_writes(writes: &Writes) {
+    for file in &writes.files {
+        println!("would write {}", file.rel);
+    }
+    for skill in &writes.skills {
+        let verb = if skill.refresh { "refresh" } else { "write" };
+        println!("would {verb} {}", skill.rel);
+    }
+    if writes.no_skills {
+        println!("would not mount .agents/skills/rust-tops-* (--no-skills)");
+    }
 }
 
 /// The commands `--resume` runs, for each member.
@@ -361,6 +394,12 @@ fn write(root: &Path, writes: &Writes) -> Result<()> {
             announce: true,
             replace: file.replace,
         })
+        .chain(writes.skills.iter().map(|skill| crate::init::Target {
+            rel: skill.rel.clone(),
+            contents: skill.contents.clone(),
+            announce: true,
+            replace: true,
+        }))
         .collect();
     crate::init::write_all_or_nothing(root, &targets, &crate::cli::InitArgs::keeping(root))
 }
@@ -399,6 +438,7 @@ mod tests {
             mode: Mode::Write,
             owner: Some("o"),
             expires: Some(expires),
+            no_skills: false,
         };
         let today = exemptions::today();
         for day in [today.as_str(), "2000-01-01", "2099-02-30"] {
