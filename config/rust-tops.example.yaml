@@ -1,11 +1,11 @@
-# Example instance of Rust-TOPS 1.5.0
+# Example instance of Rust-TOPS 1.8.0
 # Copy to the crate root as rust-tops.yaml and edit class / hot_paths / exemptions.
 # Validate against ../schema/rust-tops.schema.json
 
 protocol:
   id: rust-tops
-  version: "1.5.0"
-  spec_uri: "./PROTOCOL.md"
+  version: "1.8.0"
+  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.9.0/PROTOCOL.md"
   adopted: "2026-09-24"
 
 enforce: ratchet
@@ -33,7 +33,7 @@ layers:
   - { id: unit,              enabled: true,  tier: 0, runner: "cargo nextest",         scope: lib }
   - { id: doc,               enabled: true,  tier: 0, runner: "cargo test --doc",      scope: lib }
   - { id: integration,       enabled: true,  tier: 1, runner: "cargo nextest",         scope: tests }
-  - { id: acceptance,        enabled: true,  tier: 1, runner: "assert_cmd journeys",   scope: tests }
+  - { id: acceptance,        enabled: false, tier: 1, runner: "assert_cmd journeys",   scope: tests }
   - { id: snapshot,          enabled: false, tier: 2, runner: insta,                   scope: tests }
   - { id: compile-fail,      enabled: false, tier: 2, runner: trybuild,                scope: tests }
   - { id: coverage,          enabled: true,  tier: 0, runner: cargo-llvm-cov,          scope: lib }
@@ -49,7 +49,7 @@ layers:
   - { id: bench-callgrind,   enabled: true,  tier: 4, runner: gungraun,                scope: hot-paths }
   - { id: security-advisory, enabled: true,  tier: 0, runner: cargo-deny,              scope: workspace }
   - { id: density-audit,     enabled: true,  tier: 5, runner: review+clippy,           scope: workspace }
-  - { id: laws,              enabled: true,  tier: 0, runner: cargo-tops,              scope: workspace }
+  - { id: laws,              enabled: false, tier: 0, runner: cargo-tops,              scope: workspace }
 
 gates:
   lint:
