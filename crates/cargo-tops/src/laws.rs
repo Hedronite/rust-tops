@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -278,6 +278,9 @@ struct Row {
     read: Vec<String>,
     reason: Option<String>,
     reason_code: Option<&'static str>,
+    /// `Some` when protocol 1.8.0 or later marks this row against the
+    /// class's required set.
+    required: Option<bool>,
 }
 
 impl Row {
@@ -289,6 +292,7 @@ impl Row {
             read: Vec::new(),
             reason: Some(reason),
             reason_code: Some(code),
+            required: None,
         }
     }
 
@@ -313,6 +317,7 @@ impl Row {
             read,
             reason: None,
             reason_code: None,
+            required: None,
         })
     }
 
@@ -335,7 +340,7 @@ impl Row {
 
     /// The row's entry in `cases.json`.
     fn entry(&self) -> Value {
-        match self.case {
+        let mut entry = match self.case {
             Some((fun, ctor)) => json!({
                 "law": self.law, "status": "checked", "verdict_fn": fun, "case": ctor,
                 "read": self.read, "verdict": self.result.status(), "reason_code": null,
@@ -345,7 +350,13 @@ impl Row {
                 "read": [], "verdict": null, "reason": self.reason,
                 "reason_code": self.reason_code,
             }),
+        };
+        if let Some(required) = self.required {
+            if let Some(object) = entry.as_object_mut() {
+                object.insert("required".into(), json!(required));
+            }
         }
+        entry
     }
 }
 
@@ -383,13 +394,65 @@ fn print(rows: &[Row]) {
     );
 }
 
+/// Numeric version comparison: `version` is `1.8.0` or later.
+pub(crate) fn protocol_at_least_1_8(version: &str) -> bool {
+    let mut parts = version.trim().split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(major), Ok(minor), Ok(patch)) = (
+        major.parse::<u32>(),
+        minor.parse::<u32>(),
+        patch.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    (major, minor, patch) >= (1, 8, 0)
+}
+
+/// Mark every row against the class's required set (X3, protocol 1.8.0).
+fn mark_required(rows: &mut [Row], class: &str) -> Result<()> {
+    let names = crate::profile_data::required_laws(class).map_err(|err| anyhow!("laws: {err}"))?;
+    for row in rows.iter_mut() {
+        row.required = Some(names.iter().any(|name| name == &row.law));
+    }
+    Ok(())
+}
+
+/// One problem line for every required law that has no verdict.
+fn missing_required(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| row.required == Some(true) && row.result == LawResult::NotEvaluated)
+        .map(|row| {
+            format!(
+                "laws: required law {} is not-evaluated ({})",
+                row.law,
+                row.reason.as_deref().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+fn refusal_lines(rows: &[Row], verdict: &str, shown: &str, missing: Vec<String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    if verdict == "fail" {
+        problems.push(refusal(rows, shown));
+    }
+    problems.extend(missing);
+    problems
+}
+
 /// Write `<out>/cases.json`: who judged, against which table, and every law.
-fn record(rows: &[Row], verdict: &str, out: &Path) -> Result<()> {
+fn record(rows: &[Row], out: &Path) -> Result<()> {
+    let no_refusal = !rows.iter().any(|row| row.result == LawResult::Refuse);
+    let passed = no_refusal && missing_required(rows).is_empty();
     let document = json!({
         "protocol_layer": "laws",
         "judge": JUDGE,
         "table_sha256": table_sha256(),
-        "passed": verdict == "pass",
+        "passed": passed,
         "laws": rows.iter().map(Row::entry).collect::<Vec<_>>(),
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&document)?);
@@ -398,25 +461,26 @@ fn record(rows: &[Row], verdict: &str, out: &Path) -> Result<()> {
 }
 
 /// Judge every law, print the rows and record them. Returns the gate failure
-/// naming every refusal, or nothing.
+/// naming every refusal and every required law with no verdict.
 pub(crate) fn run(ctx: &Ctx<'_>) -> Result<Vec<String>> {
     let out = report_dir(ctx.dir);
     fs::create_dir_all(&out).with_context(|| format!("create {}", out.display()))?;
     println!("\n==> [laws] {JUDGE} judges the cases; no command runs");
-    let rows = table()?
+    let mut rows = table()?
         .laws
         .iter()
         .map(|law| judge_law(law, ctx))
         .collect::<Result<Vec<_>>>()?;
+    if protocol_at_least_1_8(&ctx.cfg.protocol.version) {
+        mark_required(&mut rows, &ctx.cfg.crate_.class)?;
+    }
     print(&rows);
     let results: Vec<LawResult> = rows.iter().map(|row| row.result).collect();
     let verdict = laws_layer_verdict(&results);
-    record(&rows, verdict, &out)?;
+    record(&rows, &out)?;
+    let missing = missing_required(&rows);
     let shown = display_under(ctx.dir, &out);
-    Ok((verdict == "fail")
-        .then(|| refusal(&rows, &shown))
-        .into_iter()
-        .collect())
+    Ok(refusal_lines(&rows, verdict, &shown, missing))
 }
 
 #[cfg(test)]
@@ -554,6 +618,47 @@ mod tests {
         let line = row.line();
         assert!(line.trim_start().starts_with("not-evaluated"), "{line}");
         assert!(line.ends_with(" why"), "{line}");
+    }
+
+    #[test]
+    fn protocol_at_least_1_8_compares_numbers_not_strings() {
+        for version in ["1.8.0", "1.8.1", "1.9.0", "1.10.0", "2.0.0"] {
+            assert!(protocol_at_least_1_8(version), "{version}");
+        }
+        for version in ["1.7.9", "1.7.0", "0.9.9", "1.8", "1.8.0.1", "next"] {
+            assert!(!protocol_at_least_1_8(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn required_not_evaluated_rows_are_named_and_entries_carry_required() {
+        let mut required = Row::unchecked(
+            "lock_honesty",
+            "not a git work tree".into(),
+            facts::RUN_DEPENDENT,
+        );
+        required.required = Some(true);
+        let mut optional = Row::unchecked(
+            "evidence_not_self_served",
+            "why".into(),
+            facts::NO_FACT_READER,
+        );
+        optional.required = Some(false);
+        let checked = Row::checked(
+            &law_of("fmt_is_tier0"),
+            "fmt_verdict",
+            "FmtTier0",
+            Vec::new(),
+        )
+        .expect("verdict");
+        let rows = [required, optional, checked];
+        assert_eq!(
+            missing_required(&rows),
+            ["laws: required law lock_honesty is not-evaluated (not a git work tree)"]
+        );
+        assert_eq!(rows[0].entry().get("required"), Some(&json!(true)));
+        assert_eq!(rows[1].entry().get("required"), Some(&json!(false)));
+        assert_eq!(rows[2].entry().get("required"), None);
     }
 
     #[test]

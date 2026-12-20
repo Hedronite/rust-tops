@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.7.0  
+**Version:** 1.8.0  
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -24,6 +24,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.6.0:** in an instance that declares it, a dated `property` or `acceptance` exemption excuses a crate a matching test it does not have: the layer reports `exempt` and is evidence of nothing (§9.5, §19). A workspace member with no lock, toolchain file or workflows of its own reads the nearest one up to the workspace root (§14.5). The schema adds no key. No default threshold and no part of the CRAP formula changed.
 
 > **1.7.0:** the mutation layer runs `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and needs both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds optional `gates.mutation.pr_budget_seconds` (default 600 seconds); the gate records `mutation_budget` in `report.json` and prints an advisory summary line on overrun without failing (§8.7). The gate-report schema adds the optional `mutation_budget` object. No default threshold and no part of the CRAP formula changed.
+
+> **1.8.0:** required-law honesty (`X3`): in an instance that declares `protocol.version` 1.8.0 or later, a law in its class's `required_laws` set that comes back `not-evaluated` fails the `laws` layer, names itself in the problems (`laws: required law <name> is not-evaluated (<reason>)`), and sets `cases.json` `passed: false`. The command readers match actual shell segments rather than job labels, so a job id like `miri` running `echo ok` no longer satisfies a law; only GitHub Actions workflows are read (`Q10`), and workflow laws are `not-evaluated` on other or absent CI. `cases.json` and `report.json` add the optional `required` boolean on every `laws` row, and `schema/gate-report.schema.json` accepts it. An instance that declares 1.7.0 or earlier keeps the legacy pass rule. No default threshold and no part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -237,11 +239,13 @@ A law is a verdict function over a small case type: it answers each case with `A
 
 1. **Case.** For each law that has a fact reader, the runner reads one fact from the crate's files (for example `rust-tops.yaml`, `Cargo.toml`, `rust-toolchain.toml`, `.github/workflows/`, `Cargo.lock`), from local `git`, or from this gate run and its reports. From that fact it picks one case of the law. A law with no reader, or with nothing to read on this run, is reported `not-evaluated`. It is never encoded as `Allow`, and a report may not call it a pass.
 2. **Judge.** `cargo tops` looks the case up in its table. It writes and runs no judge program, fetches nothing, and needs no network for this layer. The layer runs after the other layers.
-3. **Outcome.** The layer fails when any evaluated law is `Refuse`, and the problem line names every law that refused. An `Ack` is recorded and never fails. A `not-evaluated` law is reported and not judged, so a run with no evaluated `Refuse` passes the layer.
+3. **Outcome.** The layer fails when any evaluated law is `Refuse`, and the problem line names every law that refused. An `Ack` is recorded and never fails. A `not-evaluated` law is reported and not judged, so a run with no evaluated `Refuse` passes the layer. Since 1.8.0 (`X3`), an instance that declares `protocol.version` `1.8.0` or later applies the class's `required_laws` set (the ten static laws in the bundled profiles): a required law that is `not-evaluated` also fails the layer and adds one problem line, `laws: required law <name> is not-evaluated (<reason>)`, and `cases.json` records `passed: false`. A non-required `not-evaluated` law is reported only. An instance that declares `1.7.0` or earlier keeps the legacy rule above.
+
+An instance that declares `1.8.0` also reads only GitHub Actions workflows (`Q10`): when `.github/workflows` holds no parsed workflow, whether another CI system is present (`.gitlab-ci.yml`, `.github/workflows` absent) or there is no CI, workflow-dependent readers return `not-evaluated` rather than `Allow` or a misleading `Refuse`. Under `X3` a required workflow law therefore reports `not-evaluated` and fails the layer; an adopter on another CI runs with `laws` off until a CI adapter exists.
 
 No law may claim to see author intent. `evidence_not_self_served` stays `not-evaluated` until a written pattern exists for it.
 
-**Report.** The layer writes `rust-tops/cases.json` under the Cargo target directory: `protocol_layer` (`laws`), `judge` (`cargo-tops <version>`), `table_sha256` (the SHA-256 of the table it judged by), `passed`, and `laws`, one entry per law in table order. Each entry has `law`, `status` (`checked` or `not-evaluated`), `case`, `read`, `verdict` and `reason_code`; a checked law adds `verdict_fn`, and one not checked adds a `reason`. When the layer is judged, `report.json` `laws` lists the same status, verdict and reason code for each law; otherwise it is empty.
+**Report.** The layer writes `rust-tops/cases.json` under the Cargo target directory: `protocol_layer` (`laws`), `judge` (`cargo-tops <version>`), `table_sha256` (the SHA-256 of the table it judged by), `passed`, and `laws`, one entry per law in table order. Each entry has `law`, `status` (`checked` or `not-evaluated`), `case`, `read`, `verdict` and `reason_code`; a checked law adds `verdict_fn`, and one not checked adds a `reason`. Under `protocol.version` `1.8.0` or later every entry also carries `required`, a boolean saying whether the law is in the class's required set. When the layer is judged, `report.json` `laws` lists the same status, verdict, reason code and (since 1.8.0) `required` for each law; otherwise it is empty.
 
 **Instance.** The layer is `{ id: laws, tier: 0 }`; `cargo tops init` writes it with `runner: cargo-tops` and `enabled: false`, and `cargo tops init --laws` writes it `enabled: true`. Neither writes a law file. The schema requires `runner`, and its value does not choose another judge. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and an enabled layer that says it adds a warning, on stdout and in `report.json` `warnings`, that this runner is retired.
 
@@ -1357,7 +1361,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `1.7.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `1.8.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1372,6 +1376,8 @@ This spec is `1.7.0`. Additive layers bump minor. Changing a default threshold o
 1.6.0 adds the dated `property` and `acceptance` exemption with its `exempt` verdict (§9.5, §19), for instances that declare it, and lets a workspace member read the workspace's lock, toolchain file and workflows (§14.5). The schema adds no key.
 
 1.7.0 runs the mutation layer through `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and requires both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds the optional `gates.mutation.pr_budget_seconds` (default 600 seconds, minimum 1); the gate times the mutation layer, records the optional `mutation_budget` object in `report.json`, and prints an advisory summary line on overrun without failing (§8.7). `.cargo/mutants.toml` sets `test_tool = "nextest"`, and the drop-in job template `jobs/mutants-nightly.yml` shards full mutation runs across four nightly shards. A 1.6.0 instance validates and gates unchanged. No default threshold and no part of the CRAP formula changed.
+
+1.8.0 adds `X3` required-law honesty (§3.1) and the command-matching fact readers with the GitHub Actions-only `Q10` probe. An instance that declares 1.8.0 fails the `laws` layer when any law in its class's `required_laws` set is `not-evaluated`, and its `cases.json` and `report.json` `laws` rows carry the optional `required` boolean; `schema/gate-report.schema.json` accepts that property. The command readers inspect parsed shell segments instead of job ids or names, and workflow-dependent readers return `not-evaluated` outside GitHub Actions rather than a false pass or refusal. An instance that declares 1.7.0 or earlier keeps the legacy laws outcome and omits `required`; no instance schema key is added and no default threshold or part of the CRAP formula changed.
 
 ---
 

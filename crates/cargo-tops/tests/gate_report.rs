@@ -1302,7 +1302,7 @@ fn a_protocol_1_6_0_config_omitting_pr_budget_still_checks_and_gates() {
     let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
     assert_eq!(out.status.code(), Some(0), "{text}");
     let report = report(&fixture);
-    assert_eq!(at(&report, "/protocol_version"), &json!("1.7.0"));
+    assert_eq!(at(&report, "/protocol_version"), &json!("1.8.0"));
     assert_eq!(at(&report, "/mutation_budget/budget_seconds"), &json!(600));
     assert_eq!(at(&report, "/mutation_budget/within_budget"), &json!(true));
 }

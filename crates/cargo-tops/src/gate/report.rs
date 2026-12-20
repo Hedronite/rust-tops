@@ -752,13 +752,19 @@ fn law_rows(parts: &Parts<'_>) -> (Vec<Value>, usize, Option<usize>) {
     let rows: Vec<Value> = list
         .iter()
         .map(|law| {
-            json!({
+            let mut row = json!({
                 "law": law.get("law"),
                 "status": law.get("status"),
                 "verdict": law.get("verdict"),
                 "reason_code": law.get("reason_code"),
                 "reason": law.get("reason"),
-            })
+            });
+            if let Some(required) = law.get("required") {
+                if let Some(object) = row.as_object_mut() {
+                    object.insert("required".into(), required.clone());
+                }
+            }
+            row
         })
         .collect();
     let checked = list

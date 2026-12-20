@@ -164,6 +164,7 @@
         "properties": {
           "law": { "type": "string" },
           "status": { "type": "string", "enum": ["checked", "not-evaluated"] },
+          "required": { "type": "boolean" },
           "verdict": { "type": ["string", "null"] },
           "reason_code": { "type": ["string", "null"] },
           "reason": { "type": ["string", "null"] }
