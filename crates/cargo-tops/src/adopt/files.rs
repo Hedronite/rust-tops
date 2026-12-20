@@ -454,7 +454,17 @@ fn manifest(rel: &str, contents: String) -> Planned {
 
 #[cfg(test)]
 mod tests {
-    use super::{exact_version, shared_class};
+    use super::{exact_version, shared_class, skill_meta};
+    use std::path::Path;
+
+    #[test]
+    fn a_skill_error_other_than_not_found_is_not_missing() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("Cargo.toml")
+            .join("not-a-child");
+        let err = skill_meta(&path).expect_err("a non-NotFound error is an inspect error");
+        assert!(err.to_string().contains("inspect"), "{err:#}");
+    }
 
     #[test]
     fn a_rust_version_names_one_exact_toolchain() {
