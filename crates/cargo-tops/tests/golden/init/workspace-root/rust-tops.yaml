@@ -235,4 +235,4 @@ protocol:
   adopted: "2026-09-24"
   id: "rust-tops"
   spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.9.0/PROTOCOL.md"
-  version: "1.8.0"
+  version: "1.9.0"

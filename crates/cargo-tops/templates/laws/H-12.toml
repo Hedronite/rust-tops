@@ -1,6 +1,6 @@
 id = "H-12"
 name = "no_write_only_state"
 severity = "soft"
-reader = "none"
+reader = "source"
 rationale = "A field that is written but never read is often dead state or an unfinished feature."
 fix = "Read the field where it matters or remove the unused state."

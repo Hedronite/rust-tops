@@ -161,6 +161,20 @@ pub(crate) const FACTS: &[LawFact] = &[
         choose: source::hardening_verdict,
     },
     LawFact {
+        law: "contract_lives_near_its_owner",
+        fun: "contract_verdict",
+        met: "ContractNear",
+        unmet: "ContractFar",
+        choose: source::contract_verdict,
+    },
+    LawFact {
+        law: "no_write_only_state",
+        fun: "write_only_verdict",
+        met: "FieldRead",
+        unmet: "WriteOnlyField",
+        choose: source::write_only_verdict,
+    },
+    LawFact {
         law: "fuzz_untrusted_ingress",
         fun: "fuzz_verdict",
         met: "UntrustedFuzzed",
@@ -173,6 +187,20 @@ pub(crate) const FACTS: &[LawFact] = &[
         met: "RoundtripProperty",
         unmet: "FixturesOnly",
         choose: source::roundtrip_verdict,
+    },
+    LawFact {
+        law: "constant_time_tag_cmp",
+        fun: "tag_cmp_verdict",
+        met: "TagConstantTime",
+        unmet: "TagEqCmp",
+        choose: source::tag_cmp_verdict,
+    },
+    LawFact {
+        law: "zeroize_confidential_buffers",
+        fun: "zeroize_verdict",
+        met: "BufferZeroized",
+        unmet: "BufferPlain",
+        choose: source::zeroize_verdict,
     },
     LawFact {
         law: "pub_contract_doc_example",
@@ -259,6 +287,13 @@ pub(crate) const FACTS: &[LawFact] = &[
         choose: perf_runner,
     },
     LawFact {
+        law: "every_cfg_target_has_a_lane",
+        fun: "cfg_target_verdict",
+        met: "EveryTargetLane",
+        unmet: "LinuxOnlyCfg",
+        choose: source::cfg_target_verdict,
+    },
+    LawFact {
         law: "artifact_check_is_its_own_step",
         fun: "artifact_step_verdict",
         met: "ArtifactOwnStep",
@@ -304,7 +339,6 @@ const NOT_EVALUATED_REASONS: &[(&str, &str)] = &[
         "a scar is an edit to a production fn; reading it needs the diff and a Rust parser",
     ),
     ("every_cfg_is_seen_by_ci", CFG_SITES_REASON),
-    ("every_cfg_target_has_a_lane", CFG_SITES_REASON),
     (
         "job_declares_merge_semantics",
         "no written convention names blocks_merge, cadence, or die in a workflow",
@@ -316,10 +350,6 @@ const NOT_EVALUATED_REASONS: &[(&str, &str)] = &[
     ("class_declared_before_edit", NO_READER_YET),
     ("no_sealed_class_data_in_side_channels", NO_READER_YET),
     ("measurement_is_isolated", NO_READER_YET),
-    ("contract_lives_near_its_owner", SOURCE_LAW_REASON),
-    ("no_write_only_state", SOURCE_LAW_REASON),
-    ("zeroize_confidential_buffers", SOURCE_LAW_REASON),
-    ("constant_time_tag_cmp", SOURCE_LAW_REASON),
     ("library_public_oracle", SOURCE_LAW_REASON),
     ("cap_is_named_or_it_is_a_bug", SOURCE_LAW_REASON),
 ];

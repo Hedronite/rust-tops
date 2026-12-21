@@ -30,6 +30,10 @@ pub(crate) const SOURCE_UNPARSEABLE: &str = "source_unparseable";
 
 /// The result of scanning one crate's source tree once.
 #[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Ready carries the one scanned fact set; boxing adds indirection at every reader"
+)]
 pub(crate) enum SourceSnapshot {
     /// No production Rust source exists in scope.
     Empty,
@@ -101,6 +105,50 @@ pub(crate) struct PublicApiItem {
     pub(crate) has_doc_example: bool,
 }
 
+/// One crate-public type and whether it has rustdoc.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PublicTypeFact {
+    pub(crate) location: String,
+    pub(crate) name: String,
+    pub(crate) has_doc: bool,
+}
+
+/// One field in a production struct.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FieldFact {
+    pub(crate) location: String,
+    pub(crate) name: String,
+    pub(crate) private: bool,
+}
+
+/// One production struct and its fields.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StructFact {
+    pub(crate) consumer_trait: bool,
+    pub(crate) fields: Vec<FieldFact>,
+}
+
+/// One production local binding.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LocalFact {
+    pub(crate) location: String,
+    pub(crate) name: String,
+}
+
+/// Positive production `cfg` target predicates.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CfgTargets {
+    pub(crate) linux: bool,
+    pub(crate) macos: bool,
+    pub(crate) windows: bool,
+}
+
+impl CfgTargets {
+    pub(crate) fn is_empty(&self) -> bool {
+        !(self.linux || self.macos || self.windows)
+    }
+}
+
 /// One property test site, and whether it names a roundtrip.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PropertyTestFact {
@@ -123,8 +171,17 @@ pub(crate) struct SourceFacts {
     pub(crate) production_files: Vec<String>,
     pub(crate) comments: Vec<CommentFact>,
     pub(crate) public_api_items: Vec<PublicApiItem>,
+    pub(crate) public_types: Vec<PublicTypeFact>,
     pub(crate) source_text_assertions: Vec<String>,
     pub(crate) property_tests: Vec<PropertyTestFact>,
+    pub(crate) structs: Vec<StructFact>,
+    pub(crate) locals: Vec<LocalFact>,
+    pub(crate) field_reads: Vec<String>,
+    pub(crate) field_writes: Vec<String>,
+    pub(crate) tag_cmps: Vec<String>,
+    pub(crate) cfg_targets: CfgTargets,
+    pub(crate) zeroize_present: bool,
+    pub(crate) has_schema_or_docs: bool,
     pub(crate) closures: Vec<ClosureFact>,
     pub(crate) unwrap_sites: Vec<UnwrapSite>,
     pub(crate) box_leak_sites: Vec<BoxLeakSite>,
@@ -168,12 +225,7 @@ impl SourceFacts {
         let _ = self.fuzz.manifest;
     }
 
-    fn sort_source(&mut self) {
-        self.production_files.sort();
-        self.comments.sort_by(|left, right| {
-            (left.location.as_str(), left.text.as_str())
-                .cmp(&(right.location.as_str(), right.text.as_str()))
-        });
+    fn sort_public(&mut self) {
         self.public_api_items.sort_by(|left, right| {
             (
                 left.location.as_str(),
@@ -190,11 +242,39 @@ impl SourceFacts {
                     right.has_doc_example,
                 ))
         });
+        self.public_types.sort_by(|left, right| {
+            (left.location.as_str(), left.name.as_str(), left.has_doc).cmp(&(
+                right.location.as_str(),
+                right.name.as_str(),
+                right.has_doc,
+            ))
+        });
+    }
+
+    fn sort_source(&mut self) {
+        self.production_files.sort();
+        self.comments.sort_by(|left, right| {
+            (left.location.as_str(), left.text.as_str())
+                .cmp(&(right.location.as_str(), right.text.as_str()))
+        });
+        self.sort_public();
         self.source_text_assertions.sort();
         self.property_tests.sort_by(|left, right| {
             (left.location.as_str(), left.roundtrip)
                 .cmp(&(right.location.as_str(), right.roundtrip))
         });
+        self.locals.sort_by(|left, right| {
+            (left.location.as_str(), left.name.as_str())
+                .cmp(&(right.location.as_str(), right.name.as_str()))
+        });
+        self.field_reads.sort();
+        self.field_writes.sort();
+        self.tag_cmps.sort();
+        let _ = (
+            self.cfg_targets,
+            self.zeroize_present,
+            self.has_schema_or_docs,
+        );
     }
 }
 
@@ -265,6 +345,7 @@ fn scan_entries(scope: &Scope, root: &Path, prefix: &str, entries: Vec<String>) 
     }
     facts.production_files = production_files;
     facts.fuzz.manifest = has_fuzz_manifest(root);
+    facts.has_schema_or_docs = has_contract_docs(root);
     facts.sort();
     SourceSnapshot::Ready(facts)
 }
@@ -380,6 +461,12 @@ fn collect_file(syntax: &syn::File, source: &str, class: SourceClass, scan: &mut
         SourceClass::Production => {
             *scan.production += 1;
             visit_production(syntax, scan);
+            if crate::suppressions::strip_comments_and_strings(source)
+                .to_ascii_lowercase()
+                .contains("zeroiz")
+            {
+                scan.facts.zeroize_present = true;
+            }
             collect_comments(source, scan.rel, &mut scan.facts.comments);
             visit_tests(
                 syntax,
@@ -528,6 +615,10 @@ fn has_fuzz_manifest(root: &Path) -> bool {
     fs::symlink_metadata(root.join("fuzz/Cargo.toml")).is_ok_and(|meta| meta.file_type().is_file())
 }
 
+fn has_contract_docs(root: &Path) -> bool {
+    root.join("schema").exists() || root.join("docs").exists()
+}
+
 fn visit_production(syntax: &syn::File, scan: &mut ScanCtx<'_>) {
     let file = scan.rel;
     let has_lib = scan.has_lib;
@@ -569,6 +660,51 @@ struct ProductionVisitor<'a> {
 }
 
 impl ProductionVisitor<'_> {
+    fn note_cfg_attrs(&mut self, attrs: &[Attribute]) {
+        for attr in attrs {
+            note_cfg_attr(attr, &mut self.facts.cfg_targets);
+        }
+    }
+
+    fn record_struct(&mut self, node: &ItemStruct) {
+        let consumer_trait = attrs_derive_consumer(&node.attrs);
+        let fields: Vec<FieldFact> = node
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let ident = field.ident.as_ref()?;
+                Some(FieldFact {
+                    location: location(self.file, ident.span().start().line),
+                    name: ident.to_string(),
+                    private: !is_public(&field.vis),
+                })
+            })
+            .collect();
+        self.facts.structs.push(StructFact {
+            consumer_trait,
+            fields,
+        });
+    }
+
+    fn record_tag_cmp(&mut self, node: &syn::ExprBinary) {
+        if self.in_constant_time_fn() || !binary_has_tag_operand(node) {
+            return;
+        }
+        self.facts
+            .tag_cmps
+            .push(location(self.file, node.span().start().line));
+    }
+
+    fn in_constant_time_fn(&self) -> bool {
+        self.function.as_ref().is_some_and(|frame| {
+            frame
+                .name
+                .rsplit("::")
+                .next()
+                .is_some_and(|name| matches!(name, "ct_eq" | "constant_time_eq"))
+        })
+    }
+
     fn note_decision(&mut self) {
         if self.in_closure {
             if let Some(frame) = self.function.as_mut() {
@@ -620,6 +756,7 @@ impl ProductionVisitor<'_> {
         if self.has_lib && is_public(vis) && !is_cfg_test(attrs) {
             record_public_type(
                 &mut self.facts.public_api_items,
+                &mut self.facts.public_types,
                 self.file,
                 ident.span().start().line,
                 ident.to_string(),
@@ -645,13 +782,20 @@ impl ProductionVisitor<'_> {
 
 fn record_public_type(
     out: &mut Vec<PublicApiItem>,
+    types: &mut Vec<PublicTypeFact>,
     file: &str,
     line: usize,
     name: String,
     attrs: &[Attribute],
 ) {
+    let location = location(file, line);
+    types.push(PublicTypeFact {
+        location: location.clone(),
+        name: name.clone(),
+        has_doc: attrs_have_doc(attrs),
+    });
     out.push(PublicApiItem {
-        location: location(file, line),
+        location,
         name,
         is_function: false,
         untrusted_ingress: false,
@@ -698,12 +842,23 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         }
     }
 
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        note_cfg_attr(node, &mut self.facts.cfg_targets);
+    }
+
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        if is_cfg_test(&node.attrs) {
+            return;
+        }
         self.note_public_type(&node.vis, &node.ident, &node.attrs);
+        self.record_struct(node);
         visit::visit_item_struct(self, node);
     }
 
     fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
+        if is_cfg_test(&node.attrs) {
+            return;
+        }
         self.note_public_type(&node.vis, &node.ident, &node.attrs);
         visit::visit_item_enum(self, node);
     }
@@ -712,6 +867,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         if is_test_fn(&node.attrs) {
             return;
         }
+        self.note_cfg_attrs(&node.attrs);
         if self.has_lib {
             record_public_fn(
                 &mut self.facts.public_api_items,
@@ -739,6 +895,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         if is_test_fn(&node.attrs) {
             return;
         }
+        self.note_cfg_attrs(&node.attrs);
         self.note_impl_fn(node);
         let name = scoped_name(&self.impl_type, &node.sig.ident);
         let line = node.sig.ident.span().start().line;
@@ -759,6 +916,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         if is_test_fn(&node.attrs) {
             return;
         }
+        self.note_cfg_attrs(&node.attrs);
         let owner = self.impl_type.as_deref();
         if self.has_lib && owner_is_public(owner, self.public_types) {
             record_public_fn(
@@ -776,6 +934,47 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         let name = scoped_name(&self.impl_type, &node.sig.ident);
         let line = node.sig.ident.span().start().line;
         self.enter_fn(name, line, block);
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if let Pat::Ident(pat) = &node.pat {
+            self.facts.locals.push(LocalFact {
+                location: location(self.file, pat.ident.span().start().line),
+                name: pat.ident.to_string(),
+            });
+        }
+        visit::visit_local(self, node);
+    }
+
+    fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        for field in &node.fields {
+            if let syn::Member::Named(ident) = &field.member {
+                self.facts.field_writes.push(ident.to_string());
+            }
+            self.visit_expr(&field.expr);
+        }
+        if let Some(rest) = &node.rest {
+            self.visit_expr(rest);
+        }
+    }
+
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        if let Expr::Field(field) = node.left.as_ref() {
+            if let syn::Member::Named(ident) = &field.member {
+                self.facts.field_writes.push(ident.to_string());
+            }
+            self.visit_expr(&field.base);
+        } else {
+            self.visit_expr(&node.left);
+        }
+        self.visit_expr(&node.right);
+    }
+
+    fn visit_expr_field(&mut self, node: &'ast syn::ExprField) {
+        if let syn::Member::Named(ident) = &node.member {
+            self.facts.field_reads.push(ident.to_string());
+        }
+        visit::visit_expr_field(self, node);
     }
 
     fn visit_expr_closure(&mut self, node: &'ast ExprClosure) {
@@ -808,6 +1007,9 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
         if matches!(node.op, BinOp::And(_) | BinOp::Or(_)) {
             self.note_decision();
+        }
+        if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_)) {
+            self.record_tag_cmp(node);
         }
         visit::visit_expr_binary(self, node);
     }
@@ -847,6 +1049,178 @@ struct FuzzVisitor<'a> {
     targets: &'a mut Vec<String>,
 }
 
+const CONSUMER_DERIVES: [&str; 9] = [
+    "Debug",
+    "Serialize",
+    "Clone",
+    "PartialEq",
+    "Eq",
+    "Hash",
+    "PartialOrd",
+    "Ord",
+    "Copy",
+];
+
+fn attrs_derive_consumer(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("derive")
+            && match &attr.meta {
+                Meta::List(list) => list
+                    .tokens
+                    .to_string()
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .any(|part| CONSUMER_DERIVES.contains(&part)),
+                _ => false,
+            }
+    })
+}
+
+fn note_cfg_attr(attr: &Attribute, targets: &mut CfgTargets) {
+    if !attr.path().is_ident("cfg") {
+        return;
+    }
+    let Meta::List(list) = &attr.meta else {
+        return;
+    };
+    let Ok(metas) =
+        list.parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+    else {
+        return;
+    };
+    for meta in &metas {
+        collect_cfg_meta(meta, targets);
+    }
+}
+
+fn collect_cfg_meta(meta: &Meta, targets: &mut CfgTargets) {
+    match meta {
+        Meta::Path(path) => mark_cfg_path(path, targets),
+        Meta::NameValue(value) => mark_cfg_name_value(value, targets),
+        Meta::List(list) => collect_cfg_list(list, targets),
+    }
+}
+
+fn mark_cfg_path(path: &syn::Path, targets: &mut CfgTargets) {
+    if !path.is_ident("unix") && !path.is_ident("windows") {
+        return;
+    }
+    if path.is_ident("unix") {
+        targets.linux = true;
+        targets.macos = true;
+    } else {
+        targets.windows = true;
+    }
+}
+
+fn mark_cfg_name_value(value: &syn::MetaNameValue, targets: &mut CfgTargets) {
+    let Expr::Lit(lit) = &value.value else {
+        return;
+    };
+    let Lit::Str(text) = &lit.lit else {
+        return;
+    };
+    let actual = text.value();
+    match value.path.get_ident().map(Ident::to_string).as_deref() {
+        Some("target_os") => mark_os(&actual, targets),
+        Some("target_family") => mark_family(&actual, targets),
+        _ => {}
+    }
+}
+
+fn mark_os(os: &str, targets: &mut CfgTargets) {
+    match os {
+        "linux" => targets.linux = true,
+        "macos" => targets.macos = true,
+        "windows" => targets.windows = true,
+        _ => {}
+    }
+}
+
+fn mark_family(family: &str, targets: &mut CfgTargets) {
+    match family {
+        "unix" => {
+            targets.linux = true;
+            targets.macos = true;
+        }
+        "windows" => targets.windows = true,
+        _ => {}
+    }
+}
+
+fn collect_cfg_list(list: &syn::MetaList, targets: &mut CfgTargets) {
+    if list.path.is_ident("not") {
+        return;
+    }
+    let Ok(metas) =
+        list.parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+    else {
+        return;
+    };
+    for meta in &metas {
+        collect_cfg_meta(meta, targets);
+    }
+}
+
+const TAG_NAMES: [&str; 9] = [
+    "tag",
+    "mac",
+    "hmac",
+    "digest",
+    "checksum",
+    "signature",
+    "sig",
+    "auth_tag",
+    "verify_tag",
+];
+const TAG_SUFFIXES: [&str; 7] = [
+    "_tag",
+    "_mac",
+    "_hmac",
+    "_digest",
+    "_checksum",
+    "_signature",
+    "_sig",
+];
+
+fn tag_like(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    TAG_NAMES.contains(&lower.as_str()) || TAG_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+}
+
+fn binary_has_tag_operand(node: &syn::ExprBinary) -> bool {
+    expr_tag_like(&node.left) || expr_tag_like(&node.right)
+}
+
+fn expr_tag_like(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| tag_like(&segment.ident.to_string())),
+        Expr::Field(field) => member_tag_like(&field.member),
+        Expr::Call(call) => expr_tag_like(&call.func),
+        Expr::MethodCall(call) => tag_like(&call.method.to_string()),
+        other => wrapper_tag_like(other),
+    }
+}
+
+fn wrapper_tag_like(expr: &Expr) -> bool {
+    match expr {
+        Expr::Reference(inner) => expr_tag_like(&inner.expr),
+        Expr::Paren(inner) => expr_tag_like(&inner.expr),
+        Expr::Unary(inner) => expr_tag_like(&inner.expr),
+        _ => false,
+    }
+}
+
+fn member_tag_like(member: &syn::Member) -> bool {
+    match member {
+        syn::Member::Named(ident) => tag_like(&ident.to_string()),
+        syn::Member::Unnamed(_) => false,
+    }
+}
+
 const NO_EXAMPLE_MARKERS: [&str; 6] = [
     "no_run",
     "no-run",
@@ -862,6 +1236,13 @@ fn is_public(vis: &Visibility) -> bool {
 
 fn owner_is_public(owner: Option<&str>, public_types: &HashSet<String>) -> bool {
     owner.is_some_and(|owner| public_types.contains(owner))
+}
+
+fn attrs_have_doc(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter_map(attr_str_value)
+        .any(|text| !text.trim().is_empty())
 }
 
 fn attrs_have_example(attrs: &[Attribute]) -> bool {
@@ -2450,6 +2831,31 @@ fn unit_test() { let _ = Box::leak(Box::new(1u8)); }
                     roundtrip: false,
                 },
             ],
+            public_types: vec![
+                PublicTypeFact {
+                    location: "b.rs:1".into(),
+                    name: "z".into(),
+                    has_doc: true,
+                },
+                PublicTypeFact {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                    has_doc: false,
+                },
+            ],
+            locals: vec![
+                LocalFact {
+                    location: "b.rs:2".into(),
+                    name: "b".into(),
+                },
+                LocalFact {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                },
+            ],
+            field_reads: vec!["b".into(), "a".into()],
+            field_writes: vec!["z".into(), "a".into()],
+            tag_cmps: vec!["b.rs:2".into(), "a.rs:1".into()],
             ..SourceFacts::default()
         };
         facts.sort();
@@ -2511,6 +2917,7 @@ fn unit_test() { let _ = Box::leak(Box::new(1u8)); }
 /// let _ = Thing;
 /// ```
 pub struct Thing;
+pub struct Bare;
 /// Public kind.
 pub enum Kind { A }
 /// Public trait.
@@ -2624,6 +3031,7 @@ proptest! {
             .collect();
         for want in [
             "Thing",
+            "Bare",
             "Kind",
             "Codec",
             "Codec::encode",
@@ -2675,6 +3083,15 @@ proptest! {
         assert!(!api_item(&facts, "Thing").untrusted_ingress);
         assert!(api_item(&facts, "Thing").has_doc_example);
         assert!(api_item(&facts, "Kind::from_str").untrusted_ingress);
+        let public_types: Vec<(&str, bool)> = facts
+            .public_types
+            .iter()
+            .map(|item| (item.name.as_str(), item.has_doc))
+            .collect();
+        assert!(public_types.contains(&("Thing", true)));
+        assert!(public_types.contains(&("Bare", false)));
+        assert!(public_types.contains(&("Nested", true)));
+        assert!(!public_types.iter().any(|(name, _)| *name == "free"));
         assert!(!api_item(&facts, "Kind").has_doc_example);
         assert!(api_item(&facts, "Codec::encode").has_doc_example);
         assert!(api_item(&facts, "Codec::encode").untrusted_ingress);
@@ -3120,5 +3537,423 @@ fn f() {}
             target_rel("tests/a.rs", "", "../../lib.rs", PathBase::CrateRoot),
             None
         );
+    }
+
+    #[test]
+    fn contract_docs_flag_reads_schema_or_docs_directories() {
+        let scratch = Scratch::new("sf-docs");
+        assert!(!has_contract_docs(&scratch));
+        write(&scratch, "schema/frame.json", "{}\n");
+        assert!(has_contract_docs(&scratch));
+        let docs = Scratch::new("sf-docs2");
+        write(&docs, "docs/api.md", "# API\n");
+        assert!(has_contract_docs(&docs));
+    }
+
+    const STRUCT_SRC: &str = r#"
+#[derive(Debug, Serialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Copy)]
+pub struct Logged {
+    logged: u8,
+}
+#[derive(Default)]
+pub struct Frame {
+    id: u8,
+    pub label: String,
+    token: String,
+    unused: u8,
+}
+impl Frame {
+    pub fn new() -> Self {
+        Self { id: 1, label: String::new(), ..Default::default() }
+    }
+    pub fn read(&self) -> u8 {
+        self.id
+    }
+    pub fn bump(&mut self) {
+        self.id = 2;
+    }
+}
+pub fn write_unused(frame: &mut Frame) {
+    frame.unused = 3;
+    let api_key = String::new();
+    let token = String::new();
+    let (a, b) = (api_key, token);
+    let _ = (a, b);
+}
+#[cfg(test)]
+mod tests {
+    pub struct Hidden { hidden: u8 }
+    fn hidden() { let mut h = Hidden { hidden: 1 }; h.hidden = 2; let _ = h.hidden; }
+}
+"#;
+
+    #[test]
+    fn struct_facts_track_private_fields_reads_writes_and_consumer_derives() {
+        let scratch = Scratch::new("sf-struct");
+        write(&scratch, "src/lib.rs", STRUCT_SRC);
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert!(facts.public_types.iter().any(|t| t.name == "Frame"));
+        assert!(!facts.public_types.iter().any(|t| t.name == "Hidden"));
+        let logged = facts
+            .structs
+            .iter()
+            .find(|s| s.fields.iter().any(|f| f.name == "logged"))
+            .expect("logged struct");
+        assert!(logged.consumer_trait);
+        let frame = facts
+            .structs
+            .iter()
+            .find(|s| s.fields.iter().any(|f| f.name == "unused"))
+            .expect("frame struct");
+        assert!(!frame.consumer_trait);
+        assert!(frame.fields.iter().any(|f| f.name == "label" && !f.private));
+        assert!(frame.fields.iter().any(|f| f.name == "id" && f.private));
+        for name in ["id", "label", "unused"] {
+            assert!(
+                facts.field_writes.contains(&name.to_string()),
+                "write {name}"
+            );
+        }
+        assert!(!facts.field_writes.contains(&"token".to_string()));
+        assert!(facts.field_reads.contains(&"id".to_string()));
+        assert!(!facts
+            .structs
+            .iter()
+            .any(|s| s.fields.iter().any(|f| f.name == "hidden")));
+        assert!(facts.locals.iter().any(|l| l.name == "api_key"));
+        assert!(facts.locals.iter().any(|l| l.name == "token"));
+        assert!(!facts.zeroize_present);
+    }
+
+    #[test]
+    fn zeroize_presence_ignores_comments_and_detects_type_or_method() {
+        let scratch = Scratch::new("sf-zero");
+        write(
+            &scratch,
+            "src/lib.rs",
+            "// Zeroize in a comment\npub fn one() -> u8 { 1 }\n",
+        );
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert!(!facts.zeroize_present);
+        write(
+            &scratch,
+            "src/lib.rs",
+            "use zeroize::Zeroizing;\npub fn wipe() { let mut secret = String::new(); secret.zeroize(); }\n",
+        );
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert!(facts.zeroize_present);
+        assert!(facts.locals.iter().any(|l| l.name == "secret"));
+    }
+
+    const TAG_SRC: &str = r#"
+pub struct Packet { pub tag: u8, pub auth_tag: u8, pub mac: u8 }
+impl Packet {
+    fn tag(&self) -> u8 { self.tag }
+    fn ct_eq(&self, other: u8) -> bool { self.tag == other }
+}
+fn verify_tag() -> u8 { 0 }
+fn check(tag: u8, other: u8, expected_tag: u8, packet: &Packet) -> bool {
+    let a = tag == other;
+    let b = tag != other;
+    let c = packet.auth_tag == other;
+    let d = packet.mac != other;
+    let e = packet.tag() == other;
+    let f = verify_tag() == other;
+    let g = expected_tag == other;
+    let h = &tag == &other;
+    let i = (tag) == other;
+    let j = !tag == other;
+    let k = other == other;
+    let l = packet.other == other;
+    a && b && c && d && e && f && g && h && i && j && k && l
+}
+fn ct_eq(tag: u8, other: u8) -> bool { tag == other }
+fn constant_time_eq(tag: u8, other: u8) -> bool { tag != other }
+fn plain(a: u8, b: u8) -> bool {
+    let c = (&a) == (&b);
+    let d = !a == b;
+    a == b && a != b && c && d
+}
+#[cfg(test)]
+mod tests {
+    fn t(tag: u8) -> bool { tag == 1 }
+}
+"#;
+
+    #[test]
+    fn tag_comparison_sites_skip_plain_equality_tests_and_constant_time_helpers() {
+        let scratch = Scratch::new("sf-tag");
+        write(&scratch, "src/lib.rs", TAG_SRC);
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        let lines: Vec<&str> = facts.tag_cmps.iter().map(String::as_str).collect();
+        let at = |needle: &str| format!("src/lib.rs:{}", line_of(TAG_SRC, needle));
+        for needle in [
+            "let a = tag == other",
+            "let b = tag != other",
+            "let c = packet.auth_tag",
+            "let d = packet.mac",
+            "let e = packet.tag()",
+            "let f = verify_tag()",
+            "let g = expected_tag",
+            "let h = &tag",
+            "let i = (tag)",
+            "let j = !tag",
+        ] {
+            assert!(
+                lines.contains(&at(needle).as_str()),
+                "missing {needle}: {lines:?}"
+            );
+        }
+        assert_eq!(lines.len(), 10, "{lines:?}");
+        assert!(!lines.contains(&at("let k = other").as_str()));
+        assert!(!lines.contains(&at("let l = packet.other").as_str()));
+        assert!(!lines.contains(&at("let c = (&a)").as_str()));
+        assert!(!lines.contains(&at("let d = !a").as_str()));
+        assert!(!lines.contains(&at("fn ct_eq(&self").as_str()));
+        assert!(!lines.contains(&at("fn ct_eq(tag").as_str()));
+        assert!(!lines.contains(&at("fn constant_time_eq").as_str()));
+        assert!(!lines.contains(&at("fn t(tag").as_str()));
+    }
+
+    const CFG_SRC: &str = r#"
+#[cfg(unix)]
+pub fn unix_only() {}
+#[cfg(windows)]
+pub fn windows_only() {}
+#[cfg(target_os = "macos")]
+pub fn macos_only() {}
+#[cfg(target_family = "unix")]
+pub fn family_unix() {}
+#[cfg(all(unix, not(windows)))]
+pub fn all_unix() {}
+#[cfg(any(target_os = "linux", feature = "extra"))]
+pub fn any_linux() {}
+#[cfg(not(unix))]
+pub fn not_unix() {}
+#[cfg(unix)]
+impl Frame {
+    #[cfg(target_os = "windows")]
+    pub fn mode(&self) {}
+}
+"#;
+
+    const CFG_EMPTY_SRC: &str = r#"
+#[cfg(not(unix))]
+pub fn not_unix() {}
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    pub fn test_only() {}
+}
+pub fn plain() {}
+"#;
+
+    #[test]
+    fn cfg_targets_collect_positive_predicates_and_skip_not_and_test() {
+        let scratch = Scratch::new("sf-cfg");
+        write(&scratch, "src/lib.rs", CFG_SRC);
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert_eq!(
+            facts.cfg_targets,
+            CfgTargets {
+                linux: true,
+                macos: true,
+                windows: true
+            }
+        );
+        let empty = Scratch::new("sf-cfg-empty");
+        write(&empty, "src/lib.rs", CFG_EMPTY_SRC);
+        let facts = ready(scan(&empty, &cfg(), &Value::Null));
+        assert!(facts.cfg_targets.is_empty());
+    }
+
+    #[test]
+    fn cfg_targets_is_empty_tests_each_bit() {
+        assert!(CfgTargets::default().is_empty());
+        for targets in [
+            CfgTargets {
+                linux: true,
+                macos: false,
+                windows: false,
+            },
+            CfgTargets {
+                linux: false,
+                macos: true,
+                windows: false,
+            },
+            CfgTargets {
+                linux: false,
+                macos: false,
+                windows: true,
+            },
+        ] {
+            assert!(!targets.is_empty(), "{targets:?}");
+        }
+    }
+
+    fn cfg_of(attrs: &str, item: &str) -> CfgTargets {
+        let source = format!("{attrs}\n{item}\n");
+        let file = syn::parse_file(&source).expect("parse cfg fixture");
+        let mut targets = CfgTargets::default();
+        let first = file.items.first().expect("cfg item");
+        for attr in first.attrs() {
+            note_cfg_attr(attr, &mut targets);
+        }
+        targets
+    }
+
+    trait HasAttrs {
+        fn attrs(&self) -> &[Attribute];
+    }
+    impl HasAttrs for Item {
+        fn attrs(&self) -> &[Attribute] {
+            match self {
+                Item::Struct(item) => &item.attrs,
+                Item::Fn(item) => &item.attrs,
+                Item::Enum(item) => &item.attrs,
+                Item::Trait(item) => &item.attrs,
+                Item::Impl(item) => &item.attrs,
+                _ => &[],
+            }
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table covers each cfg predicate shape and ignored form"
+    )]
+    fn cfg_meta_parses_each_positive_predicate_shape() {
+        let f = "pub fn f() {}";
+        assert_eq!(
+            cfg_of("#[cfg(unix)]", f),
+            CfgTargets {
+                linux: true,
+                macos: true,
+                windows: false
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(windows)]", f),
+            CfgTargets {
+                linux: false,
+                macos: false,
+                windows: true
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(target_os = \"linux\")]", f),
+            CfgTargets {
+                linux: true,
+                macos: false,
+                windows: false
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(target_os = \"macos\")]", f),
+            CfgTargets {
+                linux: false,
+                macos: true,
+                windows: false
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(target_os = \"windows\")]", f),
+            CfgTargets {
+                linux: false,
+                macos: false,
+                windows: true
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(target_family = \"unix\")]", f),
+            CfgTargets {
+                linux: true,
+                macos: true,
+                windows: false
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(target_family = \"windows\")]", f),
+            CfgTargets {
+                linux: false,
+                macos: false,
+                windows: true
+            }
+        );
+        assert_eq!(
+            cfg_of(
+                "#[cfg(any(target_os = \"linux\", target_os = \"windows\"))]",
+                f
+            ),
+            CfgTargets {
+                linux: true,
+                macos: false,
+                windows: true
+            }
+        );
+        assert_eq!(
+            cfg_of("#[cfg(all(unix, not(windows)))]", f),
+            CfgTargets {
+                linux: true,
+                macos: true,
+                windows: false
+            }
+        );
+        assert!(cfg_of("#[cfg(not(unix))]", f).is_empty());
+        assert!(cfg_of("#[cfg(feature = \"extra\")]", f).is_empty());
+        assert!(cfg_of("#[cfg(test)]", f).is_empty());
+        assert!(cfg_of("#[inline]", f).is_empty());
+    }
+
+    #[test]
+    fn visit_attribute_collects_cfg_on_structs_and_ignores_test_structs() {
+        let scratch = Scratch::new("sf-cfg-attr");
+        write(
+            &scratch,
+            "src/lib.rs",
+            "#[cfg(target_os = \"linux\")]\npub struct AttrOnly { field: u8 }\n#[cfg(test)]\npub struct Hidden { hidden: u8 }\n",
+        );
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert_eq!(
+            facts.cfg_targets,
+            CfgTargets {
+                linux: true,
+                macos: false,
+                windows: false
+            }
+        );
+        assert!(facts.public_types.iter().all(|t| t.name != "Hidden"));
+        assert!(facts
+            .structs
+            .iter()
+            .all(|s| s.fields.iter().all(|f| f.name != "hidden")));
+    }
+
+    #[test]
+    fn tag_like_matches_names_suffixes_and_ignores_non_tags() {
+        for name in [
+            "tag",
+            "TAG",
+            "mac",
+            "hmac",
+            "digest",
+            "checksum",
+            "signature",
+            "sig",
+            "auth_tag",
+            "verify_tag",
+            "request_tag",
+            "expected_mac",
+            "body_digest",
+            "file_checksum",
+            "raw_signature",
+            "message_sig",
+        ] {
+            assert!(tag_like(name), "{name}");
+        }
+        for name in ["tree_sha", "sha256", "tagline", "mac_os", "signal", "other"] {
+            assert!(!tag_like(name), "{name}");
+        }
     }
 }

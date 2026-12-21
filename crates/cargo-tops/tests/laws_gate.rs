@@ -750,7 +750,7 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     drop(fs::remove_dir_all(&fresh.root));
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&serde_json::json!("1.8.0"))
+        Some(&serde_json::json!("1.9.0"))
     );
     assert_eq!(
         doc.pointer("/crate/msrv"),

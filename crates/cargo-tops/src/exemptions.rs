@@ -93,7 +93,7 @@ pub(crate) const PRESENCE_LAYERS: [&str; 2] = ["property", "acceptance"];
 
 /// The protocols whose instances read presence records as the rules above
 /// say: the version that added them and its additive successors.
-const PRESENCE_PROTOCOLS: [&str; 3] = ["1.6.0", "1.7.0", "1.8.0"];
+const PRESENCE_PROTOCOLS: [&str; 4] = ["1.6.0", "1.7.0", "1.8.0", "1.9.0"];
 
 /// `exemptions` as [`excuses`] and [`presence_problems`] may read them for an
 /// instance that declares `protocol`: all of them for 1.6.0 and later
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn only_a_1_6_0_or_later_instance_has_presence_records() {
         let records = json!([presence("property", "src/**", "2030-01-01")]);
-        for version in ["1.6.0", "1.7.0", "1.8.0"] {
+        for version in ["1.6.0", "1.7.0", "1.8.0", "1.9.0"] {
             assert_eq!(
                 presence_records(version, Some(&records)),
                 Some(&records),
@@ -293,7 +293,7 @@ mod tests {
             assert_eq!(presence_records(earlier, Some(&records)), None, "{earlier}");
         }
         assert_eq!(presence_records("1.6.0", None), None);
-        assert_eq!(presence_records("1.8.0", None), None);
+        assert_eq!(presence_records("1.9.0", None), None);
     }
 
     #[test]

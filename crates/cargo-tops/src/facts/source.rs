@@ -1,22 +1,31 @@
-//! Source-backed law readers (`Reader::Source`): H-04, H-08, H-14, H-15,
-//! H-20. Every reader checks the scanned snapshot first: a parse failure or
-//! an empty crate scope is `NotEvaluated`, never `Allow`.
+//! Source-backed law readers (`Reader::Source`): H-04, H-08, H-11, H-12,
+//! H-14, H-15, H-17, H-19, H-20 and H-48. Every reader checks the scanned
+//! snapshot first: a parse failure or an empty crate scope is
+//! `NotEvaluated`, never `Allow`.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::source_facts::{FuzzFacts, PublicApiItem, SourceFacts, SourceSnapshot};
+use serde_json::Value;
 
-use super::{fact, Choice, Ctx, RUN_DEPENDENT};
+use crate::source_facts::{
+    CfgTargets, FuzzFacts, PublicApiItem, SourceFacts, SourceSnapshot, SOURCE_UNPARSEABLE,
+};
+
+use super::{fact, with_workflows, Choice, Ctx, Workflow, RUN_DEPENDENT};
 
 fn with_source(ctx: &Ctx<'_>, body: impl FnOnce(&SourceFacts) -> Choice) -> Choice {
     match &ctx.source {
         SourceSnapshot::Ready(facts) => body(facts),
-        snapshot => Choice::NotEvaluated {
-            reason: snapshot.not_evaluated_reason().unwrap_or_default(),
+        SourceSnapshot::Empty => Choice::NotEvaluated {
+            reason: ctx.source.not_evaluated_reason().unwrap_or_default(),
             code: RUN_DEPENDENT,
+        },
+        SourceSnapshot::Unparseable { .. } => Choice::NotEvaluated {
+            reason: ctx.source.not_evaluated_reason().unwrap_or_default(),
+            code: SOURCE_UNPARSEABLE,
         },
     }
 }
@@ -112,6 +121,176 @@ pub(crate) fn doc_verdict(ctx: &Ctx<'_>) -> Choice {
         } else {
             fact(false, missing)
         }
+    })
+}
+
+/// H-11: public contracts need rustdoc or a crate schema/docs file.
+pub(crate) fn contract_verdict(ctx: &Ctx<'_>) -> Choice {
+    with_source(ctx, |facts| {
+        if facts.has_schema_or_docs {
+            return fact(true, Vec::new());
+        }
+        let missing: Vec<String> = facts
+            .public_types
+            .iter()
+            .filter(|item| !item.has_doc)
+            .map(|item| item.location.clone())
+            .collect();
+        if missing.is_empty() {
+            fact(true, Vec::new())
+        } else {
+            fact(false, missing)
+        }
+    })
+}
+
+/// H-12: private fields written but never read, without a consumer derive.
+pub(crate) fn write_only_verdict(ctx: &Ctx<'_>) -> Choice {
+    with_source(ctx, |facts| {
+        let mut offenders = Vec::new();
+        for structure in &facts.structs {
+            if structure.consumer_trait {
+                continue;
+            }
+            for field in &structure.fields {
+                if field.private
+                    && facts.field_writes.contains(&field.name)
+                    && !facts.field_reads.contains(&field.name)
+                {
+                    offenders.push(field.location.clone());
+                }
+            }
+        }
+        if offenders.is_empty() {
+            fact(true, Vec::new())
+        } else {
+            fact(false, offenders)
+        }
+    })
+}
+
+/// H-17: auth tag or MAC compared with ordinary equality.
+pub(crate) fn tag_cmp_verdict(ctx: &Ctx<'_>) -> Choice {
+    with_source(ctx, |facts| {
+        if facts.tag_cmps.is_empty() {
+            fact(true, Vec::new())
+        } else {
+            fact(false, facts.tag_cmps.clone())
+        }
+    })
+}
+
+const SENSITIVE_NAME_PATTERN: &str = r"(?i)^(?:.*_)?(?:secret|password|passphrase|private_key|confidential|api_key|credential|auth_key|signing_key)$";
+static SENSITIVE_NAME_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(SENSITIVE_NAME_PATTERN).ok());
+
+fn sensitive_name(name: &str) -> bool {
+    pattern_matches(&SENSITIVE_NAME_RE, name)
+}
+
+fn confidential_locations(facts: &SourceFacts) -> Vec<String> {
+    let mut found = Vec::new();
+    for field in facts.structs.iter().flat_map(|structure| &structure.fields) {
+        if sensitive_name(&field.name) {
+            found.push(field.location.clone());
+        }
+    }
+    for local in &facts.locals {
+        if sensitive_name(&local.name) {
+            found.push(local.location.clone());
+        }
+    }
+    found
+}
+
+/// H-19: confidential-named buffers need Zeroize or Zeroizing protection.
+pub(crate) fn zeroize_verdict(ctx: &Ctx<'_>) -> Choice {
+    with_source(ctx, |facts| {
+        let found = confidential_locations(facts);
+        if found.is_empty() || facts.zeroize_present {
+            fact(true, Vec::new())
+        } else {
+            fact(false, found)
+        }
+    })
+}
+
+#[derive(Default, Clone, Copy)]
+struct Lanes {
+    linux: bool,
+    macos: bool,
+    windows: bool,
+}
+
+fn collect_lanes(value: &Value, lanes: &mut Lanes) {
+    match value {
+        Value::String(text) => mark_lane(text, lanes),
+        other => collect_lane_children(other, lanes),
+    }
+}
+
+fn collect_lane_children(value: &Value, lanes: &mut Lanes) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_lanes(item, lanes);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_lanes(item, lanes);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mark_lane(text: &str, lanes: &mut Lanes) {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("ubuntu") || lower.contains("linux") {
+        lanes.linux = true;
+    }
+    if lower.contains("macos") {
+        lanes.macos = true;
+    }
+    if lower.contains("windows") {
+        lanes.windows = true;
+    }
+}
+
+fn runner_lanes(workflows: &[Workflow]) -> Lanes {
+    let mut lanes = Lanes::default();
+    for workflow in workflows {
+        for (_, job) in super::jobs(workflow) {
+            if let Some(runs_on) = job.get("runs-on") {
+                collect_lanes(runs_on, &mut lanes);
+            }
+            if let Some(strategy) = job.get("strategy") {
+                collect_lanes(strategy, &mut lanes);
+            }
+        }
+    }
+    lanes
+}
+
+fn targets_covered(targets: CfgTargets, lanes: Lanes) -> bool {
+    (!targets.linux || lanes.linux)
+        && (!targets.macos || lanes.macos)
+        && (!targets.windows || lanes.windows)
+}
+
+/// H-48: positive production cfg targets need matching CI runner lanes.
+pub(crate) fn cfg_target_verdict(ctx: &Ctx<'_>) -> Choice {
+    with_source(ctx, |facts| {
+        if facts.cfg_targets.is_empty() {
+            return fact(true, Vec::new());
+        }
+        with_workflows(ctx, |workflows, read| {
+            fact(
+                targets_covered(facts.cfg_targets, runner_lanes(workflows)),
+                read,
+            )
+        })
     })
 }
 
@@ -339,7 +518,11 @@ mod tests {
         cfg
     }
 
-    fn test_ctx<'a>(cfg: &'a crate::config::TopsConfig, source: SourceSnapshot) -> Ctx<'a> {
+    fn test_ctx_with<'a>(
+        cfg: &'a crate::config::TopsConfig,
+        source: SourceSnapshot,
+        workflows: crate::facts::Workflows,
+    ) -> Ctx<'a> {
         Ctx {
             dir: std::path::Path::new("."),
             cfg,
@@ -348,9 +531,13 @@ mod tests {
             runs: &[],
             artifacts: std::path::Path::new("."),
             started: std::time::SystemTime::UNIX_EPOCH,
-            workflows: crate::facts::Workflows::Absent,
+            workflows,
             source,
         }
+    }
+
+    fn test_ctx<'a>(cfg: &'a crate::config::TopsConfig, source: SourceSnapshot) -> Ctx<'a> {
+        test_ctx_with(cfg, source, crate::facts::Workflows::Absent)
     }
 
     fn fact_choice(choice: Choice) -> (bool, Vec<String>) {
@@ -380,31 +567,36 @@ mod tests {
     #[test]
     fn every_source_reader_guards_empty_and_unparseable_first() {
         let cfg = test_cfg("library-core");
-        let choosers: [(&str, Chooser); 5] = [
+        let choosers: [(&str, Chooser); 10] = [
             ("h04", source_assert_verdict),
             ("h08", hardening_verdict),
+            ("h11", contract_verdict),
+            ("h12", write_only_verdict),
             ("h14", fuzz_verdict),
             ("h15", roundtrip_verdict),
+            ("h17", tag_cmp_verdict),
+            ("h19", zeroize_verdict),
             ("h20", doc_verdict),
+            ("h48", cfg_target_verdict),
         ];
-        for source in [
-            SourceSnapshot::Empty,
-            SourceSnapshot::Unparseable {
-                rel: "src/lib.rs".to_string(),
-                line: 4,
-                message: "bad".to_string(),
-            },
+        for (source, want_code, needle) in [
+            (SourceSnapshot::Empty, RUN_DEPENDENT, "no Rust source"),
+            (
+                SourceSnapshot::Unparseable {
+                    rel: "src/lib.rs".to_string(),
+                    line: 4,
+                    message: "bad".to_string(),
+                },
+                SOURCE_UNPARSEABLE,
+                "source_unparseable",
+            ),
         ] {
             let ctx = test_ctx(&cfg, source);
             for (name, choose) in choosers {
                 match choose(&ctx) {
                     Choice::NotEvaluated { reason, code } => {
-                        assert_eq!(code, RUN_DEPENDENT, "{name}");
-                        assert!(
-                            reason.contains("no Rust source")
-                                || reason.contains("source_unparseable"),
-                            "{name}: {reason}"
-                        );
+                        assert_eq!(code, want_code, "{name}");
+                        assert!(reason.contains(needle), "{name}: {reason}");
                     }
                     other => unreachable!("{name}: {}", describe(&other)),
                 }
@@ -617,5 +809,266 @@ mod tests {
             fact_choice(doc_verdict(&ctx)),
             (false, vec!["src/lib.rs:2".to_string()])
         );
+    }
+
+    use crate::facts::{Workflow, Workflows};
+    use crate::source_facts::{FieldFact, LocalFact, PublicTypeFact, StructFact};
+
+    #[derive(Clone, Copy)]
+    enum Doc {
+        No,
+        Yes,
+    }
+
+    fn public_type(name: &str, has_doc: Doc) -> PublicTypeFact {
+        PublicTypeFact {
+            location: format!("src/lib.rs:{name}"),
+            name: name.to_string(),
+            has_doc: matches!(has_doc, Doc::Yes),
+        }
+    }
+
+    #[test]
+    fn contract_choice_prefers_schema_docs_and_flags_undocumented_types() {
+        let cfg = test_cfg("library-core");
+        let types = || {
+            vec![
+                public_type("Frame", Doc::No),
+                public_type("Codec", Doc::Yes),
+            ]
+        };
+        let ctx = test_ctx(
+            &cfg,
+            SourceSnapshot::Ready(SourceFacts {
+                public_types: types(),
+                ..SourceFacts::default()
+            }),
+        );
+        assert_eq!(
+            fact_choice(contract_verdict(&ctx)),
+            (false, vec!["src/lib.rs:Frame".to_string()])
+        );
+        let ctx = test_ctx(
+            &cfg,
+            SourceSnapshot::Ready(SourceFacts {
+                public_types: vec![public_type("Frame", Doc::Yes)],
+                ..SourceFacts::default()
+            }),
+        );
+        assert_eq!(fact_choice(contract_verdict(&ctx)), (true, Vec::new()));
+        let ctx = test_ctx(
+            &cfg,
+            SourceSnapshot::Ready(SourceFacts {
+                public_types: types(),
+                has_schema_or_docs: true,
+                ..SourceFacts::default()
+            }),
+        );
+        assert_eq!(fact_choice(contract_verdict(&ctx)), (true, Vec::new()));
+    }
+
+    #[test]
+    fn write_only_choice_ignores_read_fields_public_fields_and_consumer_derives() {
+        let cfg = test_cfg("library-core");
+        let field = |name: &str, private: bool| FieldFact {
+            location: "src/lib.rs:10".to_string(),
+            name: name.to_string(),
+            private,
+        };
+        let structure = |consumer_trait: bool, fields: Vec<FieldFact>| StructFact {
+            consumer_trait,
+            fields,
+        };
+        let facts = |structs: Vec<StructFact>| SourceFacts {
+            structs,
+            field_writes: vec!["id".into(), "label".into(), "logged".into(), "value".into()],
+            field_reads: vec!["id".into()],
+            ..SourceFacts::default()
+        };
+        let clean = facts(vec![
+            structure(false, vec![field("id", true), field("label", false)]),
+            structure(true, vec![field("logged", true)]),
+        ]);
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(clean));
+        assert_eq!(fact_choice(write_only_verdict(&ctx)), (true, Vec::new()));
+        let dirty = facts(vec![structure(
+            false,
+            vec![field("value", true), field("id", true)],
+        )]);
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(dirty));
+        assert_eq!(
+            fact_choice(write_only_verdict(&ctx)),
+            (false, vec!["src/lib.rs:10".to_string()])
+        );
+    }
+
+    #[test]
+    fn tag_cmp_choice_reports_sites() {
+        let cfg = test_cfg("library-core");
+        let clean = SourceFacts::default();
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(clean));
+        assert_eq!(fact_choice(tag_cmp_verdict(&ctx)), (true, Vec::new()));
+        let dirty = SourceFacts {
+            tag_cmps: vec!["src/lib.rs:7".to_string()],
+            ..SourceFacts::default()
+        };
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(dirty));
+        assert_eq!(
+            fact_choice(tag_cmp_verdict(&ctx)),
+            (false, vec!["src/lib.rs:7".to_string()])
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table covers sensitive names and zeroize states"
+    )]
+    fn zeroize_choice_matches_confidential_names_and_ignores_token() {
+        for name in [
+            "secret",
+            "client_secret",
+            "password",
+            "db_password",
+            "passphrase",
+            "private_key",
+            "confidential",
+            "api_key",
+            "credential",
+            "auth_key",
+            "signing_key",
+            "Secret",
+        ] {
+            assert!(sensitive_name(name), "{name}");
+        }
+        for name in ["token", "TokenStream", "username", "secretary", "key"] {
+            assert!(!sensitive_name(name), "{name}");
+        }
+        let cfg = test_cfg("library-core");
+        let facts = || SourceFacts {
+            structs: vec![StructFact {
+                consumer_trait: false,
+                fields: vec![FieldFact {
+                    location: "src/lib.rs:2".into(),
+                    name: "password".into(),
+                    private: false,
+                }],
+            }],
+            locals: vec![LocalFact {
+                location: "src/lib.rs:5".into(),
+                name: "api_key".into(),
+            }],
+            ..SourceFacts::default()
+        };
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(facts()));
+        assert_eq!(
+            fact_choice(zeroize_verdict(&ctx)),
+            (
+                false,
+                vec!["src/lib.rs:2".to_string(), "src/lib.rs:5".to_string()]
+            )
+        );
+        let ctx = test_ctx(
+            &cfg,
+            SourceSnapshot::Ready(SourceFacts {
+                zeroize_present: true,
+                ..facts()
+            }),
+        );
+        assert_eq!(fact_choice(zeroize_verdict(&ctx)), (true, Vec::new()));
+        let token_only = SourceFacts {
+            locals: vec![LocalFact {
+                location: "src/lib.rs:5".into(),
+                name: "token".into(),
+            }],
+            ..SourceFacts::default()
+        };
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(token_only));
+        assert_eq!(fact_choice(zeroize_verdict(&ctx)), (true, Vec::new()));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table covers Q10 workflow states and runner lane matching"
+    )]
+    fn cfg_target_choice_honors_q10_and_runner_lanes() {
+        let cfg = test_cfg("library-core");
+        let no_targets = SourceFacts::default();
+        let ctx = test_ctx(&cfg, SourceSnapshot::Ready(no_targets));
+        assert_eq!(fact_choice(cfg_target_verdict(&ctx)), (true, Vec::new()));
+        let targets = || SourceFacts {
+            cfg_targets: CfgTargets {
+                linux: true,
+                macos: true,
+                windows: false,
+            },
+            ..SourceFacts::default()
+        };
+        for workflows in [Workflows::Absent, Workflows::Broken("ci.yml: bad".into())] {
+            let ctx = test_ctx_with(&cfg, SourceSnapshot::Ready(targets()), workflows);
+            match cfg_target_verdict(&ctx) {
+                Choice::NotEvaluated { code, reason } => {
+                    assert_eq!(code, RUN_DEPENDENT);
+                    assert!(!reason.is_empty());
+                }
+                other => unreachable!("{}", describe(&other)),
+            }
+        }
+        let mac_only = workflow(
+            "name: ci\non: pull_request\njobs:\n  mac:\n    runs-on: macos-15\n    steps: []\n",
+        );
+        let ctx = test_ctx_with(
+            &cfg,
+            SourceSnapshot::Ready(targets()),
+            Workflows::Parsed(vec![mac_only]),
+        );
+        assert_eq!(
+            fact_choice(cfg_target_verdict(&ctx)),
+            (false, vec!["ci.yml".to_string()])
+        );
+        let both = workflow(
+            "name: ci\non: pull_request\njobs:\n  linux:\n    runs-on: [self-hosted, ubuntu-24.04]\n    steps: []\n  mac:\n    runs-on: macos-15\n    steps: []\n",
+        );
+        let ctx = test_ctx_with(
+            &cfg,
+            SourceSnapshot::Ready(targets()),
+            Workflows::Parsed(vec![both]),
+        );
+        assert_eq!(
+            fact_choice(cfg_target_verdict(&ctx)),
+            (true, vec!["ci.yml".to_string()])
+        );
+    }
+
+    fn workflow(yaml: &str) -> Workflow {
+        Workflow {
+            rel: "ci.yml".into(),
+            doc: crate::facts::parse_yaml(yaml).expect("workflow yaml"),
+        }
+    }
+
+    #[test]
+    fn runner_lanes_read_strings_arrays_objects_matrix_and_ignore_numbers() {
+        let matrix = workflow(
+            "jobs:\n  build:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        include:\n          - os: ubuntu-24.04\n          - os: windows-2022\n    steps: []\n",
+        );
+        let lanes = runner_lanes(&[matrix]);
+        assert!(lanes.linux);
+        assert!(lanes.windows);
+        assert!(!lanes.macos);
+        let mut empty = Lanes::default();
+        collect_lanes(&serde_json::json!(7), &mut empty);
+        assert!(!empty.linux && !empty.macos && !empty.windows);
+        mark_lane("Linux", &mut empty);
+        mark_lane("macOS-15", &mut empty);
+        mark_lane("Windows-2022", &mut empty);
+        assert!(empty.linux && empty.macos && empty.windows);
+        let targets = CfgTargets {
+            linux: false,
+            macos: false,
+            windows: false,
+        };
+        assert!(targets_covered(targets, Lanes::default()));
     }
 }

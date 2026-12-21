@@ -1,6 +1,6 @@
 # Adopt the rust-tops floor
 
-Floor for a workspace that adopts protocol 1.8.0 with `cargo-tops` 0.9.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
+Floor for a workspace that adopts protocol 1.9.0 with `cargo-tops` 0.9.0. Coverage, CRAP, mutants, and the `laws` layer stay optional.
 
 ## Floor
 
@@ -21,7 +21,7 @@ Do not enable the `laws` layer. Plain `cargo tops init` writes it disabled; do n
 
 ## Class map
 
-One `rust-tops.yaml` per crate, protocol 1.8.0, beside that crate. The repo root keeps one `RUST-TOPS.md` with a row per crate (PROTOCOL.md §14.4). A binary crate is `binary-cli`. A library crate is `library-core`. Do not add a root `workspace-root` file.
+One `rust-tops.yaml` per crate, protocol 1.9.0, beside that crate. The repo root keeps one `RUST-TOPS.md` with a row per crate (PROTOCOL.md §14.4). A binary crate is `binary-cli`. A library crate is `library-core`. Do not add a root `workspace-root` file.
 
 `crate.msrv` is that repo's own MSRV. Do not set a product toolchain to 1.99.1. That version is only the compiler that builds `cargo-tops`.
 
@@ -29,7 +29,7 @@ One `rust-tops.yaml` per crate, protocol 1.8.0, beside that crate. The repo root
 
 ## Adopt with one command
 
-`cargo tops adopt` and `cargo tops doctor` ship in `cargo-tops` 0.9.0. `adopt` writes protocol 1.8.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. Its workflow is the attested release-binary `tops-gate` floor for one member, or for two or more members `msrv` plus the `tops-gate-member` matrix with a `tops-gate` fan-in (and deduplicated class overlays). A repo that wants only the floor writes its instances as above.
+`cargo tops adopt` and `cargo tops doctor` ship in `cargo-tops` 0.9.0. `adopt` writes protocol 1.9.0 and goes further than this floor: the `laws` layer and every tier 0 and tier 1 layer are on, under `enforce: ratchet`, so coverage, CRAP and mutation are judged. Its workflow is the attested release-binary `tops-gate` floor for one member, or for two or more members `msrv` plus the `tops-gate-member` matrix with a `tops-gate` fan-in (and deduplicated class overlays). A repo that wants only the floor writes its instances as above.
 
 At the workspace root:
 
