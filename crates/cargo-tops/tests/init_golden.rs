@@ -51,6 +51,11 @@
 //! `CARGO_TOPS_VERSION` updated to `v0.9.0` / `0.9.0`, and `spec_uri`
 //! updated to the v0.9.0 tag.
 //!
+//! Re-recorded for package 0.10.0 (protocol 1.9.0): `RUST-TOPS.md` spec tag,
+//! the agent file's kit links, `cargo-tops` install pin and the workflow
+//! `CARGO_TOPS_VERSION` updated to `v0.10.0` / `0.10.0`, and `spec_uri`
+//! updated to the v0.10.0 tag.
+//!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 

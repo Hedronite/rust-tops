@@ -41,7 +41,7 @@ Rust-TOPS turns standard Cargo quality tools into **one deterministic CI gate** 
 Requires **Rust 1.99.1** to compile `cargo-tops`.
 
 ```bash
-cargo install cargo-tops --version 0.9.0 --locked
+cargo install cargo-tops --version 0.10.0 --locked
 ```
 
 **Adopt an existing Cargo workspace** (two steps, so `rust-tops.lock` is tracked before the first gate):
@@ -82,7 +82,7 @@ Each crate declares a **class** (`library-core`, `library-util`, `parser-codec`,
 
 The core verdict rules and all **53 protocol laws** (`H-01`–`H-53`) are specified and proven in **Lean 4** ([`spec/`](spec/), checked in CI with zero `sorry` and standard axioms only).
 
-`spec/Gen.lean` generates the law verdict table ([`conformance/laws.json`](conformance/laws.json)) and core conformance corpus ([`conformance/tops_core.json`](conformance/tops_core.json)), which `cargo-tops` embeds directly. Adopters need **no Lean install and no network access** to evaluate laws. Today, **15 of 53 laws** have Rust fact readers; the remaining 38 report `not-evaluated` and are never counted as a pass.
+`spec/Gen.lean` generates the law verdict table ([`conformance/laws.json`](conformance/laws.json)) and core conformance corpus ([`conformance/tops_core.json`](conformance/tops_core.json)), which `cargo-tops` embeds directly. Adopters need **no Lean install and no network access** to evaluate laws. Today, **25 of 53 laws** have Rust fact readers; the remaining 28 report `not-evaluated` and are never counted as a pass.
 
 ## Agent skills pack
 
@@ -118,7 +118,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Plane | Pin | Details |
 | --- | --- | --- |
 | Protocol | 1.9.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
-| Package | 0.9.0 | [`Cargo.toml`](Cargo.toml), [`v0.9.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.9.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
+| Package | 0.10.0 | [`Cargo.toml`](Cargo.toml), [`v0.10.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.10.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
