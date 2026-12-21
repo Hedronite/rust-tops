@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::config::TopsConfig;
 use crate::lock::nearest;
 use crate::profiles;
+use crate::source_facts::SourceSnapshot;
 use crate::steps;
 pub(crate) use crate::steps::Outcome;
 
@@ -87,6 +88,8 @@ pub(crate) struct Ctx<'a> {
     pub artifacts: &'a Path,
     pub started: SystemTime,
     pub workflows: Workflows,
+    /// Source facts scanned once for this laws run.
+    pub source: SourceSnapshot,
 }
 
 /// `cases.json` `reason_code` for a law this release cannot read.
@@ -2493,6 +2496,13 @@ mod tests {
     }
 
     #[test]
+    fn ctx_carries_the_source_snapshot_default() {
+        let cfg = cfg();
+        let ctx = ctx_with(&cfg, &[]);
+        assert_eq!(ctx.source, SourceSnapshot::Empty);
+    }
+
+    #[test]
     fn a_run_with_a_note_and_no_command_ran_nothing() {
         let mut stopped = run("mutation", "", Outcome::Failed);
         assert!(stopped.ran());
@@ -2513,6 +2523,7 @@ mod tests {
             artifacts: Path::new("target/rust-tops"),
             started: SystemTime::now(),
             workflows: Workflows::Absent,
+            source: SourceSnapshot::Empty,
         }
     }
 

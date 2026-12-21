@@ -29,10 +29,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.4", features = ["derive"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2.0"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+syn = { version = "3", features = ["full", "visit"] }
 toml = "1"
 # Format-preserving manifest edits: comments, key spelling, line endings.
 toml_edit = "0.23"

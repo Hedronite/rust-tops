@@ -375,18 +375,21 @@ fn laws_ctx<'i>(inputs: &Inputs<'i, '_>) -> facts::Ctx<'i> {
         plan,
         done,
     } = *inputs;
+    let yaml = fs::read_to_string(config_path(dir))
+        .ok()
+        .and_then(|raw| facts::parse_yaml(&raw).ok())
+        .unwrap_or_default();
+    let source = crate::source_facts::scan(dir, cfg, &yaml);
     facts::Ctx {
         dir,
         cfg,
-        yaml: fs::read_to_string(config_path(dir))
-            .ok()
-            .and_then(|raw| facts::parse_yaml(&raw).ok())
-            .unwrap_or_default(),
+        yaml,
         max_tier: plan.max_tier,
         runs: &done.runs,
         artifacts: &plan.report,
         started: done.started,
         workflows: facts::load_workflows(dir),
+        source,
     }
 }
 
@@ -408,6 +411,7 @@ fn judge_laws(
     let cases = inputs.plan.report.join("cases.json");
     clear_cases(&cases)?;
     let ctx = laws_ctx(inputs);
+    let _source_reason = ctx.source.not_evaluated_reason();
     let clock = Instant::now();
     let problems = laws::run(&ctx).map_err(Fault::env)?;
     let seconds = clock.elapsed().as_secs_f64();
