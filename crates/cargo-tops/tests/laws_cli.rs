@@ -86,7 +86,7 @@ fn check_law_file(index: usize, name: &str, severity: &str) -> String {
     assert_eq!(field(&table, "severity"), severity, "H-{index:02}");
     let reader = field(&table, "reader");
     assert!(
-        ["none", "file", "git", "workflow", "run"].contains(&reader),
+        ["none", "file", "git", "workflow", "run", "source"].contains(&reader),
         "{name}: {reader}"
     );
     assert!(!field(&table, "rationale").trim().is_empty(), "{name}");
@@ -131,8 +131,8 @@ fn the_53_law_files_match_names_severity_and_reader_presence() {
             "template copy H-{index:02}"
         );
     }
-    assert_eq!(with_reader, 15);
-    assert_eq!(names.len() - with_reader, 38);
+    assert_eq!(with_reader, 20);
+    assert_eq!(names.len() - with_reader, 33);
 }
 
 fn required_names(text: &str) -> Vec<String> {

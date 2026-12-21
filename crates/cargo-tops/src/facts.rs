@@ -23,6 +23,7 @@ use crate::steps;
 pub(crate) use crate::steps::Outcome;
 
 mod commands;
+mod source;
 
 /// One chain of steps `gate` ran, or could not run, for a layer.
 pub(crate) struct Run {
@@ -100,8 +101,18 @@ pub(crate) const NO_FACT_READER: &str = "no_fact_reader";
 pub(crate) const RUN_DEPENDENT: &str = "run_dependent";
 
 pub(crate) enum Choice {
-    Fact { met: bool, read: Vec<String> },
-    NotEvaluated { reason: String, code: &'static str },
+    Fact {
+        met: bool,
+        read: Vec<String>,
+    },
+    Args {
+        args: Vec<&'static str>,
+        read: Vec<String>,
+    },
+    NotEvaluated {
+        reason: String,
+        code: &'static str,
+    },
 }
 
 pub(crate) struct LawFact {
@@ -129,11 +140,46 @@ impl LawFact {
 /// Every law this slice can read a fact for, in the table's order.
 pub(crate) const FACTS: &[LawFact] = &[
     LawFact {
+        law: "no_source_text_assertions",
+        fun: "source_assert_verdict",
+        met: "StructuralAssert",
+        unmet: "SourceGrep",
+        choose: source::source_assert_verdict,
+    },
+    LawFact {
         law: "ci_matrix_matches_class",
         fun: "class_job_verdict",
         met: "ClassJobPresent",
         unmet: "ClassJobMissing",
         choose: class_jobs,
+    },
+    LawFact {
+        law: "no_unowned_hardening_todo",
+        fun: "hardening_verdict",
+        met: "HardeningOwned",
+        unmet: "HardeningUnowned",
+        choose: source::hardening_verdict,
+    },
+    LawFact {
+        law: "fuzz_untrusted_ingress",
+        fun: "fuzz_verdict",
+        met: "UntrustedFuzzed",
+        unmet: "UntrustedNoFuzz",
+        choose: source::fuzz_verdict,
+    },
+    LawFact {
+        law: "roundtrip_property",
+        fun: "roundtrip_verdict",
+        met: "RoundtripProperty",
+        unmet: "FixturesOnly",
+        choose: source::roundtrip_verdict,
+    },
+    LawFact {
+        law: "pub_contract_doc_example",
+        fun: "doc_verdict",
+        met: "DocExampleOrSkip",
+        unmet: "DocMissing",
+        choose: source::doc_verdict,
     },
     LawFact {
         law: "fmt_is_tier0",
@@ -270,15 +316,11 @@ const NOT_EVALUATED_REASONS: &[(&str, &str)] = &[
     ("class_declared_before_edit", NO_READER_YET),
     ("no_sealed_class_data_in_side_channels", NO_READER_YET),
     ("measurement_is_isolated", NO_READER_YET),
-    ("no_source_text_assertions", SOURCE_LAW_REASON),
     ("contract_lives_near_its_owner", SOURCE_LAW_REASON),
     ("no_write_only_state", SOURCE_LAW_REASON),
-    ("pub_contract_doc_example", SOURCE_LAW_REASON),
     ("zeroize_confidential_buffers", SOURCE_LAW_REASON),
     ("constant_time_tag_cmp", SOURCE_LAW_REASON),
     ("library_public_oracle", SOURCE_LAW_REASON),
-    ("fuzz_untrusted_ingress", SOURCE_LAW_REASON),
-    ("no_unowned_hardening_todo", SOURCE_LAW_REASON),
     ("cap_is_named_or_it_is_a_bug", SOURCE_LAW_REASON),
 ];
 
@@ -3054,6 +3096,20 @@ mod tests {
         ));
     }
 
+    fn assert_fuzz_cases(law: &crate::laws::TableLaw) {
+        assert_eq!(law.cases.len(), 6);
+        for case in &law.cases {
+            let refuse = case.args == ["ParserCodec", "UntrustedNoFuzz"];
+            assert_eq!(
+                case.verdict == crate::laws::LawResult::Refuse,
+                refuse,
+                "{:?}",
+                case.args
+            );
+            assert_ne!(case.verdict, crate::laws::LawResult::NotEvaluated);
+        }
+    }
+
     #[test]
     fn every_fact_names_a_law_its_function_and_both_constructors() {
         let table = crate::laws::table().expect("the embedded table");
@@ -3065,6 +3121,10 @@ mod tests {
                 .expect("fact names a law");
             assert_eq!(law.fun, fact.fun, "{}", fact.law);
             assert_ne!(fact.met, fact.unmet);
+            if fact.law == "fuzz_untrusted_ingress" {
+                assert_fuzz_cases(law);
+                continue;
+            }
             let mut inputs: Vec<&[String]> =
                 law.cases.iter().map(|case| case.args.as_slice()).collect();
             inputs.sort();
@@ -4122,6 +4182,7 @@ mod tests {
     fn honest(choice: &Choice) -> bool {
         match choice {
             Choice::Fact { met, .. } => *met,
+            Choice::Args { .. } => unreachable!("args choice is not a lock fact"),
             Choice::NotEvaluated { reason, .. } => unreachable!("not evaluated: {reason}"),
         }
     }
@@ -4195,6 +4256,7 @@ mod tests {
                 "the unborn-HEAD reason is unchanged"
             ),
             Choice::Fact { met, .. } => unreachable!("unborn HEAD was a verdict ({met})"),
+            Choice::Args { .. } => unreachable!("unborn HEAD was an args choice"),
         }
         assert_eq!(
             index_bytes(&unborn),
