@@ -7,19 +7,23 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.9.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.9.0`, Cargo `0.9.0` |
+| Package | `cargo-tops` and git tag | `v0.10.0`, Cargo `0.10.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-21
+
+**Closing source-laws release on protocol 1.9.0.** Package `0.10.0` ships the `syn` source-facts engine with zero new external crates, the first ten source-backed law readers under `Reader::Source` with fail-closed `"source_unparseable"` rows, and the `syn` vs `cargo-crap 0.9.0` Q7 complexity study. Kit evaluated laws rise from 13 to 23 with zero `Refuse`; no default threshold or part of the CRAP formula changed.
 
 ### Added
 
+- `docs/CRAP-STUDY.md` (Slice 3.1, Q7): reproducible `cargo-crap 0.9.0` vs native `syn 3.0.6` cyclomatic-complexity study on the kit and two adopter subjects, with exact non-closure agreement across 4,498 matched production functions and the Protocol 2.0 recommendation to make native `syn` complexity normative while keeping `cargo-crap 0.9.0` as a 3.x cross-check. No new crates and no formula or threshold change.
+
 - `source_facts`: a single-pass `syn` source scanner for the `laws` layer. It walks the crate tree without following symlinks (skipping `.git/`, `target/`, `vendor/`, `tests/fixtures/**`, `tests/golden/**`), scans production, test, and fuzz sources, and builds a `SourceSnapshot` once per laws run on `facts::Ctx`. Parse or read failures are fail-closed (`SourceSnapshot::Unparseable`, reason code `source_unparseable`); empty production source is `Empty`. Production facts cover closure decision counts attributed to the enclosing function, `unwrap_or*` sites with syntactic `Result`/parse/IO provenance, and production-only `Box::leak` sites. No new law readers are registered in this slice (kit laws remain 13 evaluated). `crates/cargo-tops` adds direct dependency edges to already-locked `syn 3.0.6` and `proc-macro2 1.0.107` with no new external crates.
 
-- **Protocol 1.9.0 — next five source-backed law readers and `source_unparseable` reason code.** `Reader::Source` now covers ten laws: `H-11` (`contract_lives_near_its_owner`), `H-12` (`no_write_only_state`, soft `Ack`), `H-17` (`constant_time_tag_cmp`), `H-19` (`zeroize_confidential_buffers`, excluding generic `token`) and `H-48` (`every_cfg_target_has_a_lane`, positive `cfg` predicates with `Q10` `not-evaluated` outside GitHub Actions), joining `H-04`, `H-08`, `H-14`, `H-15` and `H-20`. A `SourceSnapshot::Unparseable` row carries `reason_code: "source_unparseable"` while empty source keeps `"run_dependent"`. Kit evaluated laws rise from 18 to 23 with zero `Refuse`; protocol moves to 1.9.0 while package stays 0.9.0 and the 10-law `required_laws` sets are unchanged.
+- **Protocol 1.9.0 — next five source-backed law readers and `source_unparseable` reason code.** `Reader::Source` now covers ten laws: `H-11` (`contract_lives_near_its_owner`), `H-12` (`no_write_only_state`, soft `Ack`), `H-17` (`constant_time_tag_cmp`), `H-19` (`zeroize_confidential_buffers`, excluding generic `token`) and `H-48` (`every_cfg_target_has_a_lane`, positive `cfg` predicates with `Q10` `not-evaluated` outside GitHub Actions), joining `H-04`, `H-08`, `H-14`, `H-15` and `H-20`. A `SourceSnapshot::Unparseable` row carries `reason_code: "source_unparseable"` while empty source keeps `"run_dependent"`. Kit evaluated laws rise from 18 to 23 with zero `Refuse`; protocol moves to 1.9.0 while package `0.10.0` and the 10-law `required_laws` sets are unchanged.
 
-- `Reader::Source` (`"source"`) and the first five source-backed law readers: `H-04` (`no_source_text_assertions`, flagging tests that read static production `.rs` paths and assert on text), `H-08` (`no_unowned_hardening_todo`, refusing unowned production hardening `TODO`/`FIXME`/`HACK`/`XXX` comments with `path:line` provenance), `H-14` (`fuzz_untrusted_ingress`, requiring a fuzz manifest and target for `parser-codec` public byte/text ingress), `H-15` (`roundtrip_property`, requiring a roundtrip property test for public codec pairs, not plain derives), and `H-20` (`pub_contract_doc_example`, soft `Ack` for public API items without a rustdoc example or skip marker). Each reader returns `not-evaluated` (`source_unparseable` or `no Rust source in crate scope`) before reading facts, never `Allow`. Kit evaluated laws rise from 13 to 18 with zero `Refuse`; protocol stays 1.8.0 and the 10-law `required_laws` sets are unchanged.
+- `Reader::Source` (`"source"`) and the first five source-backed law readers: `H-04` (`no_source_text_assertions`, flagging tests that read static production `.rs` paths and assert on text), `H-08` (`no_unowned_hardening_todo`, refusing unowned production hardening `TODO`/`FIXME`/`HACK`/`XXX` comments with `path:line` provenance), `H-14` (`fuzz_untrusted_ingress`, requiring a fuzz manifest and target for `parser-codec` public byte/text ingress), `H-15` (`roundtrip_property`, requiring a roundtrip property test for public codec pairs, not plain derives), and `H-20` (`pub_contract_doc_example`, soft `Ack` for public API items without a rustdoc example or skip marker). Each reader returns `not-evaluated` (`source_unparseable` or `no Rust source in crate scope`) before reading facts, never `Allow`. Kit evaluated laws rise from 13 to 18 with zero `Refuse`; the 10-law `required_laws` sets are unchanged.
 
 ## [0.9.0] - 2026-12-20
 
@@ -451,7 +455,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Hedronite/rust-tops/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Hedronite/rust-tops/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Hedronite/rust-tops/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Hedronite/rust-tops/compare/v0.8.0...v0.8.1
