@@ -3,6 +3,10 @@
 //! an empty crate scope is `NotEvaluated`, never `Allow`.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::source_facts::{FuzzFacts, PublicApiItem, SourceFacts, SourceSnapshot};
 
 use super::{fact, Choice, Ctx, RUN_DEPENDENT};
@@ -48,8 +52,17 @@ pub(crate) fn hardening_verdict(ctx: &Ctx<'_>) -> Choice {
 /// H-14: parser-codec public untrusted ingress needs a fuzz manifest and target.
 pub(crate) fn fuzz_verdict(ctx: &Ctx<'_>) -> Choice {
     with_source(ctx, |facts| {
-        let ingress = ingress_locations(facts);
-        let class = class_arg(&ctx.cfg.crate_.class);
+        let ingress: Vec<String> = facts
+            .public_api_items
+            .iter()
+            .filter(|item| item.is_function && item.untrusted_ingress)
+            .map(|item| item.location.clone())
+            .collect();
+        let class = if ctx.cfg.crate_.class == "parser-codec" {
+            "ParserCodec"
+        } else {
+            "OtherClass"
+        };
         let state = ingress_state(&ingress, &facts.fuzz);
         Choice::Args {
             args: vec![class, state],
@@ -65,9 +78,15 @@ pub(crate) fn roundtrip_verdict(ctx: &Ctx<'_>) -> Choice {
         if codec.is_empty() {
             return fact(true, Vec::new());
         }
-        if has_roundtrip_property(facts) {
+        if facts.property_tests.iter().any(|test| test.roundtrip) {
             let mut read = codec;
-            read.extend(roundtrip_locations(facts));
+            read.extend(
+                facts
+                    .property_tests
+                    .iter()
+                    .filter(|test| test.roundtrip)
+                    .map(|test| test.location.clone()),
+            );
             return fact(true, read);
         }
         fact(false, codec)
@@ -94,23 +113,6 @@ pub(crate) fn doc_verdict(ctx: &Ctx<'_>) -> Choice {
             fact(false, missing)
         }
     })
-}
-
-fn class_arg(class: &str) -> &'static str {
-    if class == "parser-codec" {
-        "ParserCodec"
-    } else {
-        "OtherClass"
-    }
-}
-
-fn ingress_locations(facts: &SourceFacts) -> Vec<String> {
-    facts
-        .public_api_items
-        .iter()
-        .filter(|item| item.is_function && item.untrusted_ingress)
-        .map(|item| item.location.clone())
-        .collect()
 }
 
 fn ingress_state(ingress: &[String], fuzz: &FuzzFacts) -> &'static str {
@@ -145,10 +147,6 @@ fn is_codec_side(base: &str) -> bool {
     )
 }
 
-fn has_side(items: &[&PublicApiItem], side: &str) -> bool {
-    items.iter().any(|item| function_base(&item.name) == side)
-}
-
 const CODEC_PAIRS: [(&str, &str); 4] = [
     ("encode", "decode"),
     ("serialize", "deserialize"),
@@ -157,9 +155,10 @@ const CODEC_PAIRS: [(&str, &str); 4] = [
 ];
 
 fn has_codec_pair(items: &[&PublicApiItem]) -> bool {
-    CODEC_PAIRS
-        .iter()
-        .any(|(left, right)| has_side(items, left) && has_side(items, right))
+    CODEC_PAIRS.iter().any(|(left, right)| {
+        items.iter().any(|item| function_base(&item.name) == *left)
+            && items.iter().any(|item| function_base(&item.name) == *right)
+    })
 }
 
 fn public_codec_items(facts: &SourceFacts) -> Vec<String> {
@@ -174,146 +173,48 @@ fn public_codec_items(facts: &SourceFacts) -> Vec<String> {
     functions.iter().map(|item| item.location.clone()).collect()
 }
 
-fn has_roundtrip_property(facts: &SourceFacts) -> bool {
-    facts.property_tests.iter().any(|test| test.roundtrip)
-}
+const MARKER_PATTERN: &str = r"\b(?:TODO|FIXME|HACK|XXX)\b";
+const TOPIC_PATTERN: &str = r"(?i)\b(?:auth|authentication|authorization|attack|attacker|audit|bounds|bypass|crypto|decrypt|defense|encrypt|escape|evasion|exploit|guard|harden|hardening|injection|leak|malicious|memory|overflow|panic|permission|permissions|privilege|redact|sanitization|sanitize|secret|secrets|security|signature|timing|traversal|underflow|untrusted|validate)\b";
+const AT_OWNER_PATTERN: &str = r"@[\w-]";
+const ISSUE_PATTERN: &str = r"#\d";
+const PAREN_OWNER_PATTERN: &str = r"\b(?:TODO|FIXME|HACK|XXX)\b\(([^)]*)\)";
+const OWNER_TOKEN_PATTERN: &str = r"^[\w@-]+$";
 
-fn roundtrip_locations(facts: &SourceFacts) -> Vec<String> {
-    facts
-        .property_tests
-        .iter()
-        .filter(|test| test.roundtrip)
-        .map(|test| test.location.clone())
-        .collect()
-}
+static MARKER_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(MARKER_PATTERN).ok());
+static TOPIC_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(TOPIC_PATTERN).ok());
+static AT_OWNER_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(AT_OWNER_PATTERN).ok());
+static ISSUE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(ISSUE_PATTERN).ok());
+static PAREN_OWNER_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(PAREN_OWNER_PATTERN).ok());
+static OWNER_TOKEN_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(OWNER_TOKEN_PATTERN).ok());
 
-const MARKERS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
-
-const HARDENING_TOPICS: [&str; 39] = [
-    "auth",
-    "authentication",
-    "authorization",
-    "attack",
-    "attacker",
-    "audit",
-    "bounds",
-    "bypass",
-    "crypto",
-    "decrypt",
-    "defense",
-    "encrypt",
-    "escape",
-    "evasion",
-    "exploit",
-    "guard",
-    "harden",
-    "hardening",
-    "injection",
-    "leak",
-    "malicious",
-    "memory",
-    "overflow",
-    "panic",
-    "permission",
-    "permissions",
-    "privilege",
-    "redact",
-    "sanitization",
-    "sanitize",
-    "secret",
-    "secrets",
-    "security",
-    "signature",
-    "timing",
-    "traversal",
-    "underflow",
-    "untrusted",
-    "validate",
-];
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
-}
-
-fn word_in(text: &str, word: &str) -> bool {
-    text.match_indices(word)
-        .any(|(at, _)| word_at(text, at, word.len()))
-}
-
-fn word_at(text: &str, at: usize, len: usize) -> bool {
-    let before = text[..at]
-        .chars()
-        .next_back()
-        .is_none_or(|ch| !is_word_char(ch));
-    let after = text[at + len..]
-        .chars()
-        .next()
-        .is_none_or(|ch| !is_word_char(ch));
-    before && after
-}
-
-fn has_marker(text: &str) -> bool {
-    MARKERS.iter().any(|marker| word_in(text, marker))
-}
-
-fn hardening_topic(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    HARDENING_TOPICS.iter().any(|topic| word_in(&lower, topic))
-}
-
-fn has_at_owner(text: &str) -> bool {
-    text.match_indices('@').any(|(at, _)| {
-        text[at + 1..]
-            .chars()
-            .next()
-            .is_some_and(|ch| is_word_char(ch) || ch == '-')
-    })
-}
-
-fn has_issue_ref(text: &str) -> bool {
-    text.match_indices('#').any(|(at, _)| {
-        text[at + 1..]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_digit())
-    })
+fn pattern_matches(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
+    pattern.as_ref().is_some_and(|regex| regex.is_match(text))
 }
 
 fn owner_token(content: &str) -> bool {
     let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let owners = trimmed
-        .chars()
-        .all(|ch| is_word_char(ch) || ch == '-' || ch == '@');
-    owners && !hardening_topic(trimmed)
-}
-
-fn marker_paren_owner(text: &str, marker_at: usize, marker_len: usize) -> bool {
-    let rest = &text[marker_at + marker_len..];
-    let Some(inner) = rest.strip_prefix('(') else {
-        return false;
-    };
-    let Some((content, _)) = inner.split_once(')') else {
-        return false;
-    };
-    owner_token(content)
+    !trimmed.is_empty()
+        && pattern_matches(&OWNER_TOKEN_RE, trimmed)
+        && !pattern_matches(&TOPIC_RE, trimmed)
 }
 
 fn has_paren_owner(text: &str) -> bool {
-    MARKERS.iter().any(|marker| {
-        text.match_indices(marker).any(|(at, _)| {
-            word_at(text, at, marker.len()) && marker_paren_owner(text, at, marker.len())
-        })
+    PAREN_OWNER_RE.as_ref().is_some_and(|regex| {
+        regex
+            .captures_iter(text)
+            .any(|capture| capture.get(1).is_some_and(|m| owner_token(m.as_str())))
     })
 }
 
 fn unowned_hardening(text: &str) -> bool {
-    if !has_marker(text) || !hardening_topic(text) {
+    if !pattern_matches(&MARKER_RE, text) || !pattern_matches(&TOPIC_RE, text) {
         return false;
     }
-    !(has_at_owner(text) || has_issue_ref(text) || has_paren_owner(text))
+    !(pattern_matches(&AT_OWNER_RE, text)
+        || pattern_matches(&ISSUE_RE, text)
+        || has_paren_owner(text))
 }
 
 #[cfg(test)]
@@ -330,45 +231,38 @@ mod tests {
             "// TODO(validate): handle input",
             "// TODO security",
             "// security TODO",
+            "// TODO #x: security",
+            "// TODO(): security",
+            "// TODO(unclosed: security",
+            "// TODO(security): harden",
+            "// TODO(not an owner): security",
+            "// TODO : (alice): security",
         ] {
             assert!(unowned_hardening(text), "{text}");
         }
         for text in [
             "// TODO(@alice): validate input",
+            "// TODO @a: security",
+            "// TODO @-x: security",
+            "// TODO @_x: security",
             "// TODO(owner): harden parser",
             "// TODO(alice): security check",
+            "// TODO(alice-bob): security check",
+            "// TODO(@alice): security check",
             "// FIXME #123: harden parser",
             "// TODO: refactor cleanup",
-            "// plain comment",
-            "// TODOS: security",
-            "// todo: security",
-            "// author security note",
-            "// TODO_ security",
             "// FIXME(owner): security",
             "// HACK #7: overflow",
             "// XXX(@bob): sanitize",
+            "// TODO_ security",
+            "// TODOS: security",
+            "// TODOS(alice): security",
+            "// todo: security",
+            "// author security note",
+            "// plain comment",
         ] {
             assert!(!unowned_hardening(text), "{text}");
         }
-    }
-
-    #[test]
-    fn owner_markers_cover_at_issue_and_paren_forms() {
-        assert!(has_at_owner("TODO @a: security"));
-        assert!(has_at_owner("TODO @-x: security"));
-        assert!(has_at_owner("TODO @_x: security"));
-        assert!(!has_at_owner("TODO @ : security"));
-        assert!(has_issue_ref("TODO #42: security"));
-        assert!(!has_issue_ref("TODO #x: security"));
-        assert!(has_paren_owner("TODO(alice-bob): security"));
-        assert!(has_paren_owner("TODO(@alice): security"));
-        assert!(!has_paren_owner("TODO(): security"));
-        assert!(!has_paren_owner("TODO(unclosed: security"));
-        assert!(!has_paren_owner("TODO(security): harden"));
-        assert!(!has_paren_owner("TODO(not an owner): security"));
-        assert!(has_paren_owner("TODO(alice): security"));
-        assert!(!has_paren_owner("TODO : (alice): security"));
-        assert!(!has_paren_owner("TODOS(alice): security"));
     }
 
     #[test]
@@ -427,8 +321,6 @@ mod tests {
             ingress_state(&ingress, &fuzz(true, &["f.rs:1"])),
             "UntrustedFuzzed"
         );
-        assert_eq!(class_arg("parser-codec"), "ParserCodec");
-        assert_eq!(class_arg("binary-cli"), "OtherClass");
     }
 
     #[test]
@@ -437,21 +329,6 @@ mod tests {
         assert_eq!(function_base("Codec::encode"), "encode");
         assert!(is_codec_side("to_bytes"));
         assert!(!is_codec_side("to_byte"));
-        let facts = SourceFacts {
-            property_tests: vec![
-                crate::source_facts::PropertyTestFact {
-                    location: "tests/p.rs:1".to_string(),
-                    roundtrip: false,
-                },
-                crate::source_facts::PropertyTestFact {
-                    location: "tests/p.rs:2".to_string(),
-                    roundtrip: true,
-                },
-            ],
-            ..SourceFacts::default()
-        };
-        assert!(has_roundtrip_property(&facts));
-        assert_eq!(roundtrip_locations(&facts), vec!["tests/p.rs:2"]);
     }
 
     fn test_cfg(class: &str) -> crate::config::TopsConfig {

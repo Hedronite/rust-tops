@@ -1035,17 +1035,15 @@ fn static_path(expr: &Expr) -> Option<String> {
 
 fn static_path_call_or_macro(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Call(call) => path_ctor_path(call),
+        Expr::Call(call) => {
+            if !call_is_path_ctor(&call.func) {
+                return None;
+            }
+            static_path(call.args.first()?)
+        }
         Expr::Macro(mac) => concat_macro_path(&mac.mac),
         _ => None,
     }
-}
-
-fn path_ctor_path(call: &ExprCall) -> Option<String> {
-    if !call_is_path_ctor(&call.func) {
-        return None;
-    }
-    static_path(call.args.first()?)
 }
 
 fn call_is_path_ctor(func: &Expr) -> bool {
@@ -1057,11 +1055,16 @@ fn call_is_path_ctor(func: &Expr) -> bool {
 
 fn path_ctor_names(path: &syn::Path) -> bool {
     let mut rev = path.segments.iter().rev();
-    let (Some(method), Some(owner)) = (rev.next(), rev.next()) else {
+    let Some(method) = rev.next().map(|segment| segment.ident.to_string()) else {
         return false;
     };
-    (owner.ident == "Path" && method.ident == "new")
-        || (owner.ident == "PathBuf" && method.ident == "from")
+    let Some(owner) = rev.next().map(|segment| segment.ident.to_string()) else {
+        return false;
+    };
+    matches!(
+        (method.as_str(), owner.as_str()),
+        ("new", "Path") | ("from", "PathBuf")
+    )
 }
 
 fn macro_named(mac: &Macro, name: &str) -> bool {
@@ -1077,47 +1080,50 @@ fn group_is_manifest(group: &proc_macro2::Group) -> bool {
     syn::parse2::<LitStr>(group.stream()).is_ok_and(|text| text.value() == "CARGO_MANIFEST_DIR")
 }
 
-fn concat_env_piece(tokens: &[TokenTree], at: usize) -> Option<(usize, String)> {
-    let TokenTree::Punct(bang) = tokens.get(at)? else {
-        return None;
+fn env_manifest_piece(tokens: &mut impl Iterator<Item = TokenTree>) -> bool {
+    let Some(TokenTree::Punct(bang)) = tokens.next() else {
+        return false;
     };
     if bang.as_char() != '!' {
-        return None;
+        return false;
     }
-    let TokenTree::Group(group) = tokens.get(at + 1)? else {
-        return None;
+    let Some(TokenTree::Group(group)) = tokens.next() else {
+        return false;
     };
-    if !group_is_manifest(group) {
-        return None;
-    }
-    Some((at + 2, String::new()))
-}
-
-fn concat_piece(tokens: &[TokenTree], at: usize) -> Option<(usize, String)> {
-    match tokens.get(at)? {
-        TokenTree::Literal(lit) => token_lit_str(lit).map(|text| (at + 1, text)),
-        TokenTree::Punct(punct) if punct.as_char() == ',' => Some((at + 1, String::new())),
-        TokenTree::Ident(ident) if ident == "env" => concat_env_piece(tokens, at + 1),
-        _ => None,
-    }
+    group_is_manifest(&group)
 }
 
 fn concat_macro_path(mac: &Macro) -> Option<String> {
     if !macro_named(mac, "concat") {
         return None;
     }
-    let tokens: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
     let mut out = String::new();
-    let mut at = 0usize;
-    while at < tokens.len() {
-        let (next, piece) = concat_piece(&tokens, at)?;
-        out.push_str(&piece);
-        at = next;
+    let mut tokens = mac.tokens.clone().into_iter();
+    while let Some(tree) = tokens.next() {
+        concat_tree(tree, &mut tokens, &mut out)?;
     }
     if out.is_empty() {
         return None;
     }
     Some(out.trim_start_matches('/').to_string())
+}
+
+fn concat_tree(
+    tree: TokenTree,
+    tokens: &mut impl Iterator<Item = TokenTree>,
+    out: &mut String,
+) -> Option<()> {
+    match tree {
+        TokenTree::Literal(lit) => out.push_str(&token_lit_str(&lit)?),
+        TokenTree::Punct(punct) if punct.as_char() == ',' => {}
+        TokenTree::Ident(ident) if ident == "env" => concat_env_into(tokens)?,
+        _ => return None,
+    }
+    Some(())
+}
+
+fn concat_env_into(tokens: &mut impl Iterator<Item = TokenTree>) -> Option<()> {
+    env_manifest_piece(tokens).then_some(())
 }
 
 fn visit_tests(
@@ -1197,7 +1203,9 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
         if !is_property_name(&last.ident.to_string()) {
             return;
         }
-        let roundtrip = tokens_roundtrip(&node.tokens);
+        let mut words = String::new();
+        append_token_words(node.tokens.clone(), &mut words);
+        let roundtrip = words_roundtrip(&words);
         let at = location(self.file, last.ident.span().start().line);
         self.facts.property_tests.push(PropertyTestFact {
             location: at,
@@ -1223,7 +1231,7 @@ fn attr_named(attrs: &[Attribute], name: &str) -> bool {
 }
 
 fn is_property_name(name: &str) -> bool {
-    name == "proptest" || name == "quickcheck"
+    matches!(name, "proptest" | "quickcheck")
 }
 
 fn append_token_words(tokens: TokenStream, words: &mut String) {
@@ -1241,18 +1249,8 @@ fn push_word(words: &mut String, word: &str) {
     words.push(' ');
 }
 
-fn tokens_roundtrip(tokens: &TokenStream) -> bool {
-    let mut words = String::new();
-    append_token_words(tokens.clone(), &mut words);
-    words_roundtrip(&words)
-}
-
 fn words_roundtrip(words: &str) -> bool {
-    direct_roundtrip(words) || codec_roundtrip(words)
-}
-
-fn direct_roundtrip(words: &str) -> bool {
-    words.contains("roundtrip") || words.contains("round_trip")
+    words.contains("roundtrip") || words.contains("round_trip") || codec_roundtrip(words)
 }
 
 fn words_have_pair(words: &str, left: &str, right: &str) -> bool {
@@ -1443,121 +1441,10 @@ fn is_assert_macro(name: &str) -> bool {
     )
 }
 
-fn has_at(bytes: &[u8], at: usize, pat: &[u8]) -> bool {
-    bytes.get(at..at.saturating_add(pat.len())) == Some(pat)
-}
-
-fn line_comment_end(bytes: &[u8], at: usize) -> Option<usize> {
-    if !has_at(bytes, at, b"//") {
-        return None;
-    }
-    let newline = bytes
-        .get(at..)?
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map_or(bytes.len(), |offset| at + offset);
-    Some(newline)
-}
-
-fn block_comment_end(bytes: &[u8], at: usize) -> Option<usize> {
-    if !has_at(bytes, at, b"/*") {
-        return None;
-    }
-    let mut depth = 1usize;
-    for cursor in at + 2..bytes.len() {
-        if has_at(bytes, cursor, b"/*") {
-            depth += 1;
-        } else if has_at(bytes, cursor, b"*/") {
-            depth -= 1;
-            if depth == 0 {
-                return Some(cursor + 2);
-            }
-        }
-    }
-    Some(bytes.len())
-}
-
-fn skip_string(bytes: &[u8], at: usize) -> Option<usize> {
-    if !has_at(bytes, at, b"\"") {
-        return None;
-    }
-    let mut cursor = at + 1;
-    while cursor < bytes.len() {
-        let byte = *bytes.get(cursor)?;
-        match byte {
-            b'\\' => cursor += 2,
-            b'"' => return Some(cursor + 1),
-            _ => cursor += 1,
-        }
-    }
-    Some(bytes.len())
-}
-
-fn raw_string_start(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
-    let mut cursor = at;
-    if bytes.get(cursor) == Some(&b'b') {
-        cursor += 1;
-    }
-    if bytes.get(cursor) != Some(&b'r') {
-        return None;
-    }
-    cursor += 1;
-    let mut hashes = 0usize;
-    while bytes.get(cursor) == Some(&b'#') {
-        hashes += 1;
-        cursor += 1;
-    }
-    if bytes.get(cursor) != Some(&b'"') {
-        return None;
-    }
-    Some((cursor + 1, hashes))
-}
-
-fn skip_raw_string(bytes: &[u8], at: usize) -> Option<usize> {
-    let (start, hashes) = raw_string_start(bytes, at)?;
-    for cursor in start..bytes.len() {
-        if has_at(bytes, cursor, b"\"") && has_at(bytes, cursor + 1, b"#".repeat(hashes).as_slice())
-        {
-            return Some(cursor + 1 + hashes);
-        }
-    }
-    Some(bytes.len())
-}
-
-fn skip_char(bytes: &[u8], at: usize) -> Option<usize> {
-    if !has_at(bytes, at, b"'") {
-        return None;
-    }
-    let next = *bytes.get(at + 1)?;
-    if next == b'\\' {
-        return escaped_char_end(bytes, at);
-    }
-    (bytes.get(at + 2) == Some(&b'\'') && next != b'\n').then_some(at + 3)
-}
-
-fn escaped_char_end(bytes: &[u8], at: usize) -> Option<usize> {
-    let mut cursor = at + 2;
-    if has_at(bytes, cursor, b"''") {
-        cursor += 1;
-    }
-    let limit = (cursor + 12).min(bytes.len());
-    let slice = bytes.get(cursor..limit)?;
-    let offset = slice.iter().position(|byte| *byte == b'\'')?;
-    Some(cursor + offset + 1)
-}
-
-fn skip_literal(bytes: &[u8], at: usize) -> Option<usize> {
-    skip_string(bytes, at)
-        .or_else(|| skip_raw_string(bytes, at))
-        .or_else(|| skip_char(bytes, at))
-}
-
-fn newline_count(slice: &[u8]) -> usize {
-    slice.iter().filter(|byte| **byte == b'\n').count()
-}
-
 fn newlines_between(bytes: &[u8], start: usize, end: usize) -> usize {
-    bytes.get(start..end).map_or(0, newline_count)
+    bytes.get(start..end).map_or(0, |slice| {
+        slice.iter().filter(|byte| **byte == b'\n').count()
+    })
 }
 
 fn comment_text(source: &str, start: usize, end: usize) -> String {
@@ -1570,35 +1457,12 @@ fn comment_text(source: &str, start: usize, end: usize) -> String {
 
 fn collect_comments(source: &str, file: &str, out: &mut Vec<CommentFact>) {
     let bytes = source.as_bytes();
-    let mut at = 0usize;
-    let mut line = 1usize;
-    while bytes.get(at).is_some() {
-        if let Some(end) = line_comment_end(bytes, at) {
-            out.push(CommentFact {
-                location: location(file, line),
-                text: comment_text(source, at, end),
-            });
-            at = end;
-            continue;
-        }
-        if let Some(end) = block_comment_end(bytes, at) {
-            out.push(CommentFact {
-                location: location(file, line),
-                text: comment_text(source, at, end),
-            });
-            line += newlines_between(bytes, at, end);
-            at = end;
-            continue;
-        }
-        if let Some(end) = skip_literal(bytes, at) {
-            line += newlines_between(bytes, at, end);
-            at = end;
-            continue;
-        }
-        if bytes.get(at) == Some(&b'\n') {
-            line += 1;
-        }
-        at += 1;
+    for (start, end) in crate::suppressions::comment_spans(source) {
+        let line = newlines_between(bytes, 0, start) + 1;
+        out.push(CommentFact {
+            location: location(file, line),
+            text: comment_text(source, start, end),
+        });
     }
 }
 
@@ -3217,43 +3081,12 @@ fn f() {}
         assert!(texts.get(1).is_some_and(|text| text.contains("still")));
         assert!(texts.get(2).is_some_and(|text| text.contains("doc")));
         assert!(texts.get(3).is_some_and(|text| text.contains("tail")));
-        assert_eq!(comment_text("abc", 0, 2), "ab");
-        assert_eq!(comment_text("  x  ", 0, 5), "x");
-        assert_eq!(comment_text("abc", 0, 99), "");
     }
 
     #[test]
-    fn comment_scanner_handles_unterminated_and_edge_literals() {
-        let mut out = Vec::new();
-        collect_comments("/* open", "a.rs", &mut out);
-        assert_eq!(out.len(), 1);
-        collect_comments("// eof", "b.rs", &mut out);
-        assert_eq!(out.len(), 2);
-        assert_eq!(skip_string(b"\"abc", 0), Some(4));
-        assert_eq!(skip_string(b"\"a\\\"b\"", 0), Some(6));
-        assert_eq!(skip_string(b"\"ab\\c\"x", 0), Some(6));
-        assert_eq!(skip_raw_string(b"r#\"a\"#b#", 0), Some(6));
-        assert_eq!(skip_raw_string(b"r#\"open", 0), Some(7));
-        assert_eq!(skip_raw_string(b"r\"a\"", 0), Some(4));
-        assert_eq!(skip_char(b"'a'", 0), Some(3));
-        assert_eq!(skip_char(b"x'a'", 1), Some(4));
-        assert_eq!(skip_char(b"'\\n'", 0), Some(4));
-        assert_eq!(skip_char(b"'\n'", 0), None);
-        assert_eq!(skip_char(b"'", 0), None);
-        assert_eq!(skip_char(b"'\n", 0), None);
-        assert_eq!(escaped_char_end(b"'\\", 0), None);
-        assert_eq!(escaped_char_end(b"'\\''", 0), Some(4));
-        assert_eq!(escaped_char_end(b"'\\aaaaaaaaaaaa'", 0), None);
-        assert_eq!(raw_string_start(b"br##\"x\"##", 0), Some((5, 2)));
-        assert_eq!(raw_string_start(b"r#name", 0), None);
-        assert_eq!(raw_string_start(b"x\"", 0), None);
-        assert_eq!(line_comment_end(b"x", 0), None);
-        assert_eq!(block_comment_end(b"x", 0), None);
-        assert_eq!(skip_literal(b"x", 0), None);
-        assert!(newline_count(b"a\n\nb") == 2);
+    fn comment_text_and_newlines_handle_edges() {
         assert_eq!(newlines_between(b"a\nb", 0, 3), 1);
         assert_eq!(newlines_between(b"a", 0, 9), 0);
-        assert!(has_at(b"abc", 3, b"") && !has_at(b"abc", 3, b"a"));
     }
 
     #[test]

@@ -64,6 +64,25 @@ fn more_source_bytes(i: usize, len: usize) -> bool {
     i < len
 }
 
+/// Source byte spans of every comment (line or block), skipping literals.
+pub(crate) fn comment_spans(src: &str) -> Vec<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut spans = Vec::new();
+    let mut skip_until = 0usize;
+    for at in 0..bytes.len() {
+        if at < skip_until {
+            continue;
+        }
+        if let Some(end) = scan_comment(bytes, at) {
+            spans.push((at, end));
+            skip_until = end;
+        } else if let Some(end) = scan_literal(bytes, at) {
+            skip_until = end;
+        }
+    }
+    spans
+}
+
 /// Remove comments and string/char/raw-string literals from Rust source.
 pub(crate) fn strip_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
