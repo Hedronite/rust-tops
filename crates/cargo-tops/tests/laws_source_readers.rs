@@ -1,5 +1,6 @@
-//! Table-driven met, unmet, guard and parse-error fixtures for the five
-//! source-backed law readers (H-04, H-08, H-14, H-15, H-20).
+//! Table-driven met, unmet, guard and parse-error fixtures for the ten
+//! source-backed law readers (H-04, H-08, H-11, H-12, H-14, H-15, H-17,
+//! H-19, H-20, H-48).
 //!
 //! Each fixture is a committed `cargo tops init --laws` repo judged through
 //! `cargo tops gate --only laws`, with stubbed Cargo and plugin tools. Reader
@@ -234,7 +235,10 @@ struct Case {
     expected_case: Option<&'static str>,
     files: Vec<(&'static str, &'static str)>,
     remove_lib: bool,
+    remove_workflows: bool,
+    gitlab: bool,
     read_contains: Option<&'static str>,
+    reason_code: Option<&'static str>,
 }
 
 fn checked(
@@ -254,7 +258,32 @@ fn checked(
         expected_case: Some(expected_case),
         files,
         remove_lib: false,
+        remove_workflows: false,
+        gitlab: false,
         read_contains: None,
+        reason_code: None,
+    }
+}
+
+fn not_evaluated(
+    name: &'static str,
+    class: &'static str,
+    law: &'static str,
+    files: Vec<(&'static str, &'static str)>,
+) -> Case {
+    Case {
+        name,
+        class,
+        law,
+        status: "not-evaluated",
+        verdict: None,
+        expected_case: None,
+        files,
+        remove_lib: false,
+        remove_workflows: false,
+        gitlab: false,
+        read_contains: None,
+        reason_code: Some("run_dependent"),
     }
 }
 
@@ -358,6 +387,65 @@ pub fn one() -> u8 {
     1
 }
 "#;
+
+const H11_DOCUMENTED: &str = "/// Docs.\npub struct Frame;\n";
+const H11_UNDOCUMENTED: &str = "pub struct Frame;\n";
+const H12_READ: &str = r#"pub struct Frame {
+    count: u8,
+}
+impl Frame {
+    pub fn new() -> Self {
+        Self { count: 0 }
+    }
+    pub fn get(&self) -> u8 {
+        self.count
+    }
+}
+"#;
+const H12_WRITE_ONLY: &str = r#"pub struct Frame {
+    count: u8,
+}
+impl Frame {
+    pub fn new() -> Self {
+        Self { count: 0 }
+    }
+}
+"#;
+const H12_DERIVED: &str = r#"#[derive(Debug)]
+pub struct Frame {
+    count: u8,
+}
+impl Frame {
+    pub fn new() -> Self {
+        Self { count: 0 }
+    }
+}
+"#;
+const H12_PUBLIC: &str = r#"pub struct Frame {
+    pub count: u8,
+}
+impl Frame {
+    pub fn new() -> Self {
+        Self { count: 0 }
+    }
+}
+"#;
+const H17_PLAIN: &str = "pub fn same(a: u8, b: u8) -> bool {\n    a == b\n}\n";
+const H17_CT_EQ: &str = "pub fn ct_eq(tag: u8, expected: u8) -> bool {\n    tag == expected\n}\n";
+const H17_TAG_EQ: &str = "pub fn check(tag: u8, expected: u8) -> bool {\n    tag == expected\n}\n";
+const H17_FIELD: &str = "pub struct Packet { pub auth_tag: u8, pub other: u8 }\npub fn differs(a: &Packet, other: u8) -> bool {\n    a.auth_tag != other\n}\n";
+const H17_TEST_ONLY: &str = "#[test]\nfn tag_test(tag: u8) -> bool {\n    tag == tag\n}\n";
+const H19_ZERO_LOCAL: &str =
+    "pub fn wipe() {\n    let mut secret = String::new();\n    secret.zeroize();\n}\n";
+const H19_ZERO_TYPE: &str =
+    "use zeroize::Zeroizing;\npub struct Creds {\n    password: Zeroizing<String>,\n}\n";
+const H19_PLAIN: &str = "pub struct Creds {\n    password: String,\n}\npub fn make() {\n    let api_key = String::new();\n    let _ = api_key;\n}\n";
+const H19_TOKEN: &str = "pub struct Lexer {\n    token: String,\n}\npub fn make() {\n    let token = String::new();\n    let _ = token;\n}\n";
+const H48_UNIX: &str = "#[cfg(unix)]\npub fn unix_only() {}\n";
+const H48_WINDOWS: &str = "#[cfg(windows)]\npub fn win_only() {}\n";
+const H48_NOT_TEST: &str = "#[cfg(not(unix))]\npub fn not_unix() {}\n#[cfg(test)]\nmod tests {\n    #[cfg(windows)]\n    pub fn test_only() {}\n}\n";
+const MACOS_WORKFLOW: &str = "name: macos\non: pull_request\njobs:\n  mac:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n";
+const WINDOWS_WORKFLOW: &str = "name: windows\non: pull_request\njobs:\n  win:\n    runs-on: windows-latest\n    steps:\n      - run: echo ok\n";
 
 #[expect(
     clippy::too_many_lines,
@@ -574,9 +662,245 @@ fn source_cases() -> Vec<Case> {
     );
     binary.remove_lib = true;
     cases.push(binary);
+    cases.push(checked(
+        "h11_documented_type_allow",
+        "library-core",
+        "contract_lives_near_its_owner",
+        "Allow",
+        "ContractNear",
+        vec![("src/lib.rs", H11_DOCUMENTED)],
+    ));
+    cases.push(checked(
+        "h11_adjacent_schema_allow",
+        "library-core",
+        "contract_lives_near_its_owner",
+        "Allow",
+        "ContractNear",
+        vec![
+            ("src/lib.rs", H11_UNDOCUMENTED),
+            ("schema/frame.json", "{}\n"),
+        ],
+    ));
+    cases.push(checked(
+        "h11_adjacent_docs_allow",
+        "library-core",
+        "contract_lives_near_its_owner",
+        "Allow",
+        "ContractNear",
+        vec![("src/lib.rs", H11_UNDOCUMENTED), ("docs/api.md", "# API\n")],
+    ));
+    let mut h11_bad = checked(
+        "h11_undocumented_type_refuse",
+        "library-core",
+        "contract_lives_near_its_owner",
+        "Refuse",
+        "ContractFar",
+        vec![("src/lib.rs", H11_UNDOCUMENTED)],
+    );
+    h11_bad.read_contains = Some("src/lib.rs:1");
+    cases.push(h11_bad);
+    cases.push(checked(
+        "h11_public_fn_only_allow",
+        "library-core",
+        "contract_lives_near_its_owner",
+        "Allow",
+        "ContractNear",
+        vec![("src/lib.rs", LIB_PLAIN)],
+    ));
+    cases.push(checked(
+        "h12_field_read_allow",
+        "library-core",
+        "no_write_only_state",
+        "Allow",
+        "FieldRead",
+        vec![("src/lib.rs", H12_READ)],
+    ));
+    cases.push(checked(
+        "h12_consumer_derive_allow",
+        "library-core",
+        "no_write_only_state",
+        "Allow",
+        "FieldRead",
+        vec![("src/lib.rs", H12_DERIVED)],
+    ));
+    cases.push(checked(
+        "h12_public_field_allow",
+        "library-core",
+        "no_write_only_state",
+        "Allow",
+        "FieldRead",
+        vec![("src/lib.rs", H12_PUBLIC)],
+    ));
+    let mut h12_ack = checked(
+        "h12_write_only_ack",
+        "library-core",
+        "no_write_only_state",
+        "Ack",
+        "WriteOnlyField",
+        vec![("src/lib.rs", H12_WRITE_ONLY)],
+    );
+    h12_ack.read_contains = Some("src/lib.rs:2");
+    cases.push(h12_ack);
+    cases.push(checked(
+        "h17_plain_equality_allow",
+        "library-core",
+        "constant_time_tag_cmp",
+        "Allow",
+        "TagConstantTime",
+        vec![("src/lib.rs", H17_PLAIN)],
+    ));
+    cases.push(checked(
+        "h17_constant_time_helper_allow",
+        "library-core",
+        "constant_time_tag_cmp",
+        "Allow",
+        "TagConstantTime",
+        vec![("src/lib.rs", H17_CT_EQ)],
+    ));
+    let mut h17_tag = checked(
+        "h17_tag_equality_refuse",
+        "library-core",
+        "constant_time_tag_cmp",
+        "Refuse",
+        "TagEqCmp",
+        vec![("src/lib.rs", H17_TAG_EQ)],
+    );
+    h17_tag.read_contains = Some("src/lib.rs:2");
+    cases.push(h17_tag);
+    let mut h17_field = checked(
+        "h17_auth_tag_field_refuse",
+        "library-core",
+        "constant_time_tag_cmp",
+        "Refuse",
+        "TagEqCmp",
+        vec![("src/lib.rs", H17_FIELD)],
+    );
+    h17_field.read_contains = Some("src/lib.rs:3");
+    cases.push(h17_field);
+    cases.push(checked(
+        "h17_test_tag_equality_allow",
+        "library-core",
+        "constant_time_tag_cmp",
+        "Allow",
+        "TagConstantTime",
+        vec![("src/lib.rs", LIB_PLAIN), ("tests/tag.rs", H17_TEST_ONLY)],
+    ));
+    cases.push(checked(
+        "h19_zeroize_local_allow",
+        "library-core",
+        "zeroize_confidential_buffers",
+        "Allow",
+        "BufferZeroized",
+        vec![("src/lib.rs", H19_ZERO_LOCAL)],
+    ));
+    cases.push(checked(
+        "h19_zeroizing_type_allow",
+        "library-core",
+        "zeroize_confidential_buffers",
+        "Allow",
+        "BufferZeroized",
+        vec![("src/lib.rs", H19_ZERO_TYPE)],
+    ));
+    let mut h19_bad = checked(
+        "h19_plain_confidential_refuse",
+        "library-core",
+        "zeroize_confidential_buffers",
+        "Refuse",
+        "BufferPlain",
+        vec![("src/lib.rs", H19_PLAIN)],
+    );
+    h19_bad.read_contains = Some("src/lib.rs:2");
+    cases.push(h19_bad);
+    cases.push(checked(
+        "h19_generic_token_allow",
+        "library-core",
+        "zeroize_confidential_buffers",
+        "Allow",
+        "BufferZeroized",
+        vec![("src/lib.rs", H19_TOKEN)],
+    ));
+    cases.push(checked(
+        "h48_no_cfg_targets_allow",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Allow",
+        "EveryTargetLane",
+        vec![("src/lib.rs", LIB_PLAIN)],
+    ));
+    cases.push(checked(
+        "h48_unix_with_both_lanes_allow",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Allow",
+        "EveryTargetLane",
+        vec![
+            ("src/lib.rs", H48_UNIX),
+            (".github/workflows/macos.yml", MACOS_WORKFLOW),
+        ],
+    ));
+    let mut h48_unix_bad = checked(
+        "h48_unix_missing_macos_refuse",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Refuse",
+        "LinuxOnlyCfg",
+        vec![("src/lib.rs", H48_UNIX)],
+    );
+    h48_unix_bad.read_contains = Some("rust-tops.yml");
+    cases.push(h48_unix_bad);
+    cases.push(checked(
+        "h48_windows_lane_allow",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Allow",
+        "EveryTargetLane",
+        vec![
+            ("src/lib.rs", H48_WINDOWS),
+            (".github/workflows/windows.yml", WINDOWS_WORKFLOW),
+        ],
+    ));
+    let mut h48_windows_bad = checked(
+        "h48_windows_missing_lane_refuse",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Refuse",
+        "LinuxOnlyCfg",
+        vec![("src/lib.rs", H48_WINDOWS)],
+    );
+    h48_windows_bad.read_contains = Some("rust-tops.yml");
+    cases.push(h48_windows_bad);
+    cases.push(checked(
+        "h48_not_and_test_cfg_allow",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        "Allow",
+        "EveryTargetLane",
+        vec![("src/lib.rs", H48_NOT_TEST)],
+    ));
+    let mut q10_absent = not_evaluated(
+        "h48_q10_absent_workflow_not_evaluated",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        vec![("src/lib.rs", H48_UNIX)],
+    );
+    q10_absent.remove_workflows = true;
+    cases.push(q10_absent);
+    let mut q10_gitlab = not_evaluated(
+        "h48_q10_non_gha_not_evaluated",
+        "library-core",
+        "every_cfg_target_has_a_lane",
+        vec![("src/lib.rs", H48_UNIX)],
+    );
+    q10_gitlab.remove_workflows = true;
+    q10_gitlab.gitlab = true;
+    cases.push(q10_gitlab);
     cases
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture runner applies setup, gate and row assertions"
+)]
 fn check_case(case: &Case) {
     let fixture = Fixture::new(case.name, case.class);
     edit_yaml(&fixture, |doc| {
@@ -587,6 +911,12 @@ fn check_case(case: &Case) {
     adopt(&fixture);
     if case.remove_lib {
         fs::remove_file(fixture.repo.join("src/lib.rs")).expect("remove lib");
+    }
+    if case.remove_workflows {
+        fs::remove_dir_all(fixture.repo.join(".github")).expect("remove workflows");
+    }
+    if case.gitlab {
+        write_file(&fixture, ".gitlab-ci.yml", "stages: [test]\n");
     }
     for (rel, text) in &case.files {
         write_file(&fixture, rel, text);
@@ -616,21 +946,56 @@ fn check_case(case: &Case) {
         let read = row.get("read").map(Value::to_string).unwrap_or_default();
         assert!(read.contains(needle), "{}: {row}\n{text}", case.name);
     }
+    if let Some(code) = case.reason_code {
+        assert_eq!(
+            row.get("reason_code").and_then(Value::as_str),
+            Some(code),
+            "{}: {row}\n{text}",
+            case.name
+        );
+    }
 }
 
 #[test]
-fn source_reader_fixtures_cover_all_five_laws() {
+fn source_reader_fixtures_cover_all_ten_laws() {
     let cases = source_cases();
-    assert!(cases.len() >= 15, "{} fixtures", cases.len());
+    assert!(cases.len() >= 30, "{} fixtures", cases.len());
     let min = |law_name: &str| cases.iter().filter(|case| case.law == law_name).count();
     for law_name in [
         "no_source_text_assertions",
         "no_unowned_hardening_todo",
+        "contract_lives_near_its_owner",
+        "no_write_only_state",
         "fuzz_untrusted_ingress",
         "roundtrip_property",
+        "constant_time_tag_cmp",
+        "zeroize_confidential_buffers",
         "pub_contract_doc_example",
+        "every_cfg_target_has_a_lane",
     ] {
         assert!(min(law_name) >= 3, "{law_name}");
+    }
+}
+
+#[test]
+fn joint_reader_tables_cover_all_25_implemented_laws() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = fs::read_to_string(root.join("laws/NAMES")).expect("NAMES");
+    let mut implemented = Vec::new();
+    for (index, name) in names.lines().enumerate() {
+        let toml = root.join(format!("laws/H-{:02}.toml", index + 1));
+        let text = fs::read_to_string(&toml).expect("law toml");
+        if !text.contains("reader = \"none\"") {
+            implemented.push(name.to_string());
+        }
+    }
+    assert_eq!(implemented.len(), 25);
+    let source: Vec<&str> = source_cases().iter().map(|case| case.law).collect();
+    let legacy_src = include_str!("laws_readers.rs");
+    for name in implemented {
+        let covered =
+            source.contains(&name.as_str()) || legacy_src.contains(&format!("\"{name}\""));
+        assert!(covered, "reader law without fixture: {name}");
     }
 }
 
@@ -674,9 +1039,36 @@ source_chunks! {
     source_reader_fixtures_19 = 18,
     source_reader_fixtures_20 = 19,
     source_reader_fixtures_21 = 20,
+    source_reader_fixtures_22 = 21,
+    source_reader_fixtures_23 = 22,
+    source_reader_fixtures_24 = 23,
+    source_reader_fixtures_25 = 24,
+    source_reader_fixtures_26 = 25,
+    source_reader_fixtures_27 = 26,
+    source_reader_fixtures_28 = 27,
+    source_reader_fixtures_29 = 28,
+    source_reader_fixtures_30 = 29,
+    source_reader_fixtures_31 = 30,
+    source_reader_fixtures_32 = 31,
+    source_reader_fixtures_33 = 32,
+    source_reader_fixtures_34 = 33,
+    source_reader_fixtures_35 = 34,
+    source_reader_fixtures_36 = 35,
+    source_reader_fixtures_37 = 36,
+    source_reader_fixtures_38 = 37,
+    source_reader_fixtures_39 = 38,
+    source_reader_fixtures_40 = 39,
+    source_reader_fixtures_41 = 40,
+    source_reader_fixtures_42 = 41,
+    source_reader_fixtures_43 = 42,
+    source_reader_fixtures_44 = 43,
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one parse-error fixture asserts all ten source readers"
+)]
 fn parse_error_is_not_evaluated_for_every_source_law() {
     let fixture = Fixture::new("parse-error", "library-core");
     edit_yaml(&fixture, |doc| {
@@ -691,9 +1083,14 @@ fn parse_error_is_not_evaluated_for_every_source_law() {
     for law_name in [
         "no_source_text_assertions",
         "no_unowned_hardening_todo",
+        "contract_lives_near_its_owner",
+        "no_write_only_state",
         "fuzz_untrusted_ingress",
         "roundtrip_property",
+        "constant_time_tag_cmp",
+        "zeroize_confidential_buffers",
         "pub_contract_doc_example",
+        "every_cfg_target_has_a_lane",
     ] {
         let row = law(&parsed, law_name);
         assert_eq!(
@@ -705,7 +1102,7 @@ fn parse_error_is_not_evaluated_for_every_source_law() {
         assert_eq!(row.get("case"), Some(&Value::Null), "{law_name}");
         assert_eq!(
             row.get("reason_code").and_then(Value::as_str),
-            Some("run_dependent"),
+            Some("source_unparseable"),
             "{law_name}"
         );
         let reason = row.get("reason").and_then(Value::as_str).unwrap_or("");
@@ -731,9 +1128,14 @@ fn empty_source_is_not_evaluated_for_every_source_law() {
     for law_name in [
         "no_source_text_assertions",
         "no_unowned_hardening_todo",
+        "contract_lives_near_its_owner",
+        "no_write_only_state",
         "fuzz_untrusted_ingress",
         "roundtrip_property",
+        "constant_time_tag_cmp",
+        "zeroize_confidential_buffers",
         "pub_contract_doc_example",
+        "every_cfg_target_has_a_lane",
     ] {
         let row = law(&parsed, law_name);
         assert_eq!(

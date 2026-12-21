@@ -16,6 +16,8 @@
 //! `notes.schema` moved to `1.7.0`.
 //! Re-recorded for protocol 1.8.0: `protocol.version`, the adoption record,
 //! the agent file's title and the lock's `notes.schema` moved to `1.8.0`.
+//! Re-recorded for protocol 1.9.0: `protocol.version`, the adoption record,
+//! the agent file's title and the lock's `notes.schema` moved to `1.9.0`.
 //!
 //! Re-recorded for protocol 1.5.0 (G3): `rust-tops.yaml` sets `enforce: ratchet`
 //! and `protocol.version: "1.5.0"`, `rust-tops.lock` `notes.schema = "1.5.0"`,

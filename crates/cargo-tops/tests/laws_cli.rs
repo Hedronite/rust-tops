@@ -131,8 +131,8 @@ fn the_53_law_files_match_names_severity_and_reader_presence() {
             "template copy H-{index:02}"
         );
     }
-    assert_eq!(with_reader, 20);
-    assert_eq!(names.len() - with_reader, 33);
+    assert_eq!(with_reader, 25);
+    assert_eq!(names.len() - with_reader, 28);
 }
 
 fn required_names(text: &str) -> Vec<String> {

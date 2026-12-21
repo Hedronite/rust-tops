@@ -43,7 +43,7 @@ use cli::{BaselineArgs, Cli, Commands, InitArgs, ProjectCommand};
 use config::TopsConfig;
 
 /// The protocol version this build implements.
-const PROTOCOL_VERSION: &str = "1.8.0";
+const PROTOCOL_VERSION: &str = "1.9.0";
 
 /// What `init --skills` says about the Nushell runtime it depends on.
 const SKILLS_NOTE: &str =
@@ -358,13 +358,13 @@ mod tests {
         let pkg = env!("CARGO_PKG_VERSION");
         assert_eq!(
             version_text(None),
-            format!("cargo-tops {pkg}\nprotocol 1.8.0\ntool pins: none (no ./rust-tops.lock)\n")
+            format!("cargo-tops {pkg}\nprotocol 1.9.0\ntool pins: none (no ./rust-tops.lock)\n")
         );
         let lock = "[tools]\nrustc = \"1.99.1\"\n[notes]\nx = \"y\"\n";
         assert_eq!(
             version_text(Some(lock)),
             format!(
-                "cargo-tops {pkg}\nprotocol 1.8.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
+                "cargo-tops {pkg}\nprotocol 1.9.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
             )
         );
         assert!(version_text(Some("[tools\n")).contains("is not valid TOML"));

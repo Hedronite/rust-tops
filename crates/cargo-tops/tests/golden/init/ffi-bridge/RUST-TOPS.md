@@ -9,7 +9,7 @@ This repository adopts the Rust-TOPS protocol from
 
 | Item | Value |
 | --- | --- |
-| Protocol version | `1.8.0` |
+| Protocol version | `1.9.0` |
 | Spec | <https://github.com/Hedronite/rust-tops/blob/v0.9.0/PROTOCOL.md> |
 | cargo-tops | 0.9.0 (`cargo install cargo-tops --version 0.9.0 --locked`) |
 

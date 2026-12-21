@@ -1,10 +1,10 @@
-# Example instance of Rust-TOPS 1.8.0
+# Example instance of Rust-TOPS 1.9.0
 # Copy to the crate root as rust-tops.yaml and edit class / hot_paths / exemptions.
 # Validate against ../schema/rust-tops.schema.json
 
 protocol:
   id: rust-tops
-  version: "1.8.0"
+  version: "1.9.0"
   spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.9.0/PROTOCOL.md"
   adopted: "2026-09-24"
 

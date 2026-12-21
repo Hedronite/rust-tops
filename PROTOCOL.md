@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.8.0  
+**Version:** 1.9.0  
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -26,6 +26,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.7.0:** the mutation layer runs `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and needs both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds optional `gates.mutation.pr_budget_seconds` (default 600 seconds); the gate records `mutation_budget` in `report.json` and prints an advisory summary line on overrun without failing (§8.7). The gate-report schema adds the optional `mutation_budget` object. No default threshold and no part of the CRAP formula changed.
 
 > **1.8.0:** required-law honesty (`X3`): in an instance that declares `protocol.version` 1.8.0 or later, a law in its class's `required_laws` set that comes back `not-evaluated` fails the `laws` layer, names itself in the problems (`laws: required law <name> is not-evaluated (<reason>)`), and sets `cases.json` `passed: false`. The command readers match actual shell segments rather than job labels, so a job id like `miri` running `echo ok` no longer satisfies a law; only GitHub Actions workflows are read (`Q10`), and workflow laws are `not-evaluated` on other or absent CI. `cases.json` and `report.json` add the optional `required` boolean on every `laws` row, and `schema/gate-report.schema.json` accepts it. An instance that declares 1.7.0 or earlier keeps the legacy pass rule. No default threshold and no part of the CRAP formula changed.
+
+> **1.9.0:** the first ten source-backed law readers (`Reader::Source`) inspect production Rust source parsed with `syn`: `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`. A source snapshot that cannot be parsed is `not-evaluated` with `reason_code` `"source_unparseable"`; an empty crate scope stays `"run_dependent"`. `H-12` is soft (`Ack`), and `H-48` follows `Q10` when GitHub Actions workflows are absent or another CI system is present. The kit evaluates 23 laws with zero `Refuse`; no schema key, default threshold or part of the CRAP formula changed.
 
 ## 0. Purpose
 
@@ -242,6 +244,8 @@ A law is a verdict function over a small case type: it answers each case with `A
 3. **Outcome.** The layer fails when any evaluated law is `Refuse`, and the problem line names every law that refused. An `Ack` is recorded and never fails. A `not-evaluated` law is reported and not judged, so a run with no evaluated `Refuse` passes the layer. Since 1.8.0 (`X3`), an instance that declares `protocol.version` `1.8.0` or later applies the class's `required_laws` set (the ten static laws in the bundled profiles): a required law that is `not-evaluated` also fails the layer and adds one problem line, `laws: required law <name> is not-evaluated (<reason>)`, and `cases.json` records `passed: false`. A non-required `not-evaluated` law is reported only. An instance that declares `1.7.0` or earlier keeps the legacy rule above.
 
 An instance that declares `1.8.0` also reads only GitHub Actions workflows (`Q10`): when `.github/workflows` holds no parsed workflow, whether another CI system is present (`.gitlab-ci.yml`, `.github/workflows` absent) or there is no CI, workflow-dependent readers return `not-evaluated` rather than `Allow` or a misleading `Refuse`. Under `X3` a required workflow law therefore reports `not-evaluated` and fails the layer; an adopter on another CI runs with `laws` off until a CI adapter exists.
+
+Since 1.9.0, `Reader::Source` reads production Rust source facts (public items, comments, struct field reads and writes, expression comparisons, confidential buffer names, positive `cfg` target predicates and property tests) for ten laws: `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`. A file that fails to parse yields `not-evaluated` with `reason_code` `"source_unparseable"`; an empty crate scope keeps `"run_dependent"`. No source reader returns `Allow` from an unreadable or empty snapshot.
 
 No law may claim to see author intent. `evidence_not_self_served` stays `not-evaluated` until a written pattern exists for it.
 
@@ -1361,7 +1365,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `1.8.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `1.9.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1378,6 +1382,8 @@ This spec is `1.8.0`. Additive layers bump minor. Changing a default threshold o
 1.7.0 runs the mutation layer through `cargo-mutants --test-tool nextest` (nextest `[profile.default]`, doctests skipped) and requires both `cargo-mutants` and `cargo-nextest` (§8.3, §14.5). The schema adds the optional `gates.mutation.pr_budget_seconds` (default 600 seconds, minimum 1); the gate times the mutation layer, records the optional `mutation_budget` object in `report.json`, and prints an advisory summary line on overrun without failing (§8.7). `.cargo/mutants.toml` sets `test_tool = "nextest"`, and the drop-in job template `jobs/mutants-nightly.yml` shards full mutation runs across four nightly shards. A 1.6.0 instance validates and gates unchanged. No default threshold and no part of the CRAP formula changed.
 
 1.8.0 adds `X3` required-law honesty (§3.1) and the command-matching fact readers with the GitHub Actions-only `Q10` probe. An instance that declares 1.8.0 fails the `laws` layer when any law in its class's `required_laws` set is `not-evaluated`, and its `cases.json` and `report.json` `laws` rows carry the optional `required` boolean; `schema/gate-report.schema.json` accepts that property. The command readers inspect parsed shell segments instead of job ids or names, and workflow-dependent readers return `not-evaluated` outside GitHub Actions rather than a false pass or refusal. An instance that declares 1.7.0 or earlier keeps the legacy laws outcome and omits `required`; no instance schema key is added and no default threshold or part of the CRAP formula changed.
+
+1.9.0 adds the first ten source-backed law readers under `Reader::Source` (§3.1): `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`, with `H-11` contracts near their owner, `H-12` write-only state (soft `Ack`), `H-17` ordinary equality on auth tags, `H-19` zeroization of confidential buffers (excluding generic `token`), and `H-48` positive `cfg` target lanes with `Q10`. A source snapshot that fails to parse reports `reason_code` `"source_unparseable"`; empty production source keeps `"run_dependent"`. No schema key is added and no default threshold or part of the CRAP formula changed.
 
 ---
 

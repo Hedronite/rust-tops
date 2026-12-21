@@ -37,10 +37,10 @@ by `cargo run -p xtask -- sync` so `cargo publish` packages them.
 `cargo tops init` writes the `laws` layer into `rust-tops.yaml` with
 `enabled: false`, `tier: 0` and `runner: cargo-tops`, and `cargo tops init
 --laws` writes it enabled. Neither writes a law file. When the layer is on, `cargo tops gate`
-reads a fact for each law that has a reader (fifteen do), picks a case, and takes
-its verdict from the embedded table. Nothing is installed or fetched. The other
-thirty-eight are `not-evaluated`, and so is one of the fifteen with nothing to
-read on that run; `not-evaluated` is never a pass. Every refusal is named, and
+reads a fact for each law that has a reader (twenty-five do), picks a case, and
+takes its verdict from the embedded table. Nothing is installed or fetched. The
+other twenty-eight are `not-evaluated`, and so is one of the twenty-five with
+nothing to read on that run; `not-evaluated` is never a pass. Every refusal is named, and
 the rows are written to `cases.json` under the target directory's `rust-tops/`
 folder.
 
