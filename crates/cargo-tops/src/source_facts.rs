@@ -998,7 +998,8 @@ mod tests {
         let g = || -> i32 {
             match 1 {
                 0 => 0,
-                _ => 1,
+                1 => 1,
+                _ => 2,
             }
         };
         g()
@@ -1055,6 +1056,9 @@ impl Other {
 trait Hidden {
     fn hidden(&self) { let c = || { if true { } }; }
 }
+mod helper {
+    fn in_module() { let c = || { if true { } }; }
+}
 "#;
 
     #[test]
@@ -1073,15 +1077,17 @@ trait Hidden {
         let run = loc("src/lib.rs", CLOSURE_SRC, "fn run(&self)");
         let defaulted = loc("src/lib.rs", CLOSURE_SRC, "fn defaulted(&self)");
         let work = loc("src/lib.rs", CLOSURE_SRC, "fn work(&self) { let c");
+        let in_module = loc("src/lib.rs", CLOSURE_SRC, "fn in_module()");
         assert_eq!(
             got,
             vec![
-                (outer.as_str(), "outer", 3),
+                (outer.as_str(), "outer", 4),
                 (loops.as_str(), "loops", 5),
                 (feature.as_str(), "feature_fn", 1),
                 (run.as_str(), "Thing::run", 1),
                 (defaulted.as_str(), "Worker::defaulted", 1),
                 (work.as_str(), "work", 1),
+                (in_module.as_str(), "in_module", 1),
             ]
         );
         assert!(!facts.closures.iter().any(|c| c.function == "with_nested"));
