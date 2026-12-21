@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.9.0  
+**Version:** 1.10.0  
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -28,6 +28,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.8.0:** required-law honesty (`X3`): in an instance that declares `protocol.version` 1.8.0 or later, a law in its class's `required_laws` set that comes back `not-evaluated` fails the `laws` layer, names itself in the problems (`laws: required law <name> is not-evaluated (<reason>)`), and sets `cases.json` `passed: false`. The command readers match actual shell segments rather than job labels, so a job id like `miri` running `echo ok` no longer satisfies a law; only GitHub Actions workflows are read (`Q10`), and workflow laws are `not-evaluated` on other or absent CI. `cases.json` and `report.json` add the optional `required` boolean on every `laws` row, and `schema/gate-report.schema.json` accepts it. An instance that declares 1.7.0 or earlier keeps the legacy pass rule. No default threshold and no part of the CRAP formula changed.
 
 > **1.9.0:** the first ten source-backed law readers (`Reader::Source`) inspect production Rust source parsed with `syn`: `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`. A source snapshot that cannot be parsed is `not-evaluated` with `reason_code` `"source_unparseable"`; an empty crate scope stays `"run_dependent"`. `H-12` is soft (`Ack`), and `H-48` follows `Q10` when GitHub Actions workflows are absent or another CI system is present. The kit evaluates 23 laws with zero `Refuse`; no schema key, default threshold or part of the CRAP formula changed.
+
+> **1.10.0:** adds optional `gates.coverage.patch_line_min_pct` (§7.6): a floor on changed executable lines from the committed `HEAD` diff against the merge base (`git diff --find-renames --unified=0`) intersected with the coverage run's LCOV. Missing or unresolved bases, missing LCOV records for changed files, malformed diff or LCOV input fail the `coverage` layer closed; an empty diff or zero executable changed lines passes with `status: "empty"`. The schema adds the optional key; Baseline v2, existing thresholds and the CRAP formula are unchanged.
 
 ## 0. Purpose
 
@@ -568,6 +570,29 @@ The floors judge only the instance's crate. Its root is the directory of the pac
 The gate fails when the crate's line or region total over its production files is below `line_min_pct` or `region_min_pct`, and lists every production file below `per_file_line_min_pct` that no live `coverage` exemption names. A floor that is absent or `null` is not judged. A floor is met at exactly its value. A report that holds none of the crate's production files fails, because its floors cannot be judged.
 
 Since 1.5.0, `enforce` selects whether the debt ledger (§16.1) may excuse a missed floor (§2.3). Under `hard`, and when `enforce` is omitted, it may not. Under `ratchet`, a crate line total, crate region total or production file below its floor passes when the ledger holds it and the current percent is at least the recorded value minus 0.01. A floor that is absent or `null` is still not judged. Under a live `advisory` the judgment is the same where there is a ledger, and a missed floor or a drop is reported and does not change the exit code.
+
+### 7.6 Patch coverage on changed lines (since 1.10.0)
+
+`gates.coverage.patch_line_min_pct` is an optional number from 0 to 100. It is not derived from `line_min_pct` and is omitted by default, so an existing 1.9.0 instance validates and gates as before. When it is set, the coverage layer plans a patch-diff step after the coverage commands:
+
+```bash
+git -c core.quotePath=false diff --find-renames --unified=0 --no-color \
+  --no-ext-diff "$(git merge-base "$BASE" HEAD)" HEAD > <report>/patch.diff
+```
+
+`$BASE` comes from `--base`, then `gates.base_ref`, then `origin/HEAD`, as for mutation (§8.3). Patch coverage measures committed `HEAD` against the merge base, not uncommitted working-tree edits. Whenever the patch floor is set, a missing base (even outside CI), an unresolved `--base` or `gates.base_ref`, or a failed `git merge-base`/`git diff` fails the `coverage` layer naming the sources tried and `--base` (and `fetch-depth: 0` under CI or a shallow clone). It is never a silent pass.
+
+The diff parser reads `+++ b/<path>`, skips `/dev/null`, decodes git C-quoted paths and rename headers, and counts added lines in each `--unified=0` hunk (handling omitted counts, `,0`, multiple hunks, context, `\ No newline at end of file`, binary and mode-only entries; deleted files contribute no new lines). LCOV reading keeps `SF:` / `DA:<line>,<hits>[,<checksum>]` / `end_of_record`, merges duplicate records (a line is covered when any hit is positive), ignores `TN:`, `FN:`, `FNDA:`, `BRDA:`, `LF:`, `LH:`, `BRF:`, `BRH:`, `FNF:` and `FNH:`, and fails closed on malformed `SF:`/`DA:` lines or a record without `end_of_record`.
+
+Both diff paths and LCOV `SF:` paths pass through the same production scope as the other floors (`Scope::production`), so `tests/**`, `benches/**`, `examples/**` and `gates.coverage.exclude_globs` are excluded before lookup. A live `layer: coverage` file or glob exemption (`Exemption::covers(rel, None)`) skips that file's patch lines; expired exemptions still fail globally (§19). For every in-scope changed production `.rs` file, changed lines are intersected with the LCOV `DA` lines (non-executable comments, blanks and declarations are ignored). If a changed production file is absent from `lcov.info`, the layer fails closed and names the file (never silently skipping uncompiled or untested code). A file's patch percent is `covered * 100.0 / total`, and a floor is met at `>= floor - 0.01`, matching §7.5. An empty diff, a pure rename, excluded-only changes, or comment-only changes yield `changed_lines: 0` and pass the patch part with `status: "empty"`; the crate and per-file coverage floors are still judged normally.
+
+The patch floor binds in full under `enforce: hard` (and omitted `enforce`) and `enforce: ratchet`: changed lines are new code, and Baseline v2 has no patch fields and forbids line numbers (§16.1). Under a live `enforce: advisory`, the same problems and `judged.patch` fields are recorded and the existing advisory masking applies (`ok: false`, `enforced: false`, exit 0); an expired advisory still fails. Each failing file emits one problem line with missed `path:line` values sorted lexicographically:
+
+```text
+coverage: <rel> patch coverage <X.XX>% (<cov> of <tot> changed lines) is below gates.coverage.patch_line_min_pct <floor>; missed <path:line>, ...
+```
+
+The same line appears in stdout and `report.json` `problems`. `layers[coverage].judged.patch` holds `{ floor, changed_lines, covered_lines, pct, missed, base, base_source, status }` with `status` one of `judged`, `empty` or `not-evaluated` and `missed` a sorted list of repo-relative `path:line` strings.
 
 ---
 
@@ -1365,7 +1390,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `1.9.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `1.10.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1384,6 +1409,8 @@ This spec is `1.9.0`. Additive layers bump minor. Changing a default threshold o
 1.8.0 adds `X3` required-law honesty (§3.1) and the command-matching fact readers with the GitHub Actions-only `Q10` probe. An instance that declares 1.8.0 fails the `laws` layer when any law in its class's `required_laws` set is `not-evaluated`, and its `cases.json` and `report.json` `laws` rows carry the optional `required` boolean; `schema/gate-report.schema.json` accepts that property. The command readers inspect parsed shell segments instead of job ids or names, and workflow-dependent readers return `not-evaluated` outside GitHub Actions rather than a false pass or refusal. An instance that declares 1.7.0 or earlier keeps the legacy laws outcome and omits `required`; no instance schema key is added and no default threshold or part of the CRAP formula changed.
 
 1.9.0 adds the first ten source-backed law readers under `Reader::Source` (§3.1): `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`, with `H-11` contracts near their owner, `H-12` write-only state (soft `Ack`), `H-17` ordinary equality on auth tags, `H-19` zeroization of confidential buffers (excluding generic `token`), and `H-48` positive `cfg` target lanes with `Q10`. A source snapshot that fails to parse reports `reason_code` `"source_unparseable"`; empty production source keeps `"run_dependent"`. No schema key is added and no default threshold or part of the CRAP formula changed.
+
+1.10.0 adds optional `gates.coverage.patch_line_min_pct` and patch coverage on changed executable lines (§7.6) with a pure diff/LCOV engine, fail-closed missing base and LCOV behavior, structured `layers[coverage].judged.patch` in `report.json`, and named `path:line` failure lines. The schema adds the optional key; `gates.coverage` floors and the 8 profiles are unchanged, Baseline v2 and `schema/baseline.schema.json` gain no fields, and no default threshold or part of the CRAP formula changed.
 
 ---
 

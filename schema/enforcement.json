@@ -149,6 +149,11 @@
       "reader": "crates/cargo-tops/src/floors.rs",
       "via": "gate"
     },
+    "/gates/coverage/patch_line_min_pct": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/floors.rs",
+      "via": "gate"
+    },
     "/gates/coverage/exclude_globs": {
       "class": "judged",
       "reader": "crates/cargo-tops/src/floors.rs",

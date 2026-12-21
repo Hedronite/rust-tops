@@ -59,6 +59,7 @@ pub(crate) fn floors_set(gate: &CoverageGate) -> bool {
         gate.line_min_pct,
         gate.region_min_pct,
         gate.per_file_line_min_pct,
+        gate.patch_line_min_pct,
     ]
     .iter()
     .any(Option::is_some)
@@ -622,6 +623,7 @@ mod tests {
             region_min_pct: region,
             per_file_line_min_pct: per_file,
             exclude_globs: None,
+            patch_line_min_pct: None,
         }
     }
 

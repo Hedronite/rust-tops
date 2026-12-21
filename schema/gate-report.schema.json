@@ -140,9 +140,36 @@
           },
           "detail": { "type": "string" },
           "judged": {
-            "description": "The floors and the measured values the layer was judged on.",
+            "description": "The floors and the measured values the layer was judged on. The coverage row may carry `patch`: {floor, changed_lines, covered_lines, pct, missed, base, base_source, status} (PROTOCOL.md section 7.6).",
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+              "patch": {
+                "description": "Changed-line patch coverage numbers from the merge-base diff and LCOV.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "floor",
+                  "changed_lines",
+                  "covered_lines",
+                  "pct",
+                  "missed",
+                  "base",
+                  "base_source",
+                  "status"
+                ],
+                "properties": {
+                  "floor": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "changed_lines": { "type": "integer", "minimum": 0 },
+                  "covered_lines": { "type": "integer", "minimum": 0 },
+                  "pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+                  "missed": { "type": "array", "items": { "type": "string" } },
+                  "base": { "type": ["string", "null"] },
+                  "base_source": { "type": ["string", "null"] },
+                  "status": { "type": "string", "enum": ["judged", "empty", "not-evaluated"] }
+                }
+              }
+            }
           }
         }
       }

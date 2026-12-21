@@ -1717,6 +1717,7 @@ mod tests {
             only: Vec::new(),
             laws_on: false,
             report: PathBuf::from("/tmp/rust-tops"),
+            base: crate::steps::Base::unused(),
             tests: TestCommands {
                 coverage_in_range: false,
                 coverage: Vec::new(),

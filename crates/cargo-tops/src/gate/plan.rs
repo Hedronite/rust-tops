@@ -246,6 +246,10 @@ pub(crate) fn plan_for(
 ) -> Option<Plan> {
     if layer.id == "mutation" {
         Some(Plan::Mutation(MutationPlan::new(report, base.clone())))
+    } else if layer.id == "coverage" && cfg.gates.coverage.patch_line_min_pct.is_some() {
+        Some(Plan::Chains(vec![steps::coverage_steps_with_patch(
+            report, base,
+        )]))
     } else {
         tool_plan(layer, report, filters, dir, cfg)
     }
@@ -347,6 +351,8 @@ pub(crate) struct GatePlan<'a> {
     /// The coverage LCOV, CRAP report, mutation diff, laws report and
     /// `report.json` live here, as an absolute path.
     pub(crate) report: PathBuf,
+    /// The base the mutation or patch diff starts from.
+    pub(crate) base: Base,
     pub(crate) tests: TestCommands,
     /// The name prefixes of `property` and `acceptance`.
     pub(crate) filters: Filters,
@@ -523,9 +529,18 @@ fn report_dir(dir: &Path) -> Result<PathBuf, Fault> {
     Ok(report)
 }
 
-/// The mutation base, looked up only when a mutation layer is in range.
-fn base_for(enabled: &[&config::Layer], dir: &Path, flag: Option<&str>, key: Option<&str>) -> Base {
-    if enabled.iter().any(|layer| layer.id == "mutation") {
+/// The diff base, looked up when a mutation layer is in range or a patch
+/// floor is configured.
+fn base_for(
+    enabled: &[&config::Layer],
+    dir: &Path,
+    flag: Option<&str>,
+    key: Option<&str>,
+    cfg: &TopsConfig,
+) -> Base {
+    if cfg.gates.coverage.patch_line_min_pct.is_some()
+        || enabled.iter().any(|layer| layer.id == "mutation")
+    {
         steps::resolve_base(dir, flag, key)
     } else {
         Base::unused()
@@ -610,7 +625,7 @@ pub(crate) fn build<'a>(
     let report = report_dir(dir)?;
     let filters = Filters::of(&cfg.gates);
     let tests = TestCommands::new(&enabled, dir, cfg, &report, &filters);
-    let base = base_for(&enabled, dir, base_flag, cfg.gates.base_ref.as_deref());
+    let base = base_for(&enabled, dir, base_flag, cfg.gates.base_ref.as_deref(), cfg);
     let units = units_of(&enabled, dir, cfg, &tests, &report, &base, &filters);
     let (pins, pin_warnings) = pins_of_units(dir, &units)?;
     Ok(GatePlan {
@@ -625,6 +640,7 @@ pub(crate) fn build<'a>(
         units,
         enabled,
         report,
+        base,
         tests,
         filters,
         pins,
@@ -654,6 +670,10 @@ mod tests {
         .expect("layer")
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture config lists every gate field"
+    )]
     fn ratchet_cfg() -> crate::config::TopsConfig {
         crate::config::TopsConfig {
             protocol: crate::config::Protocol {
@@ -675,6 +695,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: crate::config::CrapGate {
                     threshold_agent: None,
@@ -744,19 +765,25 @@ mod tests {
             name: "HEAD".to_string(),
         };
         assert_eq!(
-            base_for(&[&mutation], &scratch.0, Some("HEAD"), None),
+            base_for(&[&mutation], &scratch.0, Some("HEAD"), None, &ratchet_cfg()),
             found
         );
         assert_eq!(
-            base_for(&[&unit, &mutation], &scratch.0, Some("HEAD"), None),
+            base_for(
+                &[&unit, &mutation],
+                &scratch.0,
+                Some("HEAD"),
+                None,
+                &ratchet_cfg()
+            ),
             found
         );
         assert_eq!(
-            base_for(&[&unit], &scratch.0, Some("HEAD"), None),
+            base_for(&[&unit], &scratch.0, Some("HEAD"), None, &ratchet_cfg()),
             Base::unused()
         );
         assert_eq!(
-            base_for(&[], &scratch.0, Some("HEAD"), None),
+            base_for(&[], &scratch.0, Some("HEAD"), None, &ratchet_cfg()),
             Base::unused()
         );
     }
@@ -801,6 +828,7 @@ mod tests {
                             region_min_pct: None,
                             per_file_line_min_pct: None,
                             exclude_globs: None,
+                            patch_line_min_pct: None,
                         },
                         crap: crate::config::CrapGate {
                             threshold_agent: None,
@@ -943,6 +971,7 @@ density: {}
             only: Vec::new(),
             laws_on: false,
             report: PathBuf::new(),
+            base: Base::unused(),
             tests: TestCommands {
                 coverage_in_range: false,
                 coverage: Vec::new(),

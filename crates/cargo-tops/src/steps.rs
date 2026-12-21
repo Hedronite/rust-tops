@@ -19,6 +19,8 @@ use std::process::{Command, Stdio};
 
 const DIFF_NAME: &str = "rust-tops.diff";
 
+/// The patch coverage diff, under the gate's artifact directory.
+pub(crate) const PATCH_DIFF: &str = "patch.diff";
 /// The coverage layer's LCOV, under the gate's artifact directory.
 pub(crate) const LCOV: &str = "lcov.info";
 /// The coverage layer's per-file summary (`llvm.coverage.json.export`),
@@ -244,19 +246,52 @@ pub(crate) fn coverage_steps(dir: &Path) -> Vec<Step> {
     ]
 }
 
-/// Removes [`LCOV`], [`SUMMARY`] and [`CRAP`] under `dir`, so that no layer,
-/// floor or law reads a coverage file its own run did not write. One that is
-/// not there is already removed.
+/// Coverage steps plus the patch diff step when a patch floor is configured.
+/// A missing or unresolved base writes an empty diff; the judge names the
+/// base fault and fails the coverage layer.
+#[must_use]
+pub(crate) fn coverage_steps_with_patch(dir: &Path, base: &Base) -> Vec<Step> {
+    let mut steps = coverage_steps(dir);
+    let diff_path = dir.join(PATCH_DIFF);
+    let from = match base {
+        Base::Found { name, .. } => Some(name.as_str()),
+        Base::Unresolved { .. } | Base::Missing { .. } => None,
+    };
+    let script = patch_diff_script(dir, &diff_path, from);
+    steps.push(Step::command(["sh", "-c", script.as_str()]));
+    steps
+}
+
+/// The committed `HEAD` diff from the merge base, with renames and no
+/// context. With no base the file is empty and the judge fails closed.
+fn patch_diff_script(report_dir: &Path, diff_path: &Path, base: Option<&str>) -> String {
+    let dir = shell_quote(&report_dir.display().to_string());
+    let file = shell_quote(&diff_path.display().to_string());
+    let Some(name) = base else {
+        return format!("mkdir -p {dir} && : > {file}");
+    };
+    format!(
+        "mkdir -p {dir} && git rev-parse --verify --quiet HEAD >/dev/null &&          base=\"$(git merge-base {} HEAD)\" &&          git -c core.quotePath=false diff --find-renames --unified=0 --no-color          --no-ext-diff \"$base\" HEAD > {file} || {{ \
+         echo 'coverage: patch diff failed; pass `--base <ref>` and use `fetch-depth: 0` in CI or a shallow clone' >&2; exit 1; }}",
+        shell_quote(name)
+    )
+}
+
+/// Removes [`PATCH_DIFF`], [`LCOV`], [`SUMMARY`] and [`CRAP`] under `dir`,
+/// so that no layer, floor or law reads a coverage file its own run did not
+/// write. One that is not there is already removed.
 pub(crate) fn clear_coverage(dir: &Path) -> anyhow::Result<()> {
-    [LCOV, SUMMARY, CRAP].iter().try_for_each(|name| {
-        let path = dir.join(name);
-        match fs::remove_file(&path) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Err(anyhow::Error::new(err).context(format!("remove {}", path.display())))
+    [PATCH_DIFF, LCOV, SUMMARY, CRAP]
+        .iter()
+        .try_for_each(|name| {
+            let path = dir.join(name);
+            match fs::remove_file(&path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    Err(anyhow::Error::new(err).context(format!("remove {}", path.display())))
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
-        }
-    })
+        })
 }
 
 /// `test -s` is true when the path exists and its size is greater than zero.

@@ -1,10 +1,10 @@
-# Rust-TOPS 1.9.0 instance for this repository (cargo-tops, binary-cli).
+# Rust-TOPS 1.10.0 instance for this repository (cargo-tops, binary-cli).
 # Adopters start from `cargo tops init`, not from this file.
 # Validate against schema/rust-tops.schema.json
 
 protocol:
   id: rust-tops
-  version: "1.9.0"
+  version: "1.10.0"
   spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.10.0/PROTOCOL.md"
   adopted: "2026-09-25"
 
@@ -72,6 +72,7 @@ gates:
     region_min_pct: 75
     branch_min_pct: null
     per_file_line_min_pct: 90
+    patch_line_min_pct: 90
     exclude_globs:
       - tests/**
       - benches/**

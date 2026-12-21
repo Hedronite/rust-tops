@@ -100,7 +100,7 @@ pub(crate) fn judge(
     let mut failed = run_problems(done);
     let survivors = judge_survivors(&inputs, &mut failed);
     // The coverage floors and the CRAP ratchet, on the reports just written.
-    let measured = floors::judge(dir, cfg, &done.runs, &plan.report);
+    let measured = floors::judge(dir, cfg, &done.runs, &plan.report, &plan.base);
     failed.extend(measured.problems.iter().cloned());
     for warning in &measured.ledger_warnings {
         println!("warning: {warning}");

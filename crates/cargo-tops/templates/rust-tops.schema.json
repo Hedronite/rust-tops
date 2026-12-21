@@ -199,6 +199,12 @@
             "region_min_pct": { "type": "number", "minimum": 0, "maximum": 100 },
             "branch_min_pct": { "type": ["number", "null"] },
             "per_file_line_min_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "patch_line_min_pct": {
+              "description": "Optional floor on changed executable lines from the committed HEAD diff against the merge base (PROTOCOL.md section 7.6).",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
             "exclude_globs": {
               "type": "array",
               "items": { "type": "string" }
