@@ -31,6 +31,7 @@ pub(crate) enum Reader {
     Git,
     Workflow,
     Run,
+    Source,
 }
 
 impl Reader {
@@ -39,8 +40,15 @@ impl Reader {
             Self::None => "none",
             Self::File => "file",
             Self::Git => "git",
+            other => other.as_str_tail(),
+        }
+    }
+
+    fn as_str_tail(self) -> &'static str {
+        match self {
             Self::Workflow => "workflow",
             Self::Run => "run",
+            _ => "source",
         }
     }
 }
@@ -196,6 +204,20 @@ mod tests {
         for law in all().expect("catalog") {
             let has_fact = crate::facts::FACTS.iter().any(|fact| fact.law == law.name);
             assert_eq!(law.reader != Reader::None, has_fact, "{}", law.name);
+        }
+    }
+
+    #[test]
+    fn reader_names_cover_every_variant() {
+        for (reader, name) in [
+            (Reader::None, "none"),
+            (Reader::File, "file"),
+            (Reader::Git, "git"),
+            (Reader::Workflow, "workflow"),
+            (Reader::Run, "run"),
+            (Reader::Source, "source"),
+        ] {
+            assert_eq!(reader.as_str(), name);
         }
     }
 

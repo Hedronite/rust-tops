@@ -231,10 +231,15 @@ pub(crate) struct TableCase {
 }
 
 impl TableLaw {
-    /// The verdict of `fun(ctor)`, when this law is judged by `fun` and the
+    /// The verdict of `fun(args)`, when this law is judged by `fun` and the
     /// table has that input.
-    fn verdict(&self, fun: &str, ctor: &str) -> Option<LawResult> {
-        let case = self.cases.iter().find(|case| case.args == [ctor])?;
+    fn verdict(&self, fun: &str, args: &[&str]) -> Option<LawResult> {
+        let case = self.cases.iter().find(|case| {
+            case.args
+                .iter()
+                .map(String::as_str)
+                .eq(args.iter().copied())
+        })?;
         (self.fun == fun).then_some(case.verdict)
     }
 }
@@ -273,7 +278,7 @@ pub(crate) fn retired_runner<'a>(
 /// none.
 struct Row {
     law: String,
-    case: Option<(&'static str, &'static str)>,
+    case: Option<(&'static str, String)>,
     result: LawResult,
     read: Vec<String>,
     reason: Option<String>,
@@ -304,15 +309,26 @@ impl Row {
         ctor: &'static str,
         read: Vec<String>,
     ) -> Result<Row> {
-        let result = law.verdict(fun, ctor).with_context(|| {
+        Row::checked_args(law, fun, &[ctor], read)
+    }
+
+    /// The verdict the table gives `fun(args)`.
+    fn checked_args(
+        law: &TableLaw,
+        fun: &'static str,
+        args: &[&'static str],
+        read: Vec<String>,
+    ) -> Result<Row> {
+        let result = law.verdict(fun, args).with_context(|| {
             format!(
-                "laws: the embedded table has no verdict for {}: {fun}({ctor})",
-                law.law
+                "laws: the embedded table has no verdict for {}: {fun}({})",
+                law.law,
+                args.join(", ")
             )
         })?;
         Ok(Row {
             law: law.law.clone(),
-            case: Some((fun, ctor)),
+            case: Some((fun, args.join(", "))),
             result,
             read,
             reason: None,
@@ -324,7 +340,7 @@ impl Row {
     /// The row's line of gate output.
     fn line(&self) -> String {
         let status = self.result.status();
-        match self.case {
+        match &self.case {
             Some((_, ctor)) => format!(
                 "  {status:<13} {:<40} {ctor:<22} {}",
                 self.law,
@@ -340,7 +356,7 @@ impl Row {
 
     /// The row's entry in `cases.json`.
     fn entry(&self) -> Value {
-        let mut entry = match self.case {
+        let mut entry = match &self.case {
             Some((fun, ctor)) => json!({
                 "law": self.law, "status": "checked", "verdict_fn": fun, "case": ctor,
                 "read": self.read, "verdict": self.result.status(), "reason_code": null,
@@ -369,6 +385,7 @@ fn judge_law(law: &TableLaw, ctx: &Ctx<'_>) -> Result<Row> {
     };
     match (fact.choose)(ctx) {
         Choice::Fact { met, read } => Row::checked(law, fact.fun, fact.ctor(met), read),
+        Choice::Args { args, read } => Row::checked_args(law, fact.fun, &args, read),
         Choice::NotEvaluated { reason, code } => Ok(Row::unchecked(name, reason, code)),
     }
 }
@@ -561,6 +578,42 @@ mod tests {
             soft.line().trim_start().starts_with("Ack"),
             "{}",
             soft.line()
+        );
+    }
+
+    #[test]
+    fn a_multi_argument_case_displays_joined_constructors_and_allows_refusal() {
+        let law = law_of("fuzz_untrusted_ingress");
+        let refused = Row::checked_args(
+            &law,
+            "fuzz_verdict",
+            &["ParserCodec", "UntrustedNoFuzz"],
+            vec!["src/lib.rs:1".into()],
+        )
+        .expect("verdict");
+        assert_eq!(refused.result, LawResult::Refuse);
+        assert_eq!(
+            refused.entry().get("case"),
+            Some(&json!("ParserCodec, UntrustedNoFuzz"))
+        );
+        assert!(refused.line().contains("ParserCodec, UntrustedNoFuzz"));
+        let allowed =
+            Row::checked_args(&law, "fuzz_verdict", &["OtherClass", "Trusted"], Vec::new())
+                .expect("verdict");
+        assert_eq!(allowed.result, LawResult::Allow);
+        let Err(err) = Row::checked_args(
+            &law,
+            "fuzz_verdict",
+            &["ParserCodec", "UntrustedNoFuzz", "extra"],
+            Vec::new(),
+        ) else {
+            unreachable!("wrong arity was judged");
+        };
+        assert!(
+            format!("{err}").contains(
+                "fuzz_untrusted_ingress: fuzz_verdict(ParserCodec, UntrustedNoFuzz, extra)"
+            ),
+            "{err}"
         );
     }
 

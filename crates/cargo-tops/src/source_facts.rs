@@ -7,16 +7,19 @@
 //! repo-relative `path:line` strings; no host path is recorded.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde_json::Value;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Expr, ExprCall, ExprClosure, ExprIf, ExprMethodCall, Ident, ImplItemFn, Item, ItemFn,
-    ItemImpl, ItemMod, ItemTrait, Macro, Pat, TraitItemFn,
+    Attribute, BinOp, Expr, ExprCall, ExprClosure, ExprIf, ExprMethodCall, ExprPath, FnArg, Ident,
+    ImplItemFn, Item, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStruct, ItemTrait, Lit, LitStr,
+    Macro, Meta, Pat, Signature, TraitItemFn, Type, Visibility,
 };
 
 use crate::config::TopsConfig;
@@ -81,6 +84,30 @@ pub(crate) struct BoxLeakSite {
     pub(crate) location: String,
 }
 
+/// One production source comment, with its repo-relative start line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CommentFact {
+    pub(crate) location: String,
+    pub(crate) text: String,
+}
+
+/// One crate-public API item and the facts H-14, H-15 and H-20 ask of it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PublicApiItem {
+    pub(crate) location: String,
+    pub(crate) name: String,
+    pub(crate) is_function: bool,
+    pub(crate) untrusted_ingress: bool,
+    pub(crate) has_doc_example: bool,
+}
+
+/// One property test site, and whether it names a roundtrip.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PropertyTestFact {
+    pub(crate) location: String,
+    pub(crate) roundtrip: bool,
+}
+
 /// Fuzz source class facts.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FuzzFacts {
@@ -93,6 +120,11 @@ pub(crate) struct FuzzFacts {
 /// The parsed source facts for one crate.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SourceFacts {
+    pub(crate) production_files: Vec<String>,
+    pub(crate) comments: Vec<CommentFact>,
+    pub(crate) public_api_items: Vec<PublicApiItem>,
+    pub(crate) source_text_assertions: Vec<String>,
+    pub(crate) property_tests: Vec<PropertyTestFact>,
     pub(crate) closures: Vec<ClosureFact>,
     pub(crate) unwrap_sites: Vec<UnwrapSite>,
     pub(crate) box_leak_sites: Vec<BoxLeakSite>,
@@ -101,6 +133,11 @@ pub(crate) struct SourceFacts {
 
 impl SourceFacts {
     fn sort(&mut self) {
+        self.sort_analysis();
+        self.sort_source();
+    }
+
+    fn sort_analysis(&mut self) {
         self.closures.sort_by(|left, right| {
             (
                 left.location.as_str(),
@@ -129,6 +166,35 @@ impl SourceFacts {
             .sort_by(|left, right| left.location.cmp(&right.location));
         self.fuzz.targets.sort();
         let _ = self.fuzz.manifest;
+    }
+
+    fn sort_source(&mut self) {
+        self.production_files.sort();
+        self.comments.sort_by(|left, right| {
+            (left.location.as_str(), left.text.as_str())
+                .cmp(&(right.location.as_str(), right.text.as_str()))
+        });
+        self.public_api_items.sort_by(|left, right| {
+            (
+                left.location.as_str(),
+                left.name.as_str(),
+                left.is_function,
+                left.untrusted_ingress,
+                left.has_doc_example,
+            )
+                .cmp(&(
+                    right.location.as_str(),
+                    right.name.as_str(),
+                    right.is_function,
+                    right.untrusted_ingress,
+                    right.has_doc_example,
+                ))
+        });
+        self.source_text_assertions.sort();
+        self.property_tests.sort_by(|left, right| {
+            (left.location.as_str(), left.roundtrip)
+                .cmp(&(right.location.as_str(), right.roundtrip))
+        });
     }
 }
 
@@ -173,41 +239,166 @@ fn scope_for(dir: &Path, cfg: &TopsConfig) -> Scope {
 }
 
 fn scan_entries(scope: &Scope, root: &Path, prefix: &str, entries: Vec<String>) -> SourceSnapshot {
+    let production_files = production_paths(scope, prefix, &entries);
+    let has_lib = has_lib_root(&entries);
     let mut facts = SourceFacts::default();
+    let parsed = match parse_entries(scope, root, prefix, entries) {
+        Ok(parsed) => parsed,
+        Err(snapshot) => return *snapshot,
+    };
+    let public_types = public_type_names(&parsed);
     let mut production = 0usize;
-    for rel_root in entries {
-        let rel = repo_rel(prefix, &rel_root);
-        let Some(class) = classify_file(scope, &rel_root, &rel) else {
-            continue;
+    for file in &parsed {
+        let mut scan = ScanCtx {
+            rel: &file.rel,
+            prefix,
+            production_files: &production_files,
+            has_lib,
+            public_types: &public_types,
+            facts: &mut facts,
+            production: &mut production,
         };
-        let syntax = match parse_file(&root.join(&rel_root), &rel) {
-            Ok(syntax) => syntax,
-            Err(snapshot) => return snapshot,
-        };
-        collect_file(&syntax, class, &rel, &mut facts, &mut production);
+        collect_file(&file.syntax, &file.source, file.class, &mut scan);
     }
     if production == 0 {
         return SourceSnapshot::Empty;
     }
+    facts.production_files = production_files;
     facts.fuzz.manifest = has_fuzz_manifest(root);
     facts.sort();
     SourceSnapshot::Ready(facts)
 }
 
-fn collect_file(
-    syntax: &syn::File,
+struct ParsedFile {
+    rel: String,
     class: SourceClass,
-    rel: &str,
-    facts: &mut SourceFacts,
-    production: &mut usize,
-) {
+    syntax: syn::File,
+    source: String,
+}
+
+fn parse_entries(
+    scope: &Scope,
+    root: &Path,
+    prefix: &str,
+    entries: Vec<String>,
+) -> Result<Vec<ParsedFile>, Box<SourceSnapshot>> {
+    let mut parsed = Vec::new();
+    for rel_root in entries {
+        let rel = repo_rel(prefix, &rel_root);
+        let Some(class) = classify_file(scope, &rel_root, &rel) else {
+            continue;
+        };
+        let (syntax, source) = parse_file(&root.join(&rel_root), &rel)?;
+        parsed.push(ParsedFile {
+            rel,
+            class,
+            syntax,
+            source,
+        });
+    }
+    Ok(parsed)
+}
+
+fn public_type_names(parsed: &[ParsedFile]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for file in parsed {
+        if matches!(file.class, SourceClass::Production) {
+            let mut visitor = PublicTypeVisitor { names: &mut names };
+            visitor.visit_file(&file.syntax);
+        }
+    }
+    names
+}
+
+struct PublicTypeVisitor<'a> {
+    names: &'a mut HashSet<String>,
+}
+
+impl PublicTypeVisitor<'_> {
+    fn note(&mut self, vis: &Visibility, ident: &Ident, attrs: &[Attribute]) {
+        if is_public(vis) && !is_cfg_test(attrs) {
+            self.names.insert(ident.to_string());
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for PublicTypeVisitor<'_> {
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if !is_cfg_test(&node.attrs) {
+            visit::visit_item_mod(self, node);
+        }
+    }
+
+    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        self.note(&node.vis, &node.ident, &node.attrs);
+        visit::visit_item_struct(self, node);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
+        self.note(&node.vis, &node.ident, &node.attrs);
+        visit::visit_item_enum(self, node);
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
+        self.note(&node.vis, &node.ident, &node.attrs);
+        visit::visit_item_trait(self, node);
+    }
+}
+
+struct ScanCtx<'a> {
+    rel: &'a str,
+    prefix: &'a str,
+    production_files: &'a [String],
+    has_lib: bool,
+    public_types: &'a HashSet<String>,
+    facts: &'a mut SourceFacts,
+    production: &'a mut usize,
+}
+
+fn production_paths(scope: &Scope, prefix: &str, entries: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = entries
+        .iter()
+        .filter_map(|rel_root| {
+            let rel = repo_rel(prefix, rel_root);
+            matches!(
+                classify_file(scope, rel_root, &rel),
+                Some(SourceClass::Production)
+            )
+            .then_some(rel)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn has_lib_root(entries: &[String]) -> bool {
+    entries.iter().any(|rel| rel == "src/lib.rs")
+}
+
+fn collect_file(syntax: &syn::File, source: &str, class: SourceClass, scan: &mut ScanCtx<'_>) {
     match class {
         SourceClass::Production => {
-            *production += 1;
-            visit_production(syntax, rel, facts);
+            *scan.production += 1;
+            visit_production(syntax, scan);
+            collect_comments(source, scan.rel, &mut scan.facts.comments);
+            visit_tests(
+                syntax,
+                scan.rel,
+                TestKind::Production,
+                scan.prefix,
+                scan.production_files,
+                scan.facts,
+            );
         }
-        SourceClass::Test => {}
-        SourceClass::Fuzz => visit_fuzz(syntax, rel, facts),
+        SourceClass::Test => visit_tests(
+            syntax,
+            scan.rel,
+            TestKind::TestFile,
+            scan.prefix,
+            scan.production_files,
+            scan.facts,
+        ),
+        SourceClass::Fuzz => visit_fuzz(syntax, scan.rel, scan.facts),
     }
 }
 
@@ -221,24 +412,24 @@ fn classify_file(scope: &Scope, rel_root: &str, rel: &str) -> Option<SourceClass
     scope.production(rel).map(|_| SourceClass::Production)
 }
 
-fn parse_file(path: &Path, rel: &str) -> Result<syn::File, SourceSnapshot> {
+fn parse_file(path: &Path, rel: &str) -> Result<(syn::File, String), Box<SourceSnapshot>> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) => {
-            return Err(SourceSnapshot::Unparseable {
+            return Err(Box::new(SourceSnapshot::Unparseable {
                 rel: rel.to_string(),
                 line: 0,
                 message: error.to_string(),
-            });
+            }));
         }
     };
     match syn::parse_file(&source) {
-        Ok(syntax) => Ok(syntax),
-        Err(error) => Err(SourceSnapshot::Unparseable {
+        Ok(syntax) => Ok((syntax, source)),
+        Err(error) => Err(Box::new(SourceSnapshot::Unparseable {
             rel: rel.to_string(),
             line: error.span().start().line,
             message: error.to_string(),
-        }),
+        })),
     }
 }
 
@@ -337,10 +528,15 @@ fn has_fuzz_manifest(root: &Path) -> bool {
     fs::symlink_metadata(root.join("fuzz/Cargo.toml")).is_ok_and(|meta| meta.file_type().is_file())
 }
 
-fn visit_production(syntax: &syn::File, file: &str, facts: &mut SourceFacts) {
+fn visit_production(syntax: &syn::File, scan: &mut ScanCtx<'_>) {
+    let file = scan.rel;
+    let has_lib = scan.has_lib;
+    let public_types = scan.public_types;
     let mut visitor = ProductionVisitor {
         file,
-        facts,
+        has_lib,
+        public_types,
+        facts: &mut *scan.facts,
         impl_type: None,
         function: None,
         in_closure: false,
@@ -364,6 +560,8 @@ struct FnFrame {
 
 struct ProductionVisitor<'a> {
     file: &'a str,
+    has_lib: bool,
+    public_types: &'a HashSet<String>,
     facts: &'a mut SourceFacts,
     impl_type: Option<String>,
     function: Option<FnFrame>,
@@ -417,6 +615,74 @@ impl ProductionVisitor<'_> {
             });
         }
     }
+
+    fn note_public_type(&mut self, vis: &Visibility, ident: &Ident, attrs: &[Attribute]) {
+        if self.has_lib && is_public(vis) && !is_cfg_test(attrs) {
+            record_public_type(
+                &mut self.facts.public_api_items,
+                self.file,
+                ident.span().start().line,
+                ident.to_string(),
+                attrs,
+            );
+        }
+    }
+
+    fn note_impl_fn(&mut self, node: &ImplItemFn) {
+        let owner = self.impl_type.as_deref();
+        if self.has_lib && owner_is_public(owner, self.public_types) {
+            record_public_fn(
+                &mut self.facts.public_api_items,
+                self.file,
+                owner,
+                &node.sig,
+                Some(&node.vis),
+                &node.attrs,
+            );
+        }
+    }
+}
+
+fn record_public_type(
+    out: &mut Vec<PublicApiItem>,
+    file: &str,
+    line: usize,
+    name: String,
+    attrs: &[Attribute],
+) {
+    out.push(PublicApiItem {
+        location: location(file, line),
+        name,
+        is_function: false,
+        untrusted_ingress: false,
+        has_doc_example: attrs_have_example(attrs),
+    });
+}
+
+fn record_public_fn(
+    out: &mut Vec<PublicApiItem>,
+    file: &str,
+    owner: Option<&str>,
+    sig: &Signature,
+    vis: Option<&Visibility>,
+    attrs: &[Attribute],
+) {
+    if vis.is_some_and(|vis| !is_public(vis)) {
+        return;
+    }
+    let name = match owner {
+        Some(owner) => format!("{owner}::{}", sig.ident),
+        None => sig.ident.to_string(),
+    };
+    let ingress = ingress_kind(sig);
+    let line = sig.ident.span().start().line;
+    out.push(PublicApiItem {
+        location: location(file, line),
+        name,
+        is_function: true,
+        untrusted_ingress: matches!(ingress, IngressKind::Untrusted),
+        has_doc_example: attrs_have_example(attrs),
+    });
 }
 
 impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
@@ -432,9 +698,29 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         }
     }
 
+    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        self.note_public_type(&node.vis, &node.ident, &node.attrs);
+        visit::visit_item_struct(self, node);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
+        self.note_public_type(&node.vis, &node.ident, &node.attrs);
+        visit::visit_item_enum(self, node);
+    }
+
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         if is_test_fn(&node.attrs) {
             return;
+        }
+        if self.has_lib {
+            record_public_fn(
+                &mut self.facts.public_api_items,
+                self.file,
+                None,
+                &node.sig,
+                Some(&node.vis),
+                &node.attrs,
+            );
         }
         let line = node.sig.ident.span().start().line;
         self.enter_fn(node.sig.ident.to_string(), line, &node.block);
@@ -453,6 +739,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         if is_test_fn(&node.attrs) {
             return;
         }
+        self.note_impl_fn(node);
         let name = scoped_name(&self.impl_type, &node.sig.ident);
         let line = node.sig.ident.span().start().line;
         self.enter_fn(name, line, &node.block);
@@ -462,6 +749,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         if is_cfg_test(&node.attrs) {
             return;
         }
+        self.note_public_type(&node.vis, &node.ident, &node.attrs);
         self.impl_type = Some(node.ident.to_string());
         visit::visit_item_trait(self, node);
         self.impl_type = None;
@@ -470,6 +758,17 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
         if is_test_fn(&node.attrs) {
             return;
+        }
+        let owner = self.impl_type.as_deref();
+        if self.has_lib && owner_is_public(owner, self.public_types) {
+            record_public_fn(
+                &mut self.facts.public_api_items,
+                self.file,
+                owner,
+                &node.sig,
+                None,
+                &node.attrs,
+            );
         }
         let Some(block) = &node.default else {
             return;
@@ -546,6 +845,761 @@ impl<'ast> Visit<'ast> for FuzzVisitor<'_> {
 struct FuzzVisitor<'a> {
     file: &'a str,
     targets: &'a mut Vec<String>,
+}
+
+const NO_EXAMPLE_MARKERS: [&str; 6] = [
+    "no_run",
+    "no-run",
+    "no example",
+    "no-example",
+    "skip example",
+    "skip-example",
+];
+
+fn is_public(vis: &Visibility) -> bool {
+    matches!(vis, Visibility::Public(_))
+}
+
+fn owner_is_public(owner: Option<&str>, public_types: &HashSet<String>) -> bool {
+    owner.is_some_and(|owner| public_types.contains(owner))
+}
+
+fn attrs_have_example(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter_map(attr_str_value)
+        .any(|text| has_example_marker(&text))
+}
+
+fn attr_str_value(attr: &Attribute) -> Option<String> {
+    if !attr.path().is_ident("doc") {
+        return None;
+    }
+    let Meta::NameValue(meta) = &attr.meta else {
+        return None;
+    };
+    let Expr::Lit(lit) = &meta.value else {
+        return None;
+    };
+    lit_str(&lit.lit)
+}
+
+fn has_example_marker(text: &str) -> bool {
+    if text.contains("```") {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    NO_EXAMPLE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn signature_has_ingress(sig: &Signature) -> bool {
+    let mut scan = IngressType { found: false };
+    for input in &sig.inputs {
+        if let FnArg::Typed(typed) = input {
+            scan.visit_type(&typed.ty);
+        }
+    }
+    scan.visit_generics(&sig.generics);
+    scan.found
+}
+
+struct IngressType {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for IngressType {
+    fn visit_type_slice(&mut self, node: &'ast syn::TypeSlice) {
+        if type_is_u8(&node.elem) {
+            self.found = true;
+        } else {
+            visit::visit_type_slice(self, node);
+        }
+    }
+
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        if path_is_ingress(node) {
+            self.found = true;
+        } else {
+            visit::visit_path(self, node);
+        }
+    }
+}
+
+fn type_is_u8(ty: &Type) -> bool {
+    let Type::Path(path) = ty else {
+        return false;
+    };
+    last_ident_is(&path.path, "u8")
+}
+
+fn path_is_ingress(path: &syn::Path) -> bool {
+    path.segments.last().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "str" | "Read" | "BufRead"
+        )
+    })
+}
+
+fn last_ident_is(path: &syn::Path, name: &str) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == name)
+}
+
+#[derive(Clone, Copy)]
+enum PathBase {
+    FileRelative,
+    CrateRoot,
+}
+
+#[derive(Clone, Copy)]
+enum TestKind {
+    Production,
+    TestFile,
+}
+
+#[derive(Clone, Copy)]
+enum IngressKind {
+    Trusted,
+    Untrusted,
+}
+
+fn ingress_kind(sig: &Signature) -> IngressKind {
+    if signature_has_ingress(sig) {
+        IngressKind::Untrusted
+    } else {
+        IngressKind::Trusted
+    }
+}
+
+fn file_dir(file: &str) -> &str {
+    file.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+fn push_part<'a>(parts: &mut Vec<&'a str>, part: &'a str) -> Option<()> {
+    match part {
+        "" | "." => Some(()),
+        ".." => parts.pop().map(|_| ()),
+        other => {
+            parts.push(other);
+            Some(())
+        }
+    }
+}
+
+fn normalize_rel(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        push_part(&mut parts, part)?;
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn join_prefix(prefix: &str, raw: &str) -> String {
+    if prefix.is_empty() {
+        raw.to_string()
+    } else {
+        format!("{prefix}/{raw}")
+    }
+}
+
+fn target_rel(file: &str, prefix: &str, raw: &str, base: PathBase) -> Option<String> {
+    if raw.starts_with('/') {
+        return None;
+    }
+    let joined = match base {
+        PathBase::FileRelative => format!("{}/{}", file_dir(file), raw),
+        PathBase::CrateRoot => join_prefix(prefix, raw),
+    };
+    normalize_rel(&joined)
+}
+
+fn lit_str(lit: &Lit) -> Option<String> {
+    match lit {
+        Lit::Str(text) => Some(text.value()),
+        _ => None,
+    }
+}
+
+fn static_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(lit) => lit_str(&lit.lit),
+        Expr::Reference(reference) => static_path(&reference.expr),
+        Expr::Paren(paren) => static_path(&paren.expr),
+        other => static_path_call_or_macro(other),
+    }
+}
+
+fn static_path_call_or_macro(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Call(call) => path_ctor_path(call),
+        Expr::Macro(mac) => concat_macro_path(&mac.mac),
+        _ => None,
+    }
+}
+
+fn path_ctor_path(call: &ExprCall) -> Option<String> {
+    if !call_is_path_ctor(&call.func) {
+        return None;
+    }
+    static_path(call.args.first()?)
+}
+
+fn call_is_path_ctor(func: &Expr) -> bool {
+    let Expr::Path(path) = func else {
+        return false;
+    };
+    path_ctor_names(&path.path)
+}
+
+fn path_ctor_names(path: &syn::Path) -> bool {
+    let mut rev = path.segments.iter().rev();
+    let (Some(method), Some(owner)) = (rev.next(), rev.next()) else {
+        return false;
+    };
+    (owner.ident == "Path" && method.ident == "new")
+        || (owner.ident == "PathBuf" && method.ident == "from")
+}
+
+fn macro_named(mac: &Macro, name: &str) -> bool {
+    last_ident_is(&mac.path, name)
+}
+
+fn token_lit_str(lit: &proc_macro2::Literal) -> Option<String> {
+    let stream = TokenStream::from(TokenTree::Literal(lit.clone()));
+    syn::parse2::<LitStr>(stream).ok().map(|text| text.value())
+}
+
+fn group_is_manifest(group: &proc_macro2::Group) -> bool {
+    syn::parse2::<LitStr>(group.stream()).is_ok_and(|text| text.value() == "CARGO_MANIFEST_DIR")
+}
+
+fn concat_env_piece(tokens: &[TokenTree], at: usize) -> Option<(usize, String)> {
+    let TokenTree::Punct(bang) = tokens.get(at)? else {
+        return None;
+    };
+    if bang.as_char() != '!' {
+        return None;
+    }
+    let TokenTree::Group(group) = tokens.get(at + 1)? else {
+        return None;
+    };
+    if !group_is_manifest(group) {
+        return None;
+    }
+    Some((at + 2, String::new()))
+}
+
+fn concat_piece(tokens: &[TokenTree], at: usize) -> Option<(usize, String)> {
+    match tokens.get(at)? {
+        TokenTree::Literal(lit) => token_lit_str(lit).map(|text| (at + 1, text)),
+        TokenTree::Punct(punct) if punct.as_char() == ',' => Some((at + 1, String::new())),
+        TokenTree::Ident(ident) if ident == "env" => concat_env_piece(tokens, at + 1),
+        _ => None,
+    }
+}
+
+fn concat_macro_path(mac: &Macro) -> Option<String> {
+    if !macro_named(mac, "concat") {
+        return None;
+    }
+    let tokens: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
+    let mut out = String::new();
+    let mut at = 0usize;
+    while at < tokens.len() {
+        let (next, piece) = concat_piece(&tokens, at)?;
+        out.push_str(&piece);
+        at = next;
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(out.trim_start_matches('/').to_string())
+}
+
+fn visit_tests(
+    syntax: &syn::File,
+    rel: &str,
+    kind: TestKind,
+    prefix: &str,
+    production_files: &[String],
+    facts: &mut SourceFacts,
+) {
+    let mut visitor = TestVisitor {
+        file: rel,
+        prefix,
+        in_test: matches!(kind, TestKind::TestFile),
+        production_files,
+        facts,
+    };
+    visitor.visit_file(syntax);
+}
+
+struct TestVisitor<'a> {
+    file: &'a str,
+    prefix: &'a str,
+    in_test: bool,
+    production_files: &'a [String],
+    facts: &'a mut SourceFacts,
+}
+
+impl TestVisitor<'_> {
+    fn scan_fn(&mut self, node: &ItemFn) {
+        let mut scan = FnTestScan::new(self.file, self.prefix, self.production_files);
+        scan.note_word(&node.sig.ident.to_string());
+        scan.visit_block(&node.block);
+        if scan.assertions > 0 {
+            self.facts
+                .source_text_assertions
+                .extend(scan.reads.iter().cloned());
+        }
+        if has_property_attr(&node.attrs) || scan.proptest_path {
+            let at = location(self.file, node.sig.ident.span().start().line);
+            let roundtrip = words_roundtrip(&scan.words);
+            self.facts.property_tests.push(PropertyTestFact {
+                location: at,
+                roundtrip,
+            });
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for TestVisitor<'_> {
+    fn visit_item(&mut self, node: &'ast Item) {
+        if self.in_test || is_entry_test_item(node) {
+            visit::visit_item(self, node);
+        }
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if self.in_test {
+            visit::visit_item_mod(self, node);
+            return;
+        }
+        self.in_test = true;
+        visit::visit_item_mod(self, node);
+        self.in_test = false;
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if self.in_test || is_test_fn(&node.attrs) {
+            self.scan_fn(node);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        let Some(last) = node.path.segments.last() else {
+            return;
+        };
+        if !is_property_name(&last.ident.to_string()) {
+            return;
+        }
+        let roundtrip = tokens_roundtrip(&node.tokens);
+        let at = location(self.file, last.ident.span().start().line);
+        self.facts.property_tests.push(PropertyTestFact {
+            location: at,
+            roundtrip,
+        });
+    }
+}
+
+fn is_entry_test_item(node: &Item) -> bool {
+    match node {
+        Item::Mod(item) => is_cfg_test(&item.attrs),
+        Item::Fn(item) => is_test_fn(&item.attrs),
+        _ => false,
+    }
+}
+
+fn has_property_attr(attrs: &[Attribute]) -> bool {
+    attr_named(attrs, "quickcheck") || attr_named(attrs, "proptest")
+}
+
+fn attr_named(attrs: &[Attribute], name: &str) -> bool {
+    attrs.iter().any(|attr| last_ident_is(attr.path(), name))
+}
+
+fn is_property_name(name: &str) -> bool {
+    name == "proptest" || name == "quickcheck"
+}
+
+fn append_token_words(tokens: TokenStream, words: &mut String) {
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) => push_word(words, &ident.to_string()),
+            TokenTree::Group(group) => append_token_words(group.stream(), words),
+            _ => {}
+        }
+    }
+}
+
+fn push_word(words: &mut String, word: &str) {
+    words.push_str(&word.to_ascii_lowercase());
+    words.push(' ');
+}
+
+fn tokens_roundtrip(tokens: &TokenStream) -> bool {
+    let mut words = String::new();
+    append_token_words(tokens.clone(), &mut words);
+    words_roundtrip(&words)
+}
+
+fn words_roundtrip(words: &str) -> bool {
+    direct_roundtrip(words) || codec_roundtrip(words)
+}
+
+fn direct_roundtrip(words: &str) -> bool {
+    words.contains("roundtrip") || words.contains("round_trip")
+}
+
+fn words_have_pair(words: &str, left: &str, right: &str) -> bool {
+    words.contains(left) && words.contains(right)
+}
+
+fn codec_roundtrip(words: &str) -> bool {
+    words_have_pair(words, "encode", "decode")
+        || words_have_pair(words, "serialize", "deserialize")
+        || words_have_pair(words, "to_bytes", "from_bytes")
+        || words_have_pair(words, "parse", "format")
+}
+
+struct FnTestScan<'a> {
+    file: &'a str,
+    prefix: &'a str,
+    production_files: &'a [String],
+    static_vars: HashMap<String, String>,
+    reads: Vec<String>,
+    assertions: u32,
+    proptest_path: bool,
+    words: String,
+}
+
+impl<'a> FnTestScan<'a> {
+    fn new(file: &'a str, prefix: &'a str, production_files: &'a [String]) -> Self {
+        Self {
+            file,
+            prefix,
+            production_files,
+            static_vars: HashMap::new(),
+            reads: Vec::new(),
+            assertions: 0,
+            proptest_path: false,
+            words: String::new(),
+        }
+    }
+
+    fn note_word(&mut self, word: &str) {
+        push_word(&mut self.words, word);
+    }
+
+    fn record_read(&mut self, line: usize, raw: &str, base: PathBase) {
+        let Some(rel) = target_rel(self.file, self.prefix, raw, base) else {
+            return;
+        };
+        if self.production_files.iter().any(|file| file == &rel) {
+            self.reads.push(location(self.file, line));
+        }
+    }
+
+    fn note_local(&mut self, node: &syn::Local) {
+        let (Pat::Ident(pat), Some(init)) = (&node.pat, &node.init) else {
+            return;
+        };
+        if let Some(path) = static_path(&init.expr) {
+            self.static_vars.insert(pat.ident.to_string(), path);
+        }
+    }
+
+    fn read_arg(&self, arg: &Expr) -> Option<String> {
+        if let Expr::Path(path) = arg {
+            if let Some(ident) = path.path.get_ident() {
+                return self.static_vars.get(&ident.to_string()).cloned();
+            }
+        }
+        static_path(arg)
+    }
+
+    fn note_call(&mut self, node: &ExprCall) {
+        if !call_is_fs_read(&node.func) {
+            return;
+        }
+        let Some(arg) = node.args.first() else {
+            return;
+        };
+        let Some(raw) = self.read_arg(arg) else {
+            return;
+        };
+        self.record_read(node.span().start().line, &raw, PathBase::CrateRoot);
+    }
+
+    fn note_include(&mut self, line: usize, tokens: &TokenStream) {
+        let Ok(text) = syn::parse2::<LitStr>(tokens.clone()) else {
+            return;
+        };
+        self.record_read(line, &text.value(), PathBase::FileRelative);
+    }
+
+    fn note_property_macro(&mut self, node: &Macro) {
+        self.proptest_path = true;
+        append_token_words(node.tokens.clone(), &mut self.words);
+    }
+
+    fn observe_macro(&mut self, name: &str, line: usize, node: &Macro) {
+        if name == "include_str" {
+            self.note_include(line, &node.tokens);
+            return;
+        }
+        if is_assert_macro(name) {
+            self.assertions += 1;
+            self.visit_macro_args(node.tokens.clone());
+            return;
+        }
+        if is_property_name(name) {
+            self.note_property_macro(node);
+        }
+    }
+
+    fn visit_macro_args(&mut self, tokens: TokenStream) {
+        let parser = syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+        let Ok(exprs) = syn::parse::Parser::parse2(parser, tokens) else {
+            return;
+        };
+        for expr in &exprs {
+            self.visit_expr(expr);
+        }
+    }
+
+    fn note_macro(&mut self, node: &Macro) {
+        let Some(last) = node.path.segments.last() else {
+            return;
+        };
+        let name = last.ident.to_string();
+        let line = node.span().start().line;
+        self.observe_macro(&name, line, node);
+    }
+}
+
+impl<'ast> Visit<'ast> for FnTestScan<'_> {
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        self.note_local(node);
+        visit::visit_local(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        self.note_call(node);
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
+        if node
+            .path
+            .segments
+            .first()
+            .is_some_and(|segment| segment.ident == "proptest")
+        {
+            self.proptest_path = true;
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        self.note_macro(node);
+    }
+
+    fn visit_ident(&mut self, node: &'ast Ident) {
+        self.note_word(&node.to_string());
+        visit::visit_ident(self, node);
+    }
+}
+
+fn call_is_fs_read(func: &Expr) -> bool {
+    let Expr::Path(path) = func else {
+        return false;
+    };
+    path.path.segments.last().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "read_to_string" | "read" | "read_to_end" | "read_exact"
+        )
+    })
+}
+
+fn is_assert_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "assert_matches"
+            | "prop_assert"
+            | "prop_assert_eq"
+            | "prop_assert_ne"
+    )
+}
+
+fn has_at(bytes: &[u8], at: usize, pat: &[u8]) -> bool {
+    bytes.get(at..at.saturating_add(pat.len())) == Some(pat)
+}
+
+fn line_comment_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if !has_at(bytes, at, b"//") {
+        return None;
+    }
+    let newline = bytes
+        .get(at..)?
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(bytes.len(), |offset| at + offset);
+    Some(newline)
+}
+
+fn block_comment_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if !has_at(bytes, at, b"/*") {
+        return None;
+    }
+    let mut depth = 1usize;
+    for cursor in at + 2..bytes.len() {
+        if has_at(bytes, cursor, b"/*") {
+            depth += 1;
+        } else if has_at(bytes, cursor, b"*/") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(cursor + 2);
+            }
+        }
+    }
+    Some(bytes.len())
+}
+
+fn skip_string(bytes: &[u8], at: usize) -> Option<usize> {
+    if !has_at(bytes, at, b"\"") {
+        return None;
+    }
+    let mut cursor = at + 1;
+    while cursor < bytes.len() {
+        let byte = *bytes.get(cursor)?;
+        match byte {
+            b'\\' => cursor += 2,
+            b'"' => return Some(cursor + 1),
+            _ => cursor += 1,
+        }
+    }
+    Some(bytes.len())
+}
+
+fn raw_string_start(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut cursor = at;
+    if bytes.get(cursor) == Some(&b'b') {
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'r') {
+        return None;
+    }
+    cursor += 1;
+    let mut hashes = 0usize;
+    while bytes.get(cursor) == Some(&b'#') {
+        hashes += 1;
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'"') {
+        return None;
+    }
+    Some((cursor + 1, hashes))
+}
+
+fn skip_raw_string(bytes: &[u8], at: usize) -> Option<usize> {
+    let (start, hashes) = raw_string_start(bytes, at)?;
+    for cursor in start..bytes.len() {
+        if has_at(bytes, cursor, b"\"") && has_at(bytes, cursor + 1, b"#".repeat(hashes).as_slice())
+        {
+            return Some(cursor + 1 + hashes);
+        }
+    }
+    Some(bytes.len())
+}
+
+fn skip_char(bytes: &[u8], at: usize) -> Option<usize> {
+    if !has_at(bytes, at, b"'") {
+        return None;
+    }
+    let next = *bytes.get(at + 1)?;
+    if next == b'\\' {
+        return escaped_char_end(bytes, at);
+    }
+    (bytes.get(at + 2) == Some(&b'\'') && next != b'\n').then_some(at + 3)
+}
+
+fn escaped_char_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut cursor = at + 2;
+    if has_at(bytes, cursor, b"''") {
+        cursor += 1;
+    }
+    let limit = (cursor + 12).min(bytes.len());
+    let slice = bytes.get(cursor..limit)?;
+    let offset = slice.iter().position(|byte| *byte == b'\'')?;
+    Some(cursor + offset + 1)
+}
+
+fn skip_literal(bytes: &[u8], at: usize) -> Option<usize> {
+    skip_string(bytes, at)
+        .or_else(|| skip_raw_string(bytes, at))
+        .or_else(|| skip_char(bytes, at))
+}
+
+fn newline_count(slice: &[u8]) -> usize {
+    slice.iter().filter(|byte| **byte == b'\n').count()
+}
+
+fn newlines_between(bytes: &[u8], start: usize, end: usize) -> usize {
+    bytes.get(start..end).map_or(0, newline_count)
+}
+
+fn comment_text(source: &str, start: usize, end: usize) -> String {
+    source
+        .get(start..end)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn collect_comments(source: &str, file: &str, out: &mut Vec<CommentFact>) {
+    let bytes = source.as_bytes();
+    let mut at = 0usize;
+    let mut line = 1usize;
+    while bytes.get(at).is_some() {
+        if let Some(end) = line_comment_end(bytes, at) {
+            out.push(CommentFact {
+                location: location(file, line),
+                text: comment_text(source, at, end),
+            });
+            at = end;
+            continue;
+        }
+        if let Some(end) = block_comment_end(bytes, at) {
+            out.push(CommentFact {
+                location: location(file, line),
+                text: comment_text(source, at, end),
+            });
+            line += newlines_between(bytes, at, end);
+            at = end;
+            continue;
+        }
+        if let Some(end) = skip_literal(bytes, at) {
+            line += newlines_between(bytes, at, end);
+            at = end;
+            continue;
+        }
+        if bytes.get(at) == Some(&b'\n') {
+            line += 1;
+        }
+        at += 1;
+    }
 }
 
 fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
@@ -691,6 +1745,16 @@ mod tests {
         format!("{rel}:{}", line_of(source, needle))
     }
 
+    fn line_after(source: &str, marker: &str, needle: &str) -> usize {
+        let start = line_of(source, marker);
+        let offset = source
+            .lines()
+            .skip(start - 1)
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| unreachable!("no line after {marker:?} with {needle:?}"));
+        start + offset
+    }
+
     #[test]
     fn snapshot_reasons_cover_empty_unparseable_and_ready() {
         assert_eq!(
@@ -775,6 +1839,7 @@ mod tests {
                 manifest: true,
                 targets: vec!["fuzz/z.rs:2".to_string(), "fuzz/a.rs:1".to_string()],
             },
+            ..SourceFacts::default()
         };
         facts.sort();
         let closure_keys: Vec<(&str, &str, u32)> = facts
@@ -1433,6 +2498,794 @@ fn unit_test() { let _ = Box::leak(Box::new(1u8)); }
         assert_eq!(
             repo_rel("crates/demo", "src/lib.rs"),
             "crates/demo/src/lib.rs"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one sort fixture covers every new source collection and tie breaker"
+    )]
+    fn source_facts_sort_orders_new_collections_and_ties() {
+        let mut facts = SourceFacts {
+            production_files: vec!["b.rs".into(), "a.rs".into()],
+            comments: vec![
+                CommentFact {
+                    location: "b.rs:1".into(),
+                    text: "b".into(),
+                },
+                CommentFact {
+                    location: "a.rs:2".into(),
+                    text: "z".into(),
+                },
+                CommentFact {
+                    location: "a.rs:2".into(),
+                    text: "a".into(),
+                },
+                CommentFact {
+                    location: "a.rs:1".into(),
+                    text: "z".into(),
+                },
+            ],
+            public_api_items: vec![
+                PublicApiItem {
+                    location: "b.rs:1".into(),
+                    name: "z".into(),
+                    is_function: true,
+                    untrusted_ingress: true,
+                    has_doc_example: true,
+                },
+                PublicApiItem {
+                    location: "a.rs:1".into(),
+                    name: "b".into(),
+                    is_function: true,
+                    untrusted_ingress: false,
+                    has_doc_example: false,
+                },
+                PublicApiItem {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                    is_function: true,
+                    untrusted_ingress: true,
+                    has_doc_example: false,
+                },
+                PublicApiItem {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                    is_function: true,
+                    untrusted_ingress: false,
+                    has_doc_example: true,
+                },
+                PublicApiItem {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                    is_function: false,
+                    untrusted_ingress: false,
+                    has_doc_example: false,
+                },
+                PublicApiItem {
+                    location: "a.rs:1".into(),
+                    name: "a".into(),
+                    is_function: true,
+                    untrusted_ingress: false,
+                    has_doc_example: false,
+                },
+            ],
+            source_text_assertions: vec!["b.rs:1".into(), "a.rs:1".into()],
+            property_tests: vec![
+                PropertyTestFact {
+                    location: "b.rs:1".into(),
+                    roundtrip: false,
+                },
+                PropertyTestFact {
+                    location: "a.rs:1".into(),
+                    roundtrip: true,
+                },
+                PropertyTestFact {
+                    location: "a.rs:1".into(),
+                    roundtrip: false,
+                },
+            ],
+            ..SourceFacts::default()
+        };
+        facts.sort();
+        assert_eq!(facts.production_files, vec!["a.rs", "b.rs"]);
+        let comments: Vec<(&str, &str)> = facts
+            .comments
+            .iter()
+            .map(|c| (c.location.as_str(), c.text.as_str()))
+            .collect();
+        assert_eq!(
+            comments,
+            vec![
+                ("a.rs:1", "z"),
+                ("a.rs:2", "a"),
+                ("a.rs:2", "z"),
+                ("b.rs:1", "b")
+            ]
+        );
+        let api: Vec<(&str, &str, bool, bool, bool)> = facts
+            .public_api_items
+            .iter()
+            .map(|i| {
+                (
+                    i.location.as_str(),
+                    i.name.as_str(),
+                    i.is_function,
+                    i.untrusted_ingress,
+                    i.has_doc_example,
+                )
+            })
+            .collect();
+        assert_eq!(
+            api,
+            vec![
+                ("a.rs:1", "a", false, false, false),
+                ("a.rs:1", "a", true, false, false),
+                ("a.rs:1", "a", true, false, true),
+                ("a.rs:1", "a", true, true, false),
+                ("a.rs:1", "b", true, false, false),
+                ("b.rs:1", "z", true, true, true),
+            ]
+        );
+        assert_eq!(facts.source_text_assertions, vec!["a.rs:1", "b.rs:1"]);
+        let props: Vec<(&str, bool)> = facts
+            .property_tests
+            .iter()
+            .map(|p| (p.location.as_str(), p.roundtrip))
+            .collect();
+        assert_eq!(
+            props,
+            vec![("a.rs:1", false), ("a.rs:1", true), ("b.rs:1", false)]
+        );
+    }
+
+    const API_SRC: &str = r#"
+/// Public thing.
+///
+/// ```
+/// let _ = Thing;
+/// ```
+pub struct Thing;
+/// Public kind.
+pub enum Kind { A }
+/// Public trait.
+pub trait Codec {
+    /// Example
+    /// ```
+    /// codec.encode("");
+    /// ```
+    fn encode(&self, input: &str);
+    fn default_method(&self) {}
+}
+trait PrivateTrait {
+    fn hidden_method(&self);
+}
+struct Private;
+#[cfg(test)]
+pub struct Hidden;
+mod nested {
+    /// Nested docs.
+    pub struct Nested;
+}
+#[cfg(test)]
+mod hidden_mod {
+    pub struct Ghost;
+    pub fn helper(input: &str) {}
+}
+impl Ghost {
+    pub fn encode(&self) {}
+}
+impl Kind {
+    pub fn from_str(&self, text: &str) -> bool { text.is_empty() }
+}
+impl Thing {
+    /// Run it: no_run
+    pub fn encode(&self, data: &[u8]) -> u8 { data.len() as u8 }
+    /// Plain docs without example.
+    pub fn decode(&self, n: u8) -> u8 { n }
+    pub fn receiver(&self, n: u8) {}
+    pub fn just_receiver(&self) {}
+    fn hidden(&self) {}
+}
+impl Private {
+    pub fn encode(&self) {}
+}
+impl Nested {
+    pub fn from_bytes(&self, data: &[u8]) {}
+}
+#[cfg(test)]
+pub fn test_only() {}
+#[cfg(test)]
+pub trait TestTrait {
+    fn default_fn(&self) { let c = || { if true {} }; c(); }
+}
+#[cfg(test)]
+impl Thing {
+    pub fn encode_test(&self) {}
+}
+/// plain docs
+pub fn free(input: &str) {}
+/// skip-example
+pub fn skip_marker() {}
+#[doc = "no example marker"]
+pub fn attr_marker() {}
+#[doc(hidden)]
+pub fn hidden_doc() {}
+#[doc = 1]
+pub fn nonlit_doc() {}
+#[doc = concat!("x")]
+pub fn nonlit_macro_doc() {}
+#[inline]
+pub fn inline_fn() {}
+pub fn ref_string(text: &String) {}
+pub fn vec_bytes(data: Vec<u8>) {}
+pub fn nested_slice(data: &[&[u8]]) {}
+pub fn generic_read<R: Read>(reader: R) {}
+pub fn where_bufread<R>(reader: R) where R: BufRead {}
+pub fn impl_read(reader: impl Read) {}
+pub fn dyn_read(reader: &dyn BufRead) {}
+pub fn array_bytes(data: [u8; 4]) {}
+pub fn other_slice(data: &[u16]) {}
+pub fn other_name(reader: &MyRead) {}
+proptest! {
+    fn prod_roundtrip() { roundtrip(); }
+}
+"#;
+
+    fn api_item<'a>(facts: &'a SourceFacts, name: &str) -> &'a PublicApiItem {
+        facts
+            .public_api_items
+            .iter()
+            .find(|item| item.name == name)
+            .unwrap_or_else(|| {
+                unreachable!("missing public item {name}: {:?}", facts.public_api_items)
+            })
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one API fixture covers public types, methods, docs and ingress shapes"
+    )]
+    fn public_api_items_cover_docs_ingress_and_public_owners() {
+        let scratch = Scratch::new("sf-api");
+        write(&scratch, "src/lib.rs", API_SRC);
+        write(&scratch, "tests/probe.rs", "fn noop() {}\n");
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        let names: Vec<&str> = facts
+            .public_api_items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        for want in [
+            "Thing",
+            "Kind",
+            "Codec",
+            "Codec::encode",
+            "Codec::default_method",
+            "Kind::from_str",
+            "Nested",
+            "Thing::encode",
+            "Thing::decode",
+            "Thing::receiver",
+            "Thing::just_receiver",
+            "Nested::from_bytes",
+            "free",
+            "skip_marker",
+            "attr_marker",
+            "hidden_doc",
+            "nonlit_doc",
+            "nonlit_macro_doc",
+            "inline_fn",
+            "ref_string",
+            "vec_bytes",
+            "nested_slice",
+            "generic_read",
+            "where_bufread",
+            "impl_read",
+            "dyn_read",
+            "array_bytes",
+            "other_slice",
+            "other_name",
+        ] {
+            assert!(names.contains(&want), "missing {want}: {names:?}");
+        }
+        for absent in [
+            "Hidden",
+            "Ghost",
+            "Ghost::encode",
+            "helper",
+            "Private",
+            "Private::encode",
+            "PrivateTrait",
+            "PrivateTrait::hidden_method",
+            "Thing::hidden",
+            "Thing::encode_test",
+            "test_only",
+            "TestTrait",
+        ] {
+            assert!(!names.contains(&absent), "unexpected {absent}: {names:?}");
+        }
+        assert!(!api_item(&facts, "Thing").is_function);
+        assert!(!api_item(&facts, "Thing").untrusted_ingress);
+        assert!(api_item(&facts, "Thing").has_doc_example);
+        assert!(api_item(&facts, "Kind::from_str").untrusted_ingress);
+        assert!(!api_item(&facts, "Kind").has_doc_example);
+        assert!(api_item(&facts, "Codec::encode").has_doc_example);
+        assert!(api_item(&facts, "Codec::encode").untrusted_ingress);
+        assert!(!api_item(&facts, "Codec::default_method").untrusted_ingress);
+        assert!(api_item(&facts, "Thing::encode").has_doc_example);
+        assert!(api_item(&facts, "Thing::encode").untrusted_ingress);
+        assert!(!api_item(&facts, "Thing::decode").has_doc_example);
+        assert!(!api_item(&facts, "Thing::decode").untrusted_ingress);
+        assert!(!api_item(&facts, "Thing::receiver").untrusted_ingress);
+        assert!(!api_item(&facts, "Thing::just_receiver").untrusted_ingress);
+        assert!(api_item(&facts, "Nested::from_bytes").untrusted_ingress);
+        assert!(!api_item(&facts, "free").has_doc_example);
+        assert!(api_item(&facts, "free").untrusted_ingress);
+        assert!(api_item(&facts, "skip_marker").has_doc_example);
+        assert!(api_item(&facts, "attr_marker").has_doc_example);
+        assert!(!api_item(&facts, "hidden_doc").has_doc_example);
+        assert!(!api_item(&facts, "nonlit_doc").has_doc_example);
+        assert!(!api_item(&facts, "nonlit_macro_doc").has_doc_example);
+        assert!(!api_item(&facts, "inline_fn").has_doc_example);
+        assert!(!api_item(&facts, "ref_string").untrusted_ingress);
+        assert!(!api_item(&facts, "vec_bytes").untrusted_ingress);
+        assert!(api_item(&facts, "nested_slice").untrusted_ingress);
+        assert!(api_item(&facts, "generic_read").untrusted_ingress);
+        assert!(api_item(&facts, "where_bufread").untrusted_ingress);
+        assert!(api_item(&facts, "impl_read").untrusted_ingress);
+        assert!(api_item(&facts, "dyn_read").untrusted_ingress);
+        assert!(!api_item(&facts, "array_bytes").untrusted_ingress);
+        assert!(!api_item(&facts, "other_slice").untrusted_ingress);
+        assert!(!api_item(&facts, "other_name").untrusted_ingress);
+        assert!(facts.closures.is_empty(), "{:?}", facts.closures);
+        assert!(
+            facts.property_tests.is_empty(),
+            "{:?}",
+            facts.property_tests
+        );
+    }
+
+    #[test]
+    fn binary_crates_collect_no_public_api_items() {
+        let scratch = Scratch::new("sf-bin");
+        write(
+            &scratch,
+            "src/main.rs",
+            "pub fn one(input: &str) -> usize { input.len() }\npub struct Bin;\nimpl Bin { pub fn run(&self, input: &str) -> usize { input.len() } }\npub trait BinTrait { fn go(&self, input: &str); }\n",
+        );
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        assert!(facts.public_api_items.is_empty());
+        assert_eq!(facts.production_files, vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn doc_markers_cover_fences_skip_forms_and_plain_docs() {
+        for marker in [
+            "no_run",
+            "no-run",
+            "no example",
+            "no-example",
+            "skip example",
+            "skip-example",
+        ] {
+            assert!(has_example_marker(marker), "{marker}");
+        }
+        assert!(has_example_marker("Example:\n```rust\nx\n```"));
+        assert!(!has_example_marker("plain documentation"));
+    }
+
+    const PROP_SRC: &str = r#"use proptest::prelude::*;
+macro_rules! noop { () => {}; }
+proptest! {
+    fn roundtrip_prop(x in 0u8..2) {
+        encode(x);
+        let nested = { decode(x) };
+        let _ = nested;
+    }
+    fn other_prop(x in 0u8..2) { assert!(x < 3); }
+}
+quickcheck! {
+    fn quick_rt(x: u8) -> bool { round_trip(x) }
+}
+proptest! { fn plain_prop(x in 0u8..2) { assert!(x < 2); } }
+#[quickcheck]
+fn attr_rt(x: u8) -> bool { serialize(&x); deserialize(&x); true }
+#[proptest]
+fn attr_prop(x: u8) {}
+#[test]
+fn path_prop() {
+    let _ = proptest::test_runner::TestRunner::new(Default::default());
+}
+#[test]
+fn nested_proptest_macro() {
+    proptest! {
+        fn inner_rt(x: u8) { to_bytes(&x); from_bytes(&[x]); }
+    }
+}
+#[test]
+fn plain_test() { assert_eq!(1, 1); }
+#[test]
+fn ordinary_path() { let _ = std::mem::drop(1); }
+"#;
+
+    #[test]
+    fn roundtrip_properties_scan_macros_attrs_and_paths() {
+        let scratch = Scratch::new("sf-prop");
+        write(&scratch, "src/lib.rs", "pub fn ok() {}\n");
+        write(&scratch, "tests/property.rs", PROP_SRC);
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        let got: Vec<(String, bool)> = facts
+            .property_tests
+            .iter()
+            .map(|test| (test.location.clone(), test.roundtrip))
+            .collect();
+        let mut want = vec![
+            (loc("tests/property.rs", PROP_SRC, "proptest! {"), true),
+            (loc("tests/property.rs", PROP_SRC, "quickcheck! {"), true),
+            (loc("tests/property.rs", PROP_SRC, "fn plain_prop"), false),
+            (loc("tests/property.rs", PROP_SRC, "fn attr_rt"), true),
+            (loc("tests/property.rs", PROP_SRC, "fn attr_prop"), false),
+            (loc("tests/property.rs", PROP_SRC, "fn path_prop"), false),
+            (
+                loc("tests/property.rs", PROP_SRC, "fn nested_proptest_macro"),
+                true,
+            ),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn push_word_lowercases_and_separates_identifiers() {
+        let mut words = String::new();
+        push_word(&mut words, "AbC");
+        push_word(&mut words, "dE");
+        assert_eq!(words, "abc de ");
+    }
+
+    #[test]
+    fn words_roundtrip_recognizes_every_codec_pair_and_rejects_partials() {
+        for words in [
+            "roundtrip",
+            "round_trip",
+            "encode decode",
+            "serialize deserialize",
+            "to_bytes from_bytes",
+            "parse format",
+        ] {
+            assert!(words_roundtrip(words), "{words}");
+        }
+        for words in [
+            "",
+            "encode",
+            "decode",
+            "parse",
+            "serialize only",
+            "formatter",
+        ] {
+            assert!(!words_roundtrip(words), "{words}");
+        }
+    }
+
+    const LIB_SRC: &str = r#"pub fn guarded() -> u8 {
+    1
+}
+#[test]
+fn root_source_grep() {
+    let text = fs::read_to_string("src/lib.rs").unwrap();
+    assert!(text.contains("guarded"));
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn module_source_grep() {
+        let text = std::fs::read_to_string("src/lib.rs").unwrap();
+        assert_ne!(text, "");
+    }
+}
+pub fn production_probe() -> bool {
+    let text = fs::read_to_string("src/lib.rs").unwrap();
+    assert!(text.contains("guarded"));
+    true
+}
+"#;
+
+    const SOURCE_GREP: &str = r#"use std::fs;
+use std::path::{Path, PathBuf};
+macro_rules! noop { () => {}; }
+#[test]
+fn literal_fs_read_asserts() {
+    let text = fs::read_to_string("src/lib.rs").unwrap();
+    assert!(text.contains("guarded"));
+}
+#[test]
+fn include_str_asserts() {
+    let text = include_str!("../src/lib.rs");
+    assert_eq!(text.len(), 1);
+}
+#[test]
+fn assert_include_str_asserts() {
+    assert!(include_str!("../src/lib.rs").contains("guarded"));
+}
+#[test]
+fn path_new_local_assert() {
+    let path = Path::new("src/lib.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_ne!(text, "");
+}
+#[test]
+fn pathbuf_from_direct_assert() {
+    let text = std::fs::read_to_string(PathBuf::from("src/lib.rs")).unwrap();
+    assert!(text.contains("x"));
+}
+#[test]
+fn concat_manifest_assert() {
+    let text = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs")).unwrap();
+    assert!(!text.is_empty());
+}
+#[test]
+fn concat_literals_assert() {
+    let text = std::fs::read(concat!("src/", "lib.rs",)).unwrap();
+    assert!(!text.is_empty());
+}
+#[test]
+fn paren_reference_assert() {
+    let text = fs::read_to_string(("src/lib.rs")).unwrap();
+    assert!(text.contains("x"));
+}
+#[test]
+fn reference_local_assert() {
+    let path = &"src/lib.rs";
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("x"));
+}
+#[test]
+fn read_to_end_assert() {
+    let mut buf = Vec::new();
+    let _ = std::fs::read_to_end("src/lib.rs", &mut buf);
+    assert!(buf.len() > 0);
+}
+#[test]
+fn read_exact_assert() {
+    let mut buf = vec![0u8; 4];
+    let _ = fs::read_exact("src/lib.rs", &mut buf);
+    assert!(buf.len() == 4);
+}
+#[test]
+fn read_without_assert() {
+    let _ = fs::read_to_string("src/lib.rs").unwrap();
+}
+#[test]
+fn fixture_join_not_flagged() {
+    let repo = Path::new(".");
+    let text = fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    assert!(text.contains("x"));
+}
+#[test]
+fn non_production_read() {
+    let text = fs::read_to_string("tests/other.rs").unwrap();
+    assert!(text.contains("x"));
+}
+#[test]
+fn invalid_paths_not_flagged() {
+    let _ = fs::read_to_string("/src/lib.rs");
+    let _ = fs::read_to_string("../../src/lib.rs");
+    let _ = fs::read_to_string(make_path());
+    let _ = fs::read_to_string(unbound);
+    let _ = fs::read_to_string();
+    let _ = include_str!(1);
+    let _ = include_str!("../src/lib.rs", "extra");
+    let _ = fs::read_to_string(Path::new());
+    let _ = fs::read_to_string(Path::new(1));
+    let _ = fs::read_to_string(Path::from("src/lib.rs"));
+    let _ = fs::read_to_string(PathBuf::new("src/lib.rs"));
+    let _ = fs::read_to_string(concat!());
+    let _ = fs::read_to_string(concat!("src/lib.rs", thing));
+    let _ = fs::read_to_string(concat!(env!("OTHER"), "src/lib.rs"));
+    let _ = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR")));
+    let _ = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR") !, "src/lib.rs"));
+    let _ = fs::read_to_string(concat!(1));
+    let _ = fs::read_to_string(concat!(("src/lib.rs")));
+    let _ = fs::read_to_string(concat!(env "CARGO_MANIFEST_DIR", "src/lib.rs"));
+    let _ = fs::read_to_string(concat!(env : ("CARGO_MANIFEST_DIR"), "src/lib.rs"));
+    let _ = fs::read_to_string(concat!(env!(x), "src/lib.rs"));
+    let _ = fs::read_to_string(concat!(thing ! ("CARGO_MANIFEST_DIR"), "src/lib.rs"));
+    let _ = fs::read_to_string(foo::BAR);
+    let chosen = vec!["src/lib.rs"];
+    let _ = fs::read_to_string(chosen);
+    let later: u8;
+    assert!(true);
+}
+#[test]
+fn other_calls_and_locals_not_flagged() {
+    let value = 1;
+    let (a, b) = (value, 2);
+    let _ = (a, b, compute("src/lib.rs"));
+    let _ = fs::read_to_string(String::from("src/lib.rs"));
+    let text = if true { "src/lib.rs" } else { "x" };
+    let _ = fs::read_to_string(text);
+    assert!(true);
+}
+#[test]
+fn bad_assert_tokens_not_flagged() {
+    assert!(1 +);
+    println!("x");
+}
+mod nested {
+    #[test]
+    fn nested_grep() {
+        let text = fs::read_to_string("src/lib.rs").unwrap();
+        assert!(text.contains("guarded"));
+    }
+}
+"#;
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one source-grep fixture covers every static read form and precision guard"
+    )]
+    fn source_text_assertions_flag_only_static_production_reads() {
+        let scratch = Scratch::new("sf-grep");
+        write(&scratch, "src/lib.rs", LIB_SRC);
+        write(&scratch, "tests/other.rs", "fn helper() {}\n");
+        write(&scratch, "tests/source_grep.rs", SOURCE_GREP);
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        let mut got = facts.source_text_assertions;
+        let call = |marker: &str, needle: &str| {
+            format!(
+                "tests/source_grep.rs:{}",
+                line_after(SOURCE_GREP, marker, needle)
+            )
+        };
+        let mut want = vec![
+            loc("src/lib.rs", LIB_SRC, "fs::read_to_string(\"src/lib.rs\")"),
+            loc(
+                "src/lib.rs",
+                LIB_SRC,
+                "std::fs::read_to_string(\"src/lib.rs\")",
+            ),
+            call(
+                "fn literal_fs_read_asserts",
+                "fs::read_to_string(\"src/lib.rs\")",
+            ),
+            call("fn include_str_asserts", "include_str!(\"../src/lib.rs\")"),
+            loc("tests/source_grep.rs", SOURCE_GREP, "assert!(include_str!"),
+            call("fn path_new_local_assert", "std::fs::read_to_string(path)"),
+            call(
+                "fn pathbuf_from_direct_assert",
+                "PathBuf::from(\"src/lib.rs\")",
+            ),
+            call("fn concat_manifest_assert", "concat!(env!"),
+            call("fn concat_literals_assert", "concat!(\"src/\", \"lib.rs\""),
+            call(
+                "fn paren_reference_assert",
+                "fs::read_to_string((\"src/lib.rs\"))",
+            ),
+            call("fn reference_local_assert", "fs::read_to_string(path)"),
+            call("fn read_to_end_assert", "std::fs::read_to_end"),
+            call("fn read_exact_assert", "fs::read_exact"),
+            call("fn nested_grep", "fs::read_to_string(\"src/lib.rs\")"),
+        ];
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    const COMMENT_SRC: &str = r###"// line TODO: validate input
+let s = "// not comment /* also */";
+let e = "escaped \" // still string";
+let raw = r#"// raw /* not comment */"#;
+let braw = br##"// byte raw"##;
+let c = '/';
+let esc = '\'';
+let esc2 = '\\';
+let nl = '\n';
+let life: &'a str = "x";
+let multi = "first
+second";
+/* outer
+   /* inner */
+   still */
+/// doc ///
+fn f() {}
+// tail comment"###;
+
+    #[test]
+    fn comment_scanner_skips_literals_nests_blocks_and_tracks_lines() {
+        let mut out = Vec::new();
+        collect_comments(COMMENT_SRC, "src/lib.rs", &mut out);
+        let lines: Vec<&str> = out.iter().map(|c| c.location.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "src/lib.rs:1",
+                "src/lib.rs:13",
+                "src/lib.rs:16",
+                "src/lib.rs:18"
+            ]
+        );
+        let texts: Vec<&str> = out.iter().map(|comment| comment.text.as_str()).collect();
+        assert!(texts.first().is_some_and(|text| text.contains("line TODO")));
+        assert!(texts
+            .get(1)
+            .is_some_and(|text| text.starts_with("/* outer")));
+        assert!(texts.get(1).is_some_and(|text| text.contains("inner")));
+        assert!(texts.get(1).is_some_and(|text| text.contains("still")));
+        assert!(texts.get(2).is_some_and(|text| text.contains("doc")));
+        assert!(texts.get(3).is_some_and(|text| text.contains("tail")));
+        assert_eq!(comment_text("abc", 0, 2), "ab");
+        assert_eq!(comment_text("  x  ", 0, 5), "x");
+        assert_eq!(comment_text("abc", 0, 99), "");
+    }
+
+    #[test]
+    fn comment_scanner_handles_unterminated_and_edge_literals() {
+        let mut out = Vec::new();
+        collect_comments("/* open", "a.rs", &mut out);
+        assert_eq!(out.len(), 1);
+        collect_comments("// eof", "b.rs", &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(skip_string(b"\"abc", 0), Some(4));
+        assert_eq!(skip_string(b"\"a\\\"b\"", 0), Some(6));
+        assert_eq!(skip_string(b"\"ab\\c\"x", 0), Some(6));
+        assert_eq!(skip_raw_string(b"r#\"a\"#b#", 0), Some(6));
+        assert_eq!(skip_raw_string(b"r#\"open", 0), Some(7));
+        assert_eq!(skip_raw_string(b"r\"a\"", 0), Some(4));
+        assert_eq!(skip_char(b"'a'", 0), Some(3));
+        assert_eq!(skip_char(b"x'a'", 1), Some(4));
+        assert_eq!(skip_char(b"'\\n'", 0), Some(4));
+        assert_eq!(skip_char(b"'\n'", 0), None);
+        assert_eq!(skip_char(b"'", 0), None);
+        assert_eq!(skip_char(b"'\n", 0), None);
+        assert_eq!(escaped_char_end(b"'\\", 0), None);
+        assert_eq!(escaped_char_end(b"'\\''", 0), Some(4));
+        assert_eq!(escaped_char_end(b"'\\aaaaaaaaaaaa'", 0), None);
+        assert_eq!(raw_string_start(b"br##\"x\"##", 0), Some((5, 2)));
+        assert_eq!(raw_string_start(b"r#name", 0), None);
+        assert_eq!(raw_string_start(b"x\"", 0), None);
+        assert_eq!(line_comment_end(b"x", 0), None);
+        assert_eq!(block_comment_end(b"x", 0), None);
+        assert_eq!(skip_literal(b"x", 0), None);
+        assert!(newline_count(b"a\n\nb") == 2);
+        assert_eq!(newlines_between(b"a\nb", 0, 3), 1);
+        assert_eq!(newlines_between(b"a", 0, 9), 0);
+        assert!(has_at(b"abc", 3, b"") && !has_at(b"abc", 3, b"a"));
+    }
+
+    #[test]
+    fn rel_path_helpers_cover_normalize_bases_and_edges() {
+        assert_eq!(normalize_rel("a/./b"), Some("a/b".to_string()));
+        assert_eq!(normalize_rel("a/../b"), Some("b".to_string()));
+        assert_eq!(normalize_rel("a/../../b"), None);
+        assert_eq!(normalize_rel(""), None);
+        assert_eq!(file_dir("src/a.rs"), "src");
+        assert_eq!(file_dir("lib.rs"), "");
+        assert_eq!(join_prefix("", "src/a.rs"), "src/a.rs");
+        assert_eq!(join_prefix("pkg", "src/a.rs"), "pkg/src/a.rs");
+        assert_eq!(
+            target_rel(
+                "pkg/tests/a.rs",
+                "pkg",
+                "../src/lib.rs",
+                PathBase::FileRelative
+            ),
+            Some("pkg/src/lib.rs".to_string())
+        );
+        assert_eq!(
+            target_rel("tests/a.rs", "", "src/lib.rs", PathBase::CrateRoot),
+            Some("src/lib.rs".to_string())
+        );
+        assert_eq!(
+            target_rel("tests/a.rs", "", "/src/lib.rs", PathBase::CrateRoot),
+            None
+        );
+        assert_eq!(
+            target_rel("tests/a.rs", "", "../../lib.rs", PathBase::CrateRoot),
+            None
         );
     }
 }

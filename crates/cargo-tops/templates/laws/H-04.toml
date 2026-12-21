@@ -1,6 +1,6 @@
 id = "H-04"
 name = "no_source_text_assertions"
 severity = "hard"
-reader = "none"
+reader = "source"
 rationale = "Grepping source text checks spelling rather than behavior and can pass without exercising the build."
 fix = "Replace source-text greps with structural or behavioral assertions over compiled code."

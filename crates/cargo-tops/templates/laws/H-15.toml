@@ -1,6 +1,6 @@
 id = "H-15"
 name = "roundtrip_property"
 severity = "hard"
-reader = "none"
+reader = "source"
 rationale = "Fixture-only parser tests miss inputs that break the encode and decode roundtrip."
 fix = "Add a roundtrip property test over generated inputs."
