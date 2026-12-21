@@ -323,7 +323,7 @@ fn hunk_start(line: &str) -> Result<u64, String> {
         .next()
         .unwrap_or(new)
         .parse::<u64>()
-        .map_err(|_| format!("malformed hunk header: {line}"))
+        .map_err(|err| format!("malformed hunk header {line}: {err}"))
 }
 
 fn parse_diff_path(raw: &str) -> Result<Option<String>, String> {
