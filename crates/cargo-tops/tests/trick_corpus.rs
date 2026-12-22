@@ -73,7 +73,7 @@ for arg in "$@"; do
       if [ "$1 $2" = "llvm-cov nextest" ]; then
         j="$PWD/target/nextest/ci"
         mkdir -p "$j"
-        if [ -f "$REPORTS/junit.xml" ]; then cp "$REPORTS/junit.xml" "$j/junit.xml"; else printf '%s\n' '<testsuites><testsuite name="s"><testcase name="property_stub" classname="s" time="0.01"/><testcase name="acceptance_stub" classname="s" time="0.01"/></testsuite></testsuites>' > "$j/junit.xml"; fi
+        if [ -f "$REPORTS/nextest-junit.xml" ]; then cp "$REPORTS/nextest-junit.xml" "$j/junit.xml"; else printf '%s\n' '<testsuites><testsuite name="s"><testcase name="property_stub" classname="s" time="0.01"/><testcase name="acceptance_stub" classname="s" time="0.01"/></testsuite></testsuites>' > "$j/junit.xml"; fi
       fi
       ;;
   esac
