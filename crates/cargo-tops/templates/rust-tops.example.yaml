@@ -5,7 +5,7 @@
 protocol:
   id: rust-tops
   version: "1.10.0"
-  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.10.0/PROTOCOL.md"
+  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.11.0/PROTOCOL.md"
   adopted: "2026-09-24"
 
 enforce: ratchet

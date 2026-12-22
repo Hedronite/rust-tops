@@ -7,17 +7,19 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`1.10.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.10.0`, Cargo `0.10.0` |
+| Package | `cargo-tops` and git tag | `v0.11.0`, Cargo `0.11.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-22
+
+**Patch-coverage and trick-corpus release on protocol 1.10.0.** Package `0.11.0` ships the opt-in `gates.coverage.patch_line_min_pct` changed-line floor with the pure diff/LCOV engine and structured `report.json` `judged.patch` summaries, the 30-fixture adversarial trick corpus with its honest `27 of 30 caught (90.0%)` catch rate and `xtask docs` README lock, and the stale laws-count correction. No default threshold or part of the CRAP formula changed; zero new external crates.
 
 ### Added
 
-- **Adversarial trick corpus (30 single-cheat fixtures) and docs lock.** `crates/cargo-tops/tests/fixtures/tricks/` adds `manifest.toml` and 30 under-30-line fixtures across lints, suppressions, unsafe, coverage, patch coverage, CRAP, mutation, property, workflow/law and source-law cheats. The fast stub-tool `tests/trick_corpus.rs` runs each fixture's actual gate outcome, asserts every payload stays under 30 lines and `caught >= 27`, verifies `cargo package --list --locked -p cargo-tops` stays at 157 files (156 before G1 added `src/patch_coverage.rs`) with zero `tests/` or `fixtures/tricks/` entries, and prints `Trick corpus: 27 of 30 caught (90.0%) — 3 known gaps: closure-hidden CRAP, `Result::unwrap_or_default()`, production `Box::leak`.` The three known misses are asserted to exit 0. The `nextest` CI job prints the catch rate with no new tool installs; `cargo xtask docs` locks the manifest against the README `<!-- trick-corpus:start -->` block, and the stale README laws count is fixed to 25 of 53. Package stays `0.10.0` and protocol stays `1.10.0`.
+- **Adversarial trick corpus (30 single-cheat fixtures) and docs lock.** `crates/cargo-tops/tests/fixtures/tricks/` adds `manifest.toml` and 30 under-30-line fixtures across lints, suppressions, unsafe, coverage, patch coverage, CRAP, mutation, property, workflow/law and source-law cheats. The fast stub-tool `tests/trick_corpus.rs` runs each fixture's actual gate outcome, asserts every payload stays under 30 lines and `caught >= 27`, verifies `cargo package --list --locked -p cargo-tops` stays at 157 files (156 before G1 added `src/patch_coverage.rs`) with zero `tests/` or `fixtures/tricks/` entries, and prints `Trick corpus: 27 of 30 caught (90.0%) — 3 known gaps: closure-hidden CRAP, `Result::unwrap_or_default()`, production `Box::leak`.` The three known misses are asserted to exit 0. The `nextest` CI job prints the catch rate with no new tool installs; `cargo xtask docs` locks the manifest against the README `<!-- trick-corpus:start -->` block, and the stale README laws count is fixed to 25 of 53. Protocol stays `1.10.0`; package moves to `0.11.0`.
 
-- **Protocol 1.10.0 — optional patch coverage on changed lines (`gates.coverage.patch_line_min_pct`).** The coverage layer reads the committed `HEAD` diff against the merge base (`git -c core.quotePath=false diff --find-renames --unified=0 --no-color --no-ext-diff <merge-base> HEAD`) and intersects changed lines with LCOV `SF:`/`DA:`/`end_of_record` through `Scope::production` (tests, benches, examples and `exclude_globs` excluded). Missing or unresolved bases (even outside CI), failed diffs, malformed LCOV and changed production files absent from LCOV fail the coverage layer closed; empty diffs, pure renames and zero executable changed lines pass with `status: "empty"`. Live `coverage` exemptions skip a file's patch lines; the floor binds under `hard` and `ratchet` and is recorded/masked under `advisory`; Baseline v2 gains no fields. `report.json` adds `layers[coverage].judged.patch` and failure lines name sorted missed `path:line` values. The schema adds the optional key; `profiles/*.yaml` defaults and the CRAP formula/thresholds are unchanged. Package stays `0.10.0` until the `0.11.0` release.
+- **Protocol 1.10.0 — optional patch coverage on changed lines (`gates.coverage.patch_line_min_pct`).** The coverage layer reads the committed `HEAD` diff against the merge base (`git -c core.quotePath=false diff --find-renames --unified=0 --no-color --no-ext-diff <merge-base> HEAD`) and intersects changed lines with LCOV `SF:`/`DA:`/`end_of_record` through `Scope::production` (tests, benches, examples and `exclude_globs` excluded). Missing or unresolved bases (even outside CI), failed diffs, malformed LCOV and changed production files absent from LCOV fail the coverage layer closed; empty diffs, pure renames and zero executable changed lines pass with `status: "empty"`. Live `coverage` exemptions skip a file's patch lines; the floor binds under `hard` and `ratchet` and is recorded/masked under `advisory`; Baseline v2 gains no fields. `report.json` adds `layers[coverage].judged.patch` and failure lines name sorted missed `path:line` values. The schema adds the optional key; `profiles/*.yaml` defaults and the CRAP formula/thresholds are unchanged. Package moves to `0.11.0` on protocol `1.10.0`.
 
 ## [0.10.0] - 2026-12-21
 
@@ -463,7 +465,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Hedronite/rust-tops/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Hedronite/rust-tops/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Hedronite/rust-tops/compare/v0.8.2...v0.9.0
 [0.8.2]: https://github.com/Hedronite/rust-tops/compare/v0.8.1...v0.8.2
