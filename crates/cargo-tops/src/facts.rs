@@ -1117,6 +1117,27 @@ fn msrv_enforced(ctx: &Ctx<'_>) -> Choice {
     })
 }
 
+/// A channel date is `YYYY-MM-DD`, with digits everywhere else.
+fn dated_channel(date: &str) -> bool {
+    date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
+/// A numeric channel has two or three non-empty ASCII digit parts.
+fn numeric_channel(channel: &str) -> bool {
+    let parts: Vec<&str> = channel.split('.').collect();
+    (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// `1.85`, `1.85.0`, or a dated channel such as `nightly-2026-10-01`.
 fn versioned(channel: &str) -> bool {
     let channel = channel.trim();
@@ -1124,20 +1145,9 @@ fn versioned(channel: &str) -> bool {
         .iter()
         .find_map(|p| channel.strip_prefix(p))
     {
-        return date.len() == 10
-            && date.bytes().enumerate().all(|(i, b)| {
-                if i == 4 || i == 7 {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit()
-                }
-            });
+        return dated_channel(date);
     }
-    let parts: Vec<&str> = channel.split('.').collect();
-    (2..=3).contains(&parts.len())
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    numeric_channel(channel)
 }
 
 pub(crate) fn toolchain_channel(raw: &str) -> Option<String> {
@@ -3426,7 +3436,13 @@ mod tests {
 
     #[test]
     fn versioned_channels() {
-        for pinned in ["1.85", "1.99.1", "nightly-2026-10-01", "stable-2026-01-31"] {
+        for pinned in [
+            "1.85",
+            "1.85.0",
+            "1.99.1",
+            "nightly-2026-10-01",
+            "stable-2026-01-31",
+        ] {
             assert!(versioned(pinned), "{pinned}");
         }
         for loose in [
@@ -3435,7 +3451,12 @@ mod tests {
             "beta",
             "1",
             "1.x",
+            "1.2.3.4",
+            "1..2",
             "nightly-2026-1-1",
+            "nightly-2026/10-01",
+            "nightly-2026-10/01",
+            "nightly-2026-10-0a",
             "{MSRV}",
         ] {
             assert!(!versioned(loose), "{loose}");

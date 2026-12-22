@@ -11,7 +11,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::source_facts::{
-    CfgTargets, FuzzFacts, PublicApiItem, SourceFacts, SourceSnapshot, SOURCE_UNPARSEABLE,
+    CfgTargets, FieldFact, FuzzFacts, PublicApiItem, SourceFacts, SourceSnapshot,
+    SOURCE_UNPARSEABLE,
 };
 
 use super::{fact, with_workflows, Choice, Ctx, Workflow, RUN_DEPENDENT};
@@ -147,26 +148,37 @@ pub(crate) fn contract_verdict(ctx: &Ctx<'_>) -> Choice {
 /// H-12: private fields written but never read, without a consumer derive.
 pub(crate) fn write_only_verdict(ctx: &Ctx<'_>) -> Choice {
     with_source(ctx, |facts| {
-        let mut offenders = Vec::new();
-        for structure in &facts.structs {
-            if structure.consumer_trait {
-                continue;
-            }
-            for field in &structure.fields {
-                if field.private
-                    && facts.field_writes.contains(&field.name)
-                    && !facts.field_reads.contains(&field.name)
-                {
-                    offenders.push(field.location.clone());
-                }
-            }
-        }
+        let offenders = write_only_offenders(facts);
         if offenders.is_empty() {
             fact(true, Vec::new())
         } else {
             fact(false, offenders)
         }
     })
+}
+
+/// A private field the crate writes but never reads.
+fn field_written_without_read(field: &FieldFact, facts: &SourceFacts) -> bool {
+    field.private
+        && facts.field_writes.contains(&field.name)
+        && !facts.field_reads.contains(&field.name)
+}
+
+/// Locations of write-only fields, skipping consumer-derived structures.
+fn write_only_offenders(facts: &SourceFacts) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for structure in &facts.structs {
+        if !structure.consumer_trait {
+            offenders.extend(
+                structure
+                    .fields
+                    .iter()
+                    .filter(|field| field_written_without_read(field, facts))
+                    .map(|field| field.location.clone()),
+            );
+        }
+    }
+    offenders
 }
 
 /// H-17: auth tag or MAC compared with ordinary equality.
@@ -886,7 +898,14 @@ mod tests {
             ..SourceFacts::default()
         };
         let clean = facts(vec![
-            structure(false, vec![field("id", true), field("label", false)]),
+            structure(
+                false,
+                vec![
+                    field("id", true),
+                    field("label", false),
+                    field("untouched", true),
+                ],
+            ),
             structure(true, vec![field("logged", true)]),
         ]);
         let ctx = test_ctx(&cfg, SourceSnapshot::Ready(clean));

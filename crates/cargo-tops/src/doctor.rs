@@ -663,6 +663,11 @@ fn agree((name, key, pin): (&str, &str, &str), channel: &str, report: &mut Repor
     );
 }
 
+/// A verified line `doctor` weighs itself: not `cargo` and not a bad pin.
+fn pin_is_reported(line: &Line, lock: &Pinned) -> bool {
+    line.key != CARGO.key && !lock.bad.contains(&line.key)
+}
+
 /// The selected pins against their tools, as `lock --verify --max-tier` reads
 /// them; every other pin listed.
 fn tool_pins(lock: &Pinned, tier: u8, report: &mut Report) {
@@ -676,7 +681,7 @@ fn tool_pins(lock: &Pinned, tier: u8, report: &mut Report) {
     // a pin that is not a version is already a finding, not a missing one.
     let known = lock::verify(&lock.good, needed, &mut probe)
         .into_iter()
-        .filter(|line| line.key != CARGO.key && !lock.bad.contains(&line.key));
+        .filter(|line| pin_is_reported(line, lock));
     for line in known {
         weigh(report, "tool-pin", &lock.name, line);
     }
@@ -1269,9 +1274,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        destination, has_scheme, install, list_item, local_path, shown, targets, without_code,
-        without_parents, Class, Report,
+        destination, has_scheme, install, list_item, local_path, pin_is_reported, shown, targets,
+        without_code, without_parents, Class, Pinned, Report, Selection,
     };
+    use crate::lock::{Line, Verdict};
 
     fn found(text: &str) -> Vec<(usize, String)> {
         targets(text)
@@ -1406,6 +1412,28 @@ mod tests {
             report.find("link", class, "d", "f");
             assert_eq!(report.exit_code(), code, "{class:?}");
         }
+    }
+
+    #[test]
+    fn pin_is_reported_skips_cargo_and_bad_pins() {
+        let lock = Pinned {
+            name: "rust-tops.lock".into(),
+            at: PathBuf::from("."),
+            good: std::collections::BTreeMap::new(),
+            bad: vec!["bad".into()],
+            tools: Selection::Nothing,
+        };
+        let line = |key: &str| Line {
+            key: key.into(),
+            pin: "1.0.0".into(),
+            asked: String::new(),
+            verdict: Verdict::Ok {
+                found: "1.0.0".into(),
+            },
+        };
+        assert!(!pin_is_reported(&line("cargo"), &lock));
+        assert!(!pin_is_reported(&line("bad"), &lock));
+        assert!(pin_is_reported(&line("rustc"), &lock));
     }
 
     #[test]

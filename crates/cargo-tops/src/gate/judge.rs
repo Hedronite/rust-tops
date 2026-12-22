@@ -436,6 +436,32 @@ pub(crate) fn ran_commands(runs: &[Run], shared: &[(&str, &str)]) -> usize {
         .count()
 }
 
+/// Whether `run` is a found command that belongs to layer `id`.
+fn run_counts_for(run: &Run, id: &str) -> bool {
+    run.layer == id && !run.outcome.lacks_tool() && run.ran()
+}
+
+/// Whether `runs` holds no found command for layer `id`.
+fn layer_without_command(id: &str, runs: &[Run]) -> bool {
+    !runs.iter().any(|run| run_counts_for(run, id))
+}
+
+/// The clauses naming layers that took the coverage or unit run.
+fn took_clauses(shared: &[(&str, &str)]) -> String {
+    let mut clauses = String::new();
+    for from in ["coverage", "unit"] {
+        let took: Vec<&str> = shared
+            .iter()
+            .filter(|(_, source)| *source == from)
+            .map(|(layer, _)| *layer)
+            .collect();
+        if !took.is_empty() {
+            clauses.push_str(&format!("; {} took the {from} run", took.join(", ")));
+        }
+    }
+    clauses
+}
+
 /// The `count:` line, and whether it is short: an enabled layer in range
 /// ran no command (NotRun, a missing tool, or a dry run). Every run belongs
 /// to one enabled layer, so fewer commands than layers is always short. A
@@ -456,11 +482,12 @@ pub(crate) fn command_count(
     let none: Vec<&str> = enabled
         .iter()
         .map(|layer| layer.id.as_str())
-        .filter(|id| match *id {
-            "laws" => !laws_judged,
-            _ => !runs
-                .iter()
-                .any(|run| run.layer == *id && !run.outcome.lacks_tool() && run.ran()),
+        .filter(|id| {
+            if *id == "laws" {
+                !laws_judged
+            } else {
+                layer_without_command(id, runs)
+            }
         })
         .collect();
     let mut line = format!(
@@ -468,18 +495,7 @@ pub(crate) fn command_count(
         enabled.len() - none.len(),
         enabled.len()
     );
-    // A layer that took another's run is counted when that run happened,
-    // with the run named.
-    for from in ["coverage", "unit"] {
-        let took: Vec<&str> = shared
-            .iter()
-            .filter(|(_, source)| *source == from)
-            .map(|(layer, _)| *layer)
-            .collect();
-        if !took.is_empty() {
-            line.push_str(&format!("; {} took the {from} run", took.join(", ")));
-        }
-    }
+    line.push_str(&took_clauses(shared));
     if laws_judged {
         line.push_str("; laws judged in-process, no command");
     }
@@ -620,6 +636,31 @@ mod tests {
                 "count: 0 command(s) ran; 1 of 1 enabled layer(s) at tier <= 1 ran one; laws judged in-process, no command".to_string(),
                 false
             )
+        );
+    }
+
+    #[test]
+    fn command_count_names_took_runs_and_missing_layers() {
+        let unit: crate::config::Layer =
+            serde_saphyr::from_str("{ id: unit, enabled: true, tier: 1, runner: cargo nextest }")
+                .expect("layer");
+        let selected = [&unit];
+        let (line, short) =
+            super::command_count(0, &selected, &[], false, 1, &[("unit", "coverage")]);
+        assert!(short, "{line}");
+        assert_eq!(
+            line,
+            "count: 0 command(s) ran; 0 of 1 enabled layer(s) at tier <= 1 ran one; unit took the coverage run; none ran for: unit"
+        );
+        let laws: crate::config::Layer =
+            serde_saphyr::from_str("{ id: laws, enabled: true, tier: 0, runner: cargo-tops }")
+                .expect("layer");
+        let selected = [&laws];
+        let (line, short) = super::command_count(0, &selected, &[], false, 0, &[]);
+        assert!(short, "{line}");
+        assert_eq!(
+            line,
+            "count: 0 command(s) ran; 0 of 1 enabled layer(s) at tier <= 0 ran one; none ran for: laws"
         );
     }
 

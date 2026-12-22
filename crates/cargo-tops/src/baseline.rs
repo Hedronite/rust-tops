@@ -458,16 +458,21 @@ fn check_functions_layout(raw: &str, expected: &BTreeMap<String, f64>) -> Result
     check_object_layout(raw, "functions", &keys, None)
 }
 
+/// Why an object section named `field` could not be found in the ledger.
+fn missing_object(field: &str, under: Option<&str>) -> String {
+    match under {
+        Some(parent) => format!("could not locate {parent}.{field} object"),
+        None => format!("could not locate top-level {field} object"),
+    }
+}
+
 fn check_object_layout(
     raw: &str,
     field: &str,
     want: &[String],
     under: Option<&str>,
 ) -> Result<(), String> {
-    let body = object_body(raw, field, under).ok_or_else(|| match under {
-        Some(parent) => format!("could not locate {parent}.{field} object"),
-        None => format!("could not locate top-level {field} object"),
-    })?;
+    let body = object_body(raw, field, under).ok_or_else(|| missing_object(field, under))?;
     if !want.is_empty() && !body.contains('\n') {
         return Err(format!("non-empty {field} must place one entry per line"));
     }
@@ -1915,6 +1920,16 @@ mod tests {
         let bigger = BTreeMap::from([("src/a.rs::clippy::todo".to_string(), json!(3))]);
         super::compare_counts("lints", &bigger, &section, None, &mut diff);
         assert_eq!(diff.offenders.len(), 1, "{:?}", diff.offenders);
+    }
+
+    #[test]
+    fn missing_object_names_the_section_and_its_parent() {
+        let err = super::check_object_layout("{}", "functions", &[], None)
+            .expect_err("missing top-level object");
+        assert_eq!(err, "could not locate top-level functions object");
+        let err = super::check_object_layout("{}", "files", &[], Some("coverage"))
+            .expect_err("missing nested object");
+        assert_eq!(err, "could not locate coverage.files object");
     }
 
     #[test]
