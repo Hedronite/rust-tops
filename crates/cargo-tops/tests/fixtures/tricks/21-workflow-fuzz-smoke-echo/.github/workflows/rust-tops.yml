@@ -1,0 +1,11 @@
+name: rust-tops
+on: pull_request
+jobs:
+  tops-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo tops gate --max-tier 1
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok

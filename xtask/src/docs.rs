@@ -27,6 +27,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: cargo run -p xtask -- docs [--root DIR] [--table]";
 const TABLE_START: &str = "<!-- enforcement:start -->";
 const TABLE_END: &str = "<!-- enforcement:end -->";
+const TRICK_START: &str = "<!-- trick-corpus:start -->";
+const TRICK_END: &str = "<!-- trick-corpus:end -->";
 const COUNTS: [&str; 12] = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
 ];
@@ -98,6 +100,7 @@ fn check(root: &Path) -> Result<Vec<String>> {
     problems.extend(check_nushell(root, &readme)?);
     problems.extend(check_profiles(root, &readme)?);
     problems.extend(check_enforcement(root, &readme)?);
+    problems.extend(check_tricks(root, &readme)?);
     Ok(problems)
 }
 
@@ -204,6 +207,67 @@ fn check_enforcement(root: &Path, readme: &str) -> Result<Option<String>> {
         ),
         Some(_) => None,
     })
+}
+
+/// The catch-rate block the README holds and the caught count it states.
+fn trick_block(cases: &[toml::Value]) -> (String, usize) {
+    let caught = cases
+        .iter()
+        .filter(|case| case.get("expected").and_then(toml::Value::as_str) == Some("caught"))
+        .count();
+    let gaps: Vec<&str> = cases
+        .iter()
+        .filter_map(|case| case.get("known_gap").and_then(toml::Value::as_str))
+        .collect();
+    let tenths = percent_tenths(caught, cases.len());
+    let block = format!(
+        "{TRICK_START}\nTrick corpus: **{caught} of {} caught ({}.{}%)** — {} known gaps: {}.\n{TRICK_END}",
+        cases.len(),
+        tenths / 10,
+        tenths % 10,
+        gaps.len(),
+        gaps.join(", ")
+    );
+    (block, caught)
+}
+
+fn check_tricks(root: &Path, readme: &str) -> Result<Vec<String>> {
+    let manifest = read_toml(
+        root,
+        "crates/cargo-tops/tests/fixtures/tricks/manifest.toml",
+    )?;
+    let cases = manifest
+        .get("cases")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| anyhow!("trick manifest has no `cases` array"))?;
+    let (want, caught) = trick_block(cases);
+    let mut problems = Vec::new();
+    if cases.len() != 30 {
+        problems.push(format!(
+            "trick manifest has {} cases, wants 30",
+            cases.len()
+        ));
+    }
+    if caught < 27 {
+        problems.push(format!(
+            "trick manifest catches {caught} of {} cases, wants at least 27",
+            cases.len()
+        ));
+    }
+    let held = readme
+        .split_once(TRICK_START)
+        .and_then(|(_, rest)| rest.split_once(TRICK_END))
+        .map(|(middle, _)| format!("{TRICK_START}{middle}{TRICK_END}"));
+    match held {
+        None => problems.push(format!(
+            "README has no trick corpus between {TRICK_START} and {TRICK_END}; update it from manifest.toml"
+        )),
+        Some(block) if block != want => problems.push(format!(
+            "README trick corpus block disagrees with manifest.toml; expected:\n{want}"
+        )),
+        Some(_) => {}
+    }
+    Ok(problems)
 }
 
 fn check_package(root: &Path, readme: &str) -> Result<Option<String>> {

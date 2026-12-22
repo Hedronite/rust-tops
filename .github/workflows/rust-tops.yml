@@ -117,6 +117,8 @@ jobs:
       - run: cargo nextest run --workspace --all-features --profile ci
         env:
           RUST_TOPS_REQUIRE_NU: "1"
+      - name: Trick corpus catch rate
+        run: cargo test -p cargo-tops --test trick_corpus --locked -- --nocapture
       - run: cargo test --doc --workspace --all-features
 
   # tops-gate is the required Linux run (unit, integration and doc layers

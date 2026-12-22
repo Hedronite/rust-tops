@@ -1,0 +1,1 @@
+{"cargo_mutants_version":"27.1.0","caught":0,"missed":1,"timeout":0,"unviable":0,"total_mutants":1,"outcomes":[{"scenario":"Baseline","summary":"Success"},{"scenario":{"Mutant":{"name":"src/lib.rs:2:5: replace bump -> u8 with 0","file":"src/lib.rs","function":{"function_name":"bump"},"span":{"start":{"line":2,"column":5}}}},"summary":"MissedMutant"}]}
