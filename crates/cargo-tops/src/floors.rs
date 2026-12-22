@@ -20,8 +20,9 @@ use crate::exemptions::{self, Exemption};
 use crate::facts::{Outcome, Run};
 use crate::laws;
 use crate::lint_ratchet;
+use crate::patch_coverage::{self, PatchJudgement, PatchNumbers};
 use crate::scope::{crate_root, Scope};
-use crate::steps;
+use crate::steps::{self, Base};
 
 /// The default legacy v1 baseline, in the Cargo target directory (§16).
 pub(crate) const BASELINE: &str = "crap-baseline.json";
@@ -36,18 +37,26 @@ pub(crate) struct CoverageNumbers {
     pub(crate) per_file_line_floor: Option<f64>,
     /// Production files of the crate in the report.
     pub(crate) files: usize,
+    /// Changed-line patch numbers when `patch_line_min_pct` is configured.
+    pub(crate) patch: Option<PatchNumbers>,
 }
 
 impl CoverageNumbers {
     pub(crate) fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "files": self.files,
             "line_pct": self.line_pct,
             "region_pct": self.region_pct,
             "line_floor": self.line_floor,
             "region_floor": self.region_floor,
             "per_file_line_floor": self.per_file_line_floor,
-        })
+        });
+        if let Some(patch) = &self.patch {
+            if let Some(map) = value.as_object_mut() {
+                map.insert("patch".into(), serde_json::json!(patch));
+            }
+        }
+        value
     }
 }
 
@@ -95,7 +104,13 @@ pub(crate) struct Judged {
     clippy::too_many_lines,
     reason = "judge assembles coverage, CRAP and static-lint floors in gate order"
 )]
-pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -> Judged {
+pub(crate) fn judge(
+    dir: &Path,
+    cfg: &TopsConfig,
+    runs: &[Run],
+    report: &Path,
+    base: &Base,
+) -> Judged {
     let coverage = layer_passed(runs, "coverage");
     let crap = layer_passed(runs, "crap");
     let static_lint = layer_passed(runs, "static-lint");
@@ -114,7 +129,7 @@ pub(crate) fn judge(dir: &Path, cfg: &TopsConfig, runs: &[Run], report: &Path) -
     let mut judged = Judged::default();
     attach_ledger_faults(&mut judged, dir, cfg, &ledger, runs);
     if coverage {
-        let (found, numbers) = judge_coverage(cfg, &scope, report, &today, &ledger);
+        let (found, numbers) = judge_coverage(cfg, &scope, report, &today, &ledger, base);
         judged.coverage_problems += found.len();
         judged.problems.extend(found);
         judged.coverage = Some(numbers);
@@ -280,12 +295,23 @@ fn layer_passed(runs: &[Run], layer: &str) -> bool {
         .any(|run| run.layer == layer && run.outcome == Outcome::Passed)
 }
 
+fn announce_coverage(scope: &Scope, gate: &crate::config::CoverageGate) {
+    println!(
+        "\n==> [coverage] floors for {}: line {}, region {}, per-file line {}",
+        scope.root().display(),
+        floor(gate.line_min_pct),
+        floor(gate.region_min_pct),
+        floor(gate.per_file_line_min_pct)
+    );
+}
+
 fn judge_coverage(
     cfg: &TopsConfig,
     scope: &Scope,
     report: &Path,
     today: &str,
     ledger: &LedgerLoad,
+    base: &Base,
 ) -> (Vec<String>, CoverageNumbers) {
     let gate = &cfg.gates.coverage;
     let mut numbers = CoverageNumbers {
@@ -294,13 +320,7 @@ fn judge_coverage(
         per_file_line_floor: gate.per_file_line_min_pct,
         ..CoverageNumbers::default()
     };
-    println!(
-        "\n==> [coverage] floors for {}: line {}, region {}, per-file line {}",
-        scope.root().display(),
-        floor(gate.line_min_pct),
-        floor(gate.region_min_pct),
-        floor(gate.per_file_line_min_pct)
-    );
+    announce_coverage(scope, gate);
     if !coverage_floor::floors_set(gate) {
         println!("    no floor is set, so there is nothing to judge");
         return (Vec::new(), numbers);
@@ -322,8 +342,23 @@ fn judge_coverage(
         }
         Err(err) => problems.push(format!("coverage: {}: {err}", summary.display())),
     }
+    if let Some(floor) = gate.patch_line_min_pct {
+        let patch = judge_patch(report, scope, floor, &live, base);
+        problems.extend(patch.problems);
+        numbers.patch = Some(patch.numbers);
+    }
     tally(&problems);
     (problems, numbers)
+}
+
+fn judge_patch(
+    report: &Path,
+    scope: &Scope,
+    floor: f64,
+    exempt: &[Exemption],
+    base: &Base,
+) -> PatchJudgement {
+    patch_coverage::judge_report(report, scope, floor, exempt, base)
 }
 
 fn coverage_ratchet<'a>(cfg: &TopsConfig, ledger: &'a LedgerLoad) -> Option<&'a CoverageLedger> {
@@ -569,6 +604,10 @@ mod tests {
         lint_ratchet::JudgedLayers::of(&cfg(line, None), ran, Path::new("."))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture config lists every gate field"
+    )]
     fn cfg(line: Option<f64>, cap: Option<f64>) -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -590,6 +629,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: cap,
@@ -630,7 +670,7 @@ mod tests {
 
         let dir = Path::new("/no-such-judge-idle");
         let report = Path::new("/no-such-judge-report");
-        let judged = judge(dir, &cfg(None, None), &[], report);
+        let judged = judge(dir, &cfg(None, None), &[], report, &Base::unused());
         assert!(judged.problems.is_empty(), "{:?}", judged.problems);
         assert!(judged.coverage.is_none());
         assert!(judged.crap.is_none());
@@ -643,7 +683,7 @@ mod tests {
             outcome: Outcome::Failed,
             note: None,
         };
-        let judged = judge(dir, &cfg(None, None), &[idle], report);
+        let judged = judge(dir, &cfg(None, None), &[idle], report, &Base::unused());
         assert!(judged.problems.is_empty(), "{:?}", judged.problems);
     }
 
@@ -677,7 +717,7 @@ mod tests {
             outcome: Outcome::Passed,
             note: None,
         }];
-        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        let judged = judge(&dir, &cfg(None, None), &runs, &report, &Base::unused());
         fs::remove_dir_all(&dir).ok();
         assert_eq!(judged.static_lint_problems, 1, "{:?}", judged.problems);
         assert!(
@@ -860,7 +900,7 @@ mod tests {
             outcome: Outcome::Passed,
             note: None,
         }];
-        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        let judged = judge(&dir, &cfg(None, None), &runs, &report, &Base::unused());
         assert_eq!(judged.static_lint_problems, 1, "{:?}", judged.problems);
         assert!(
             judged.problems.iter().any(|p| p.contains("clippy::todo")),
@@ -908,7 +948,7 @@ mod tests {
         fs::create_dir_all(&report).expect("report");
         fs::write(report.join(lint_ratchet::CLIPPY_STREAM), "\n").expect("stream");
         git_init(&dir);
-        let judged2 = judge(&dir, &cfg(None, None), &runs, &report);
+        let judged2 = judge(&dir, &cfg(None, None), &runs, &report, &Base::unused());
         fs::remove_dir_all(&dir).ok();
         assert_eq!(judged2.static_lint_problems, 1, "{:?}", judged2.problems);
 
@@ -965,7 +1005,7 @@ mod tests {
         )
         .expect("stream");
         git_init(&dir);
-        let judged3 = judge(&dir, &cfg(None, None), &runs, &report);
+        let judged3 = judge(&dir, &cfg(None, None), &runs, &report, &Base::unused());
         fs::remove_dir_all(&dir).ok();
         assert_eq!(judged3.static_lint_problems, 2, "{:?}", judged3.problems);
     }
@@ -1018,7 +1058,7 @@ mod tests {
             outcome: Outcome::Passed,
             note: None,
         }];
-        let judged = judge(&dir, &cfg(None, None), &runs, &report);
+        let judged = judge(&dir, &cfg(None, None), &runs, &report, &Base::unused());
         fs::remove_dir_all(&dir).ok();
         assert!(
             judged.static_lint.is_some(),

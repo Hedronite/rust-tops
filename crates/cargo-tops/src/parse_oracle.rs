@@ -73,7 +73,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.9.0");
+    assert_eq!(version, "1.10.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -171,10 +171,18 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.9.0");
+    assert_eq!(version, "1.10.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
+    let coverage = value
+        .pointer_mut("/gates/coverage")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("gates.coverage");
+    assert_eq!(
+        coverage.remove("patch_line_min_pct"),
+        Some(serde_json::json!(90.0))
+    );
     let layers = value
         .get_mut("layers")
         .and_then(serde_json::Value::as_array_mut)

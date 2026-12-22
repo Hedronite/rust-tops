@@ -171,6 +171,10 @@ mod tests {
         .expect("layer")
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture config lists every gate field"
+    )]
     fn stub_cfg() -> config::TopsConfig {
         config::TopsConfig {
             protocol: config::Protocol {
@@ -192,6 +196,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: config::CrapGate {
                     threshold_agent: None,

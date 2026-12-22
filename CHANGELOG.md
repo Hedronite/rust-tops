@@ -6,10 +6,16 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.9.0`) and `schema/` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.10.0`) and `schema/` |
 | Package | `cargo-tops` and git tag | `v0.10.0`, Cargo `0.10.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
+
+## [Unreleased]
+
+### Added
+
+- **Protocol 1.10.0 — optional patch coverage on changed lines (`gates.coverage.patch_line_min_pct`).** The coverage layer reads the committed `HEAD` diff against the merge base (`git -c core.quotePath=false diff --find-renames --unified=0 --no-color --no-ext-diff <merge-base> HEAD`) and intersects changed lines with LCOV `SF:`/`DA:`/`end_of_record` through `Scope::production` (tests, benches, examples and `exclude_globs` excluded). Missing or unresolved bases (even outside CI), failed diffs, malformed LCOV and changed production files absent from LCOV fail the coverage layer closed; empty diffs, pure renames and zero executable changed lines pass with `status: "empty"`. Live `coverage` exemptions skip a file's patch lines; the floor binds under `hard` and `ratchet` and is recorded/masked under `advisory`; Baseline v2 gains no fields. `report.json` adds `layers[coverage].judged.patch` and failure lines name sorted missed `path:line` values. The schema adds the optional key; `profiles/*.yaml` defaults and the CRAP formula/thresholds are unchanged. Package stays `0.10.0` until the `0.11.0` release.
 
 ## [0.10.0] - 2026-12-21
 

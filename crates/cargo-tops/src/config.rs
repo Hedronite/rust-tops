@@ -174,6 +174,9 @@ pub(crate) struct CoverageGate {
     pub region_min_pct: Option<f64>,
     pub per_file_line_min_pct: Option<f64>,
     pub exclude_globs: Option<Vec<String>>,
+    /// Optional floor on changed executable lines from the merge-base diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_line_min_pct: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]

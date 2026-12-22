@@ -1688,6 +1688,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture config lists every gate field"
+    )]
     fn cfg_for(name: &str) -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -1709,6 +1713,7 @@ mod tests {
                     region_min_pct: Some(90.0),
                     per_file_line_min_pct: Some(90.0),
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: Some(6.0),

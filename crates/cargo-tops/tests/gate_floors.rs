@@ -876,3 +876,348 @@ fn a_corrupt_ledger_is_a_coverage_problem_when_crap_did_not_run() {
     assert!(text.contains("coverage: baseline"), "{text}");
     assert!(!text.contains("crap: baseline"), "{text}");
 }
+
+fn patch_git(fixture: &Fixture, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(&fixture.repo)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn patch_lcov(fixture: &Fixture, body: &str) {
+    fs::write(fixture.reports.join("lcov.info"), body).expect("write lcov");
+}
+
+fn patch_git_base(fixture: &Fixture, head: Option<&str>) -> String {
+    fs::create_dir_all(fixture.repo.join("src")).expect("src");
+    fs::write(
+        fixture.repo.join("src/lib.rs"),
+        head.unwrap_or("pub fn one() -> u8 {\n    1\n}\n"),
+    )
+    .expect("lib");
+    fs::write(fixture.repo.join(".gitignore"), "/target\n").expect("ignore");
+    patch_git(fixture, &["init", "-q", "-b", "main"]);
+    patch_git(fixture, &["add", "-A"]);
+    patch_git(fixture, &["commit", "-q", "-m", "base"]);
+    patch_git(fixture, &["rev-parse", "HEAD"])
+}
+
+fn patch_tops(fixture: &Fixture, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
+    lints::write_strict_table(&fixture.repo);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cargo-tops"));
+    cmd.args(args).arg("--path").arg(&fixture.repo);
+    cmd.env("PATH", stub_path(fixture))
+        .env("REPORTS", &fixture.reports);
+    cmd.env_remove("CARGO_TARGET_DIR");
+    cmd.env_remove("CI");
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("spawn cargo-tops");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
+#[test]
+fn patch_floor_empty_diff_passes_with_empty_report() {
+    let fixture = fixture_with("patch-empty", &["coverage"]);
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        )
+    });
+    good_summary(&fixture);
+    let base = patch_git_base(&fixture, None);
+    patch_lcov(&fixture, "SF:src/lib.rs\nDA:1,1\nend_of_record\n");
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let report = written(&fixture);
+    let coverage = row(&report, "coverage");
+    assert_eq!(at(coverage, "/verdict"), "pass", "{coverage}");
+    assert_eq!(at(coverage, "/judged/patch/status"), "empty");
+    assert_eq!(at(coverage, "/judged/patch/changed_lines"), 0);
+    assert_eq!(at(coverage, "/judged/patch/pct"), &Value::Null);
+    assert_eq!(at(coverage, "/judged/patch/floor"), 90.0);
+    assert_eq!(at(coverage, "/judged/patch/base"), base.as_str());
+    assert_eq!(at(coverage, "/judged/patch/base_source"), "flag");
+}
+
+#[test]
+fn patch_floor_miss_names_lines_and_records_structured_patch() {
+    let fixture = fixture_with("patch-miss", &["coverage"]);
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        )
+    });
+    good_summary(&fixture);
+    patch_git_base(&fixture, Some("pub fn one() -> u8 {\n    1\n}\n"));
+    fs::write(
+        fixture.repo.join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n\npub fn two() -> u8 {\n    2\n}\n",
+    )
+    .expect("head");
+    patch_git(&fixture, &["add", "-A"]);
+    patch_git(&fixture, &["commit", "-q", "-m", "head"]);
+    patch_lcov(
+        &fixture,
+        "SF:src/lib.rs\nDA:5,1\nDA:6,0\nDA:7,0\nend_of_record\n",
+    );
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", "HEAD~1"],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("coverage: src/lib.rs patch coverage 33.33% (1 of 3 changed lines) is below gates.coverage.patch_line_min_pct 90; missed src/lib.rs:6, src/lib.rs:7"), "{text}");
+    let report = written(&fixture);
+    let coverage = row(&report, "coverage");
+    assert_eq!(at(coverage, "/verdict"), "fail", "{coverage}");
+    assert_eq!(at(coverage, "/judged/patch/status"), "judged");
+    assert_eq!(at(coverage, "/judged/patch/changed_lines"), 3);
+    assert_eq!(at(coverage, "/judged/patch/covered_lines"), 1);
+    assert_eq!(
+        at(coverage, "/judged/patch/missed"),
+        &json!(["src/lib.rs:6", "src/lib.rs:7"])
+    );
+    assert_eq!(at(&report, "/problems/0"), &json!("coverage: src/lib.rs patch coverage 33.33% (1 of 3 changed lines) is below gates.coverage.patch_line_min_pct 90; missed src/lib.rs:6, src/lib.rs:7"));
+}
+
+#[test]
+fn patch_floor_missing_and_unresolved_bases_fail_closed() {
+    let fixture = fixture_with("patch-base", &["coverage"]);
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        )
+    });
+    good_summary(&fixture);
+    patch_git_base(&fixture, None);
+    patch_lcov(&fixture, "SF:src/lib.rs\nDA:1,1\nend_of_record\n");
+    let (code, text) = patch_tops(&fixture, &["gate", "--only", "coverage"], &[("CI", "1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("coverage: no patch base")
+            && text.contains("--base")
+            && text.contains("fetch-depth: 0"),
+        "{text}"
+    );
+    let report = written(&fixture);
+    assert_eq!(
+        at(row(&report, "coverage"), "/judged/patch/status"),
+        "not-evaluated"
+    );
+    assert_eq!(
+        at(row(&report, "coverage"), "/judged/patch/base"),
+        &Value::Null
+    );
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", "nope"],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("nope") && text.contains("--base"), "{text}");
+    assert_eq!(
+        at(row(&written(&fixture), "coverage"), "/judged/patch/status"),
+        "not-evaluated"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture covers absent lcov, exemption and advisory masking"
+)]
+fn patch_floor_missing_lcov_file_and_live_exemption_and_advisory() {
+    let fixture = fixture_with("patch-missing", &["coverage"]);
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        )
+    });
+    good_summary(&fixture);
+    let base = patch_git_base(&fixture, None);
+    fs::write(
+        fixture.repo.join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n// new\n",
+    )
+    .expect("head");
+    patch_git(&fixture, &["add", "-A"]);
+    patch_git(&fixture, &["commit", "-q", "-m", "head"]);
+    patch_lcov(&fixture, "SF:src/other.rs\nDA:1,1\nend_of_record\n");
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("src/lib.rs changed lines are not in lcov.info"),
+        "{text}"
+    );
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        );
+        set(doc, "", "enforce", Some(json!("advisory")));
+        set(
+            doc,
+            "",
+            "advisory",
+            Some(json!({"expires": "2999-01-01", "reason": "testing patch advisory"})),
+        );
+        set(
+            doc,
+            "",
+            "exemptions",
+            Some(
+                json!([{"layer": "coverage", "path": "src/lib.rs", "owner": "core", "reason": "generated file covered elsewhere", "expires": "2999-01-01"}]),
+            ),
+        );
+    });
+    // A live coverage exemption skips the file's patch lines even when lcov is absent.
+    patch_lcov(
+        &fixture,
+        "SF:src/lib.rs\nDA:1,0\nDA:2,0\nDA:3,0\nDA:4,0\nend_of_record\n",
+    );
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        at(row(&written(&fixture), "coverage"), "/judged/patch/status"),
+        "empty"
+    );
+    // Remove exemption: live advisory records the problem but masks exit 0.
+    edit(&fixture, |doc| set(doc, "", "exemptions", Some(json!([]))));
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("NOT ENFORCED") && text.contains("patch coverage"),
+        "{text}"
+    );
+    let report = written(&fixture);
+    assert_eq!(at(&report, "/ok"), &json!(false));
+    assert_eq!(at(&report, "/enforced"), &json!(false));
+    assert_eq!(at(row(&report, "coverage"), "/verdict"), "fail");
+    assert_eq!(
+        at(row(&report, "coverage"), "/judged/patch/status"),
+        "judged"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture covers ratchet binding and config boundary values"
+)]
+fn patch_floor_binds_under_ratchet_and_schema_boundaries_validate() {
+    let fixture = fixture_with("patch-ratchet", &["coverage"]);
+    edit(&fixture, |doc| {
+        set(
+            doc,
+            "/gates/coverage",
+            "patch_line_min_pct",
+            Some(json!(90)),
+        );
+        set(doc, "", "enforce", Some(json!("ratchet")));
+    });
+    good_summary(&fixture);
+    let base = patch_git_base(&fixture, None);
+    fs::write(
+        fixture.repo.join("rust-tops-baseline.json"),
+        "{\n  \"version\": 2,\n  \"crate\": \"fixture\",\n  \"functions\": {}\n}\n",
+    )
+    .expect("baseline");
+    fs::write(
+        fixture.repo.join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n// new\n",
+    )
+    .expect("head");
+    patch_git(&fixture, &["add", "-A"]);
+    patch_git(&fixture, &["commit", "-q", "-m", "head"]);
+    patch_lcov(&fixture, "SF:src/lib.rs\nDA:1,1\nend_of_record\n");
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        at(row(&written(&fixture), "coverage"), "/judged/patch/status"),
+        "empty"
+    );
+    // The changed comment line is executable only in LCOV; make line 4 executable and uncovered.
+    patch_lcov(&fixture, "SF:src/lib.rs\nDA:1,1\nDA:4,0\nend_of_record\n");
+    let (code, text) = patch_tops(
+        &fixture,
+        &["gate", "--only", "coverage", "--base", &base],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("src/lib.rs:4"), "{text}");
+    for (value, ok) in [(0, true), (100, true), (101, false), (-1, false)] {
+        edit(&fixture, |doc| {
+            set(
+                doc,
+                "/gates/coverage",
+                "patch_line_min_pct",
+                Some(json!(value)),
+            );
+            set(doc, "", "exemptions", Some(json!([])));
+            set(doc, "", "enforce", None);
+            set(doc, "", "advisory", None);
+            set(doc, "", "baseline", None);
+        });
+        let (code, text) = patch_tops(&fixture, &["check"], &[]);
+        assert_eq!(code, if ok { Some(0) } else { Some(2) }, "{value}: {text}");
+        if !ok {
+            assert!(text.contains("patch_line_min_pct"), "{value}: {text}");
+        }
+    }
+}

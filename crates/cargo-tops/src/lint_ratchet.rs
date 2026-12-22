@@ -395,6 +395,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: None,
@@ -1043,6 +1044,10 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "fixture config lists every gate field"
+    )]
     fn ratchet_cfg() -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -1064,6 +1069,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: None,
@@ -1112,6 +1118,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: None,
@@ -1176,6 +1183,7 @@ mod tests {
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
+                    patch_line_min_pct: None,
                 },
                 crap: CrapGate {
                     threshold_agent: None,
