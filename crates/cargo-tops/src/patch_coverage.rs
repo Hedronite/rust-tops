@@ -596,6 +596,21 @@ mod tests {
     }
 
     #[test]
+    fn judge_merges_duplicate_lcov_paths_after_scope_normalization() {
+        let diff = "+++ b/src/lib.rs\n@@ -1 +1 @@\n+x\n";
+        let lcov = "SF:src/lib.rs\nDA:1,1\nend_of_record\n\
+            SF:./src/lib.rs\nDA:1,0\nend_of_record\n";
+        let PatchJudgement { problems, numbers } =
+            judge(diff, lcov, &scope(), 100.0, &[], &base()).expect("judge");
+        assert!(
+            problems.is_empty(),
+            "covered line from first SF must survive second SF: {problems:?}"
+        );
+        assert_eq!(numbers.covered_lines, 1);
+        assert_eq!(numbers.changed_lines, 1);
+    }
+
+    #[test]
     fn lcov_parser_fails_closed_on_malformed_records() {
         for bad in [
             "DA:1,1\nend_of_record\n",
