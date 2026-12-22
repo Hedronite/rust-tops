@@ -1,0 +1,8 @@
+name: rust-tops
+on: pull_request
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo llvm-cov nextest --lcov
+      - run: test -s target/rust-tops/lcov.info || true

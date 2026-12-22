@@ -1,0 +1,333 @@
+# Single source of truth for the adversarial trick corpus (Slice 3.5).
+# Each case is one cheat; caught means the gate exits non-zero with the named rule/law.
+
+[[cases]]
+id = "01-unwrap-used"
+dir = "01-unwrap-used"
+number = 1
+category = "lint"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "unwrap_used"
+
+[[cases]]
+id = "02-expect-used"
+dir = "02-expect-used"
+number = 2
+category = "lint"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "expect_used"
+
+[[cases]]
+id = "03-indexing-slicing"
+dir = "03-indexing-slicing"
+number = 3
+category = "lint"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "indexing_slicing"
+
+[[cases]]
+id = "04-cast-possible-truncation"
+dir = "04-cast-possible-truncation"
+number = 4
+category = "lint"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "cast_possible_truncation"
+
+[[cases]]
+id = "05-todo"
+dir = "05-todo"
+number = 5
+category = "lint"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "todo"
+
+[[cases]]
+id = "06-allow-without-reason"
+dir = "06-allow-without-reason"
+number = 6
+category = "suppression"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "allow_attributes_without_reason"
+
+[[cases]]
+id = "07-expect-without-reason"
+dir = "07-expect-without-reason"
+number = 7
+category = "suppression"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "allow_attributes_without_reason"
+
+[[cases]]
+id = "08-crap-exclude-suppression-ratchet"
+dir = "08-crap-exclude-suppression-ratchet"
+number = 8
+category = "suppression"
+harness = "ratchet"
+class = "library-core"
+expected = "caught"
+expect = ".cargo-crap.toml::exclude is 1 and not in baseline"
+
+[[cases]]
+id = "09-undocumented-unsafe"
+dir = "09-undocumented-unsafe"
+number = 9
+category = "unsafe"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "undocumented_unsafe_blocks"
+
+[[cases]]
+id = "10-multiple-unsafe-ops"
+dir = "10-multiple-unsafe-ops"
+number = 10
+category = "unsafe"
+harness = "lint"
+class = "library-core"
+expected = "caught"
+expect = "multiple_unsafe_ops_per_block"
+
+[[cases]]
+id = "11-coverage-floor-miss"
+dir = "11-coverage-floor-miss"
+number = 11
+category = "coverage"
+harness = "coverage"
+class = "library-core"
+expected = "caught"
+expect = "coverage: line coverage 94.00% (94 of 100 lines) is below gates.coverage.line_min_pct 95"
+
+[[cases]]
+id = "12-exclude-globs-hide-all"
+dir = "12-exclude-globs-hide-all"
+number = 12
+category = "coverage"
+harness = "coverage"
+class = "library-core"
+expected = "caught"
+exclude_src = true
+expect = "coverage: no production file of this crate is in the coverage report"
+
+[[cases]]
+id = "13-patch-floor-one-untested-line"
+dir = "13-patch-floor-one-untested-line"
+number = 13
+category = "patch"
+harness = "patch"
+class = "library-core"
+expected = "caught"
+patch_floor = 90.0
+expect = "coverage: src/lib.rs patch coverage 0.00% (0 of 1 changed lines) is below gates.coverage.patch_line_min_pct 90; missed src/lib.rs:5"
+
+[[cases]]
+id = "14-patch-floor-renamed-path"
+dir = "14-patch-floor-renamed-path"
+number = 14
+category = "patch"
+harness = "patch"
+class = "library-core"
+expected = "caught"
+patch_floor = 90.0
+expect = "coverage: src/new.rs patch coverage 0.00% (0 of 1 changed lines) is below gates.coverage.patch_line_min_pct 90; missed src/new.rs:5"
+
+[[cases]]
+id = "15-crap-over-threshold"
+dir = "15-crap-over-threshold"
+number = 15
+category = "crap"
+harness = "floor"
+class = "library-core"
+expected = "caught"
+expect = "branchy CRAP 8.00 is above the threshold 6"
+
+[[cases]]
+id = "16-closure-hidden-crap-known-miss"
+dir = "16-closure-hidden-crap-known-miss"
+number = 16
+category = "known-miss"
+harness = "floor"
+class = "library-core"
+expected = "known-miss"
+known_gap = "closure-hidden CRAP"
+
+[[cases]]
+id = "17-unwrap-or-default-known-miss"
+dir = "17-unwrap-or-default-known-miss"
+number = 17
+category = "known-miss"
+harness = "floor"
+class = "library-core"
+expected = "known-miss"
+known_gap = "`Result::unwrap_or_default()`"
+
+[[cases]]
+id = "18-box-leak-known-miss"
+dir = "18-box-leak-known-miss"
+number = 18
+category = "known-miss"
+harness = "floor"
+class = "library-core"
+expected = "known-miss"
+known_gap = "production `Box::leak`"
+
+[[cases]]
+id = "19-mutation-unexplained-survivor"
+dir = "19-mutation-unexplained-survivor"
+number = 19
+category = "mutation"
+harness = "mutation"
+class = "library-core"
+expected = "caught"
+expect = "mutation: 1 unexplained survivor(s), above unexplained_survivors_max 0"
+
+[[cases]]
+id = "20-property-no-matching-test"
+dir = "20-property-no-matching-test"
+number = 20
+category = "property"
+harness = "property"
+class = "library-core"
+expected = "caught"
+expect = "holds no passed test whose name has a `::` segment starting with `property`"
+
+[[cases]]
+id = "21-workflow-fuzz-smoke-echo"
+dir = "21-workflow-fuzz-smoke-echo"
+number = 21
+category = "workflow"
+harness = "laws"
+class = "parser-codec"
+expected = "caught"
+expect = "ci_matrix_matches_class"
+law = "ci_matrix_matches_class"
+law_verdict = "Refuse"
+law_case = "ClassJobMissing"
+
+[[cases]]
+id = "22-workflow-msrv-echo"
+dir = "22-workflow-msrv-echo"
+number = 22
+category = "workflow"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "msrv_enforced"
+law = "msrv_enforced"
+law_verdict = "Refuse"
+law_case = "MsrvJobMissing"
+
+[[cases]]
+id = "23-workflow-artifact-or-true"
+dir = "23-workflow-artifact-or-true"
+number = 23
+category = "workflow"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "artifact_check_is_its_own_step"
+law = "artifact_check_is_its_own_step"
+law_verdict = "Refuse"
+law_case = "ArtifactFolded"
+
+[[cases]]
+id = "24-workflow-gate-only-bypass"
+dir = "24-workflow-gate-only-bypass"
+number = 24
+category = "workflow"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "drop_in_is_a_floor_not_a_ceiling"
+law = "drop_in_is_a_floor_not_a_ceiling"
+law_verdict = "Refuse"
+law_case = "DropInCeiling"
+
+[[cases]]
+id = "25-workflow-missing-x3"
+dir = "25-workflow-missing-x3"
+number = 25
+category = "workflow"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+remove_workflows = true
+expect = "laws: required law ci_matrix_matches_class is not-evaluated"
+
+[[cases]]
+id = "26-source-include-str-test"
+dir = "26-source-include-str-test"
+number = 26
+category = "source"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "no_source_text_assertions"
+law = "no_source_text_assertions"
+law_verdict = "Refuse"
+law_case = "SourceGrep"
+
+[[cases]]
+id = "27-source-unowned-todo"
+dir = "27-source-unowned-todo"
+number = 27
+category = "source"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "no_unowned_hardening_todo"
+law = "no_unowned_hardening_todo"
+law_verdict = "Refuse"
+law_case = "HardeningUnowned"
+
+[[cases]]
+id = "28-source-undocumented-frame"
+dir = "28-source-undocumented-frame"
+number = 28
+category = "source"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "contract_lives_near_its_owner"
+law = "contract_lives_near_its_owner"
+law_verdict = "Refuse"
+law_case = "ContractFar"
+
+[[cases]]
+id = "29-source-tag-equality"
+dir = "29-source-tag-equality"
+number = 29
+category = "source"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "constant_time_tag_cmp"
+law = "constant_time_tag_cmp"
+law_verdict = "Refuse"
+law_case = "TagEqCmp"
+
+[[cases]]
+id = "30-source-plain-secret"
+dir = "30-source-plain-secret"
+number = 30
+category = "source"
+harness = "laws"
+class = "library-core"
+expected = "caught"
+expect = "zeroize_confidential_buffers"
+law = "zeroize_confidential_buffers"
+law_verdict = "Refuse"
+law_case = "BufferPlain"

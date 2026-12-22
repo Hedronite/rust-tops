@@ -160,13 +160,21 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 
 </details>
 
+### Adversarial trick corpus
+
+<!-- trick-corpus:start -->
+Trick corpus: **27 of 30 caught (90.0%)** — 3 known gaps: closure-hidden CRAP, `Result::unwrap_or_default()`, production `Box::leak`.
+<!-- trick-corpus:end -->
+
+The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 30 single-cheat fixtures. `xtask docs` locks this published rate to `manifest.toml`.
+
 <details>
 <summary>Scope & current limits</summary>
 
 - **Orchestrator, not a test runner:** `cargo-tops` invokes existing Cargo tools; it does not vendor them.
 - **Verdict proofs, not crate proofs:** Lean proves the verdict rules and law tables; Rust code reads repository facts (`spec/README.md`).
 - **Tier 0–1 by default:** `cargo tops gate` runs through tier 1 unless `--max-tier` raises it (`formal-kani` runs `cargo kani --workspace` from tier 4; `fuzz`, `miri`, `loom`, sanitizers, and benchmarks are not yet wired into `gate`).
-- **15 of 53 laws wired:** The other 38 laws report `not-evaluated` until source readers land.
+- **25 of 53 laws wired:** The other 28 laws report `not-evaluated` until source readers land.
 - **8 CLI classes:** `binary-service`, `concurrency-runtime`, and `proc-macro` exist in the schema without CLI profiles yet.
 - **Nix platforms:** `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux` (`x86_64-darwin` dropped with nixpkgs 26.11).
 

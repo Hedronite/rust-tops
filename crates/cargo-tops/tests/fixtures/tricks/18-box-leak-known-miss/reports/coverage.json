@@ -1,0 +1,1 @@
+{"type":"llvm.coverage.json.export","data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"covered":100,"count":100},"regions":{"covered":100,"count":100}}}]}]}
