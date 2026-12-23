@@ -49,7 +49,7 @@
         "ratchet",
         "advisory"
       ],
-      "description": "How floors and caps are applied (PROTOCOL.md section 2.3). Absent: the 1.4.0 behaviour. cargo tops init writes ratchet from 1.5.0."
+      "description": "How floors and caps are applied (PROTOCOL.md section 2.3). Required in 2.0.0. cargo tops init writes ratchet from 1.5.0."
     },
     "advisory": {
       "type": "object",

@@ -328,6 +328,12 @@ mod tests {
     #[test]
     fn check_accepts_the_golden_and_names_each_typed_fault() {
         assert!(check(&golden_cfg()).is_ok());
+        let mut boundary = golden_cfg();
+        boundary.gates.crap.threshold = Some(1.0);
+        assert!(
+            check(&boundary).is_ok(),
+            "threshold 1.0 is the inclusive minimum"
+        );
         let faults: [(&str, Plant); 4] = [
             ("protocol.id must be rust-tops", |c| {
                 c.protocol.id = "other".into();
