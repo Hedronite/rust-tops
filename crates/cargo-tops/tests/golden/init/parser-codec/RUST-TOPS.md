@@ -9,7 +9,7 @@ This repository adopts the Rust-TOPS protocol from
 
 | Item | Value |
 | --- | --- |
-| Protocol version | `1.10.0` |
+| Protocol version | `2.0.0` |
 | Spec | <https://github.com/Hedronite/rust-tops/blob/v0.11.0/PROTOCOL.md> |
 | cargo-tops | 0.11.0 (`cargo install cargo-tops --version 0.11.0 --locked`) |
 
@@ -17,9 +17,9 @@ This repository adopts the Rust-TOPS protocol from
 
 One row per `rust-tops.yaml`. The numbers are that file's `gates`.
 
-| Crate | Class | Instance | Line % | Region % | Per-file line % | CRAP agent | CRAP human |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `golden-crate` | `parser-codec` | `rust-tops.yaml` | 95 | 90 | 90 | 6 | 4 |
+| Crate | Class | Instance | Line % | Region % | Per-file line % | CRAP |
+| --- | --- | --- | --- | --- | --- | --- |
+| `golden-crate` | `parser-codec` | `rust-tops.yaml` | 95 | 90 | 90 | 6 |
 
 ## Run the gate locally
 
@@ -31,7 +31,7 @@ cargo tops gate --max-tier 1
 ```
 
 The gate fails when coverage is under a floor above, when a new production
-function's CRAP is over the agent threshold, or when an existing function's
+function's CRAP is over the threshold, or when an existing function's
 CRAP rises (PROTOCOL.md §2.1, §7.5, §16).
 
 ## CRAP baseline

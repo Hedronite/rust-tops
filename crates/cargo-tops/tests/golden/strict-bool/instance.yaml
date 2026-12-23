@@ -1,10 +1,10 @@
 protocol:
   id: rust-tops
-  version: "1.0.0"
+  version: "2.0.0"
 crate:
   name: golden-crate
   class: library-core
-goals:
+density:
   word_yes: yes
   word_no: no
   word_on: on
@@ -22,8 +22,6 @@ gates:
   coverage:
     line_min_pct: 95
   crap:
-    threshold_agent: 6
+    threshold: 6
   mutation:
     unexplained_survivors_max: 0
-density:
-  note: plain

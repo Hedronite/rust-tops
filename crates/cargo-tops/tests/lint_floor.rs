@@ -96,11 +96,16 @@ fn text_of(out: &std::process::Output) -> String {
 }
 
 #[test]
-fn omitted_enforce_skips_the_lint_floor() {
+fn omitted_enforce_is_a_schema_error() {
     let dir = scratch("omitted");
     write_min_repo(&dir, "", "");
     let out = tops(&["check"], &dir);
-    assert!(out.status.success(), "{:?}", text_of(&out));
+    assert_eq!(out.status.code(), Some(2), "{:?}", text_of(&out));
+    assert!(
+        text_of(&out).contains("missing required key enforce"),
+        "{:?}",
+        text_of(&out)
+    );
 }
 
 #[test]

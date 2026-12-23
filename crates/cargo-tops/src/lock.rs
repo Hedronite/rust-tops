@@ -113,7 +113,6 @@ const LAYER_TOOLS: &[(&str, &[&str])] = &[
     ("acceptance", &["cargo-nextest"]),
     ("doc", &["rustc"]),
     ("coverage", &["cargo-llvm-cov", "cargo-nextest"]),
-    ("crap", &["cargo-crap"]),
     ("security-advisory", &["cargo-deny"]),
     ("mutation", &["cargo-mutants", "cargo-nextest"]),
     ("fuzz", &["cargo-fuzz"]),
@@ -1111,7 +1110,7 @@ mod tests {
     fn tools_without_a_config_honor_the_tier_through_the_layer_table() {
         let tier0 = tools_of_layers_at_or_below(0);
         assert!(tier0.contains(&"rustc"));
-        assert!(tier0.contains(&"cargo-crap"));
+        assert!(!tier0.contains(&"cargo-crap"));
         assert!(!tier0.contains(&"cargo-mutants"));
         assert!(!tier0.contains(&"cargo-fuzz"));
         let tier1 = tools_of_layers_at_or_below(1);
@@ -1127,7 +1126,7 @@ mod tests {
             .join("tests/golden/init/library-core/rust-tops.yaml");
         std::fs::copy(&golden, dir.join("rust-tops.yaml")).expect("copy config");
         let with_config = tools_in_range(&dir, 0).expect("config");
-        assert!(with_config.contains(&"cargo-crap"));
+        assert!(!with_config.contains(&"cargo-crap"));
         assert!(!with_config.contains(&"cargo-fuzz"));
         std::fs::remove_dir_all(&dir).ok();
     }

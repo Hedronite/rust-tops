@@ -70,7 +70,7 @@ struct Floor {
     bound: Bound,
 }
 
-const FLOORS: [Floor; 6] = [
+const FLOORS: [Floor; 5] = [
     Floor {
         key: "line_min_pct",
         fallback: None,
@@ -87,20 +87,11 @@ const FLOORS: [Floor; 6] = [
         layer: "coverage",
         bound: Bound::Min,
     },
-    // The gate reads `threshold_production` when there is no agent key.
     Floor {
-        key: "threshold_agent",
-        fallback: Some("threshold_production"),
-        section: "crap",
-        profile: "/crap/threshold_agent",
-        layer: "crap",
-        bound: Bound::Max,
-    },
-    Floor {
-        key: "threshold_human",
+        key: "threshold",
         fallback: None,
         section: "crap",
-        profile: "/crap/threshold_human",
+        profile: "/crap/threshold",
         layer: "crap",
         bound: Bound::Max,
     },
@@ -402,8 +393,7 @@ mod tests {
     #[test]
     fn crap_and_mutation_floors_fail_the_other_way_too() {
         let cases = [
-            ("/gates/crap/threshold_agent", json!(9), "lower it to 6"),
-            ("/gates/crap/threshold_human", json!(5), "lower it to 4"),
+            ("/gates/crap/threshold", json!(9), "lower it to 6"),
             (
                 "/gates/mutation/kill_rate_min_pct",
                 json!(80),
@@ -428,14 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn a_production_only_crap_floor_is_judged_as_the_agent_floor() {
-        let mut doc = golden("library-core");
-        remove(&mut doc, "/gates/crap", "threshold_agent");
-        set(&mut doc, "/gates/crap/threshold_production", json!(12));
-        assert!(one(&doc).contains("gates.crap.threshold_production is 12"));
-    }
-
-    #[test]
     fn a_floor_that_is_gone_is_looser_than_the_class() {
         let mut doc = golden("parser-codec");
         remove(&mut doc, "/gates/coverage", "region_min_pct");
@@ -446,7 +428,7 @@ mod tests {
     fn a_tighter_floor_passes() {
         let mut doc = golden("binary-cli");
         set(&mut doc, "/gates/coverage/line_min_pct", json!(99));
-        set(&mut doc, "/gates/crap/threshold_agent", json!(5));
+        set(&mut doc, "/gates/crap/threshold", json!(5));
         assert_eq!(check("f.yaml", &doc, TODAY), Vec::<String>::new());
     }
 
@@ -496,7 +478,7 @@ mod tests {
     #[test]
     fn an_exemption_for_one_symbol_does_not_lift_a_crate_floor() {
         let cases = [
-            ("crap", "/gates/crap/threshold_agent", json!(100), "run"),
+            ("crap", "/gates/crap/threshold", json!(100), "run"),
             (
                 "mutation",
                 "/gates/mutation/kill_rate_min_pct",

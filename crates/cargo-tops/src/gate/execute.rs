@@ -162,12 +162,52 @@ pub(crate) fn run<'a>(dir: &Path, plan: &GatePlan<'a>, mode: Mode) -> Result<Exe
     Ok(runner.done)
 }
 
+/// Run the native `syn` CRAP engine in-process for the `crap` layer, reading
+/// the same run's `lcov.info` and writing canonical `crap.json`.
+pub(crate) fn run_crap(
+    dir: &Path,
+    cfg: &crate::config::TopsConfig,
+    plan: &GatePlan<'_>,
+    done: &mut Executed<'_>,
+    mode: Mode,
+) {
+    if mode != Mode::Run || !plan.crap_on {
+        return;
+    }
+    let clock = Clock::start();
+    let lcov = plan.report.join(steps::LCOV);
+    let crap = plan.report.join(steps::CRAP);
+    let globs = cfg.gates.coverage.exclude_globs.clone().unwrap_or_default();
+    let result = crate::crap_syn::analyze_project(dir, &cfg.crate_.name, &globs, &lcov).and_then(
+        |entries| {
+            let count = entries.len();
+            crate::crap_syn::write_report(&crap, &entries)?;
+            Ok(count)
+        },
+    );
+    let (outcome, note) = match result {
+        Ok(count) => {
+            println!(
+                "[crap] native syn engine scored {count} production function(s) into {}",
+                crap.display()
+            );
+            (Outcome::Passed, None)
+        }
+        Err(err) => (Outcome::Failed, Some(err)),
+    };
+    let run = Run {
+        layer: "crap".into(),
+        cmd: String::new(),
+        step: "native syn CRAP".into(),
+        outcome,
+        note,
+    };
+    done.record(run, &clock, Some(crate::crap_syn::JUDGE.to_string()));
+}
+
 /// Print the pins' warnings and a retired runner's, before any command runs.
 fn announce(plan: &GatePlan<'_>) {
     for warning in &plan.pin_warnings {
-        println!("{warning}");
-    }
-    if let Some(warning) = laws::retired_runner(plan.enabled.iter().copied()) {
         println!("{warning}");
     }
 }
@@ -749,10 +789,7 @@ impl<'p, 'a> Runner<'p, 'a> {
             }
         }
         let version = first_tool(chain)
-            // A tool that is not there has no version to ask for, and crap's
-            // is named only when the lock pinned it.
             .filter(|_| run.outcome != Outcome::ToolMissing)
-            .filter(|_| layer.id != "crap" || !self.plan.pins_of("crap").is_empty())
             .and_then(|argv| version_of(self.dir, argv, &mut self.versions));
         self.done.record(run, &clock, version);
         Ok(())
@@ -780,8 +817,14 @@ impl<'p, 'a> Runner<'p, 'a> {
         self.done.exempt.push((run.layer.clone(), why));
     }
 
-    /// A dry run names what the laws layer would do.
+    /// A dry run names what the in-process layers would do.
     fn list_laws(&self) {
+        if self.plan.crap_on {
+            println!(
+                "\n==> [crap] {} scores production functions from lcov.info; no command runs",
+                crate::crap_syn::JUDGE
+            );
+        }
         if self.plan.laws_on {
             println!(
                 "\n==> [laws] {} judges the cases; no command runs",
@@ -1704,7 +1747,6 @@ mod tests {
             id: id.to_string(),
             enabled: true,
             tier: Some(0),
-            runner: None,
         }))
     }
 
@@ -1716,6 +1758,7 @@ mod tests {
             disabled: Vec::new(),
             only: Vec::new(),
             laws_on: false,
+            crap_on: false,
             report: PathBuf::from("/tmp/rust-tops"),
             base: crate::steps::Base::unused(),
             tests: TestCommands {

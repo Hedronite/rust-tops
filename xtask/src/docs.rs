@@ -139,9 +139,9 @@ fn section_of(key: &str) -> String {
     }
 }
 
-/// `judged` of `total` as tenths of a percent, rounded down.
+/// `judged` of `total` as tenths of a percent, rounded to nearest.
 fn percent_tenths(judged: usize, total: usize) -> usize {
-    (judged * 1000).checked_div(total).unwrap_or(0)
+    (judged * 1000 + total / 2).checked_div(total).unwrap_or(0)
 }
 
 fn ratio_line(root: &Path) -> Result<String> {
@@ -248,9 +248,9 @@ fn check_tricks(root: &Path, readme: &str) -> Result<Vec<String>> {
             cases.len()
         ));
     }
-    if caught < 27 {
+    if caught < 28 {
         problems.push(format!(
-            "trick manifest catches {caught} of {} cases, wants at least 27",
+            "trick manifest catches {caught} of {} cases, wants at least 28",
             cases.len()
         ));
     }

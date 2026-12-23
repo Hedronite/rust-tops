@@ -71,6 +71,13 @@ struct Inputs<'p, 'a> {
     done: &'p Executed<'a>,
 }
 
+/// The in-process layers that ran and need no command.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InProcess {
+    pub(crate) laws: bool,
+    pub(crate) crap: bool,
+}
+
 /// What the laws layer did.
 struct LawsOutcome {
     evaluated: String,
@@ -190,7 +197,14 @@ fn dry_judgement(
     done: &Executed<'_>,
     total: usize,
 ) -> Judgement {
-    let (count, _) = command_count(0, &plan.enabled, &[], false, plan.max_tier, &done.shared);
+    let (count, _) = command_count(
+        0,
+        &plan.enabled,
+        &[],
+        InProcess::default(),
+        plan.max_tier,
+        &done.shared,
+    );
     let mut failed = done.not_run.clone();
     failed.push(count.clone());
     add_expired(cfg, &mut failed);
@@ -231,6 +245,22 @@ fn run_problems(done: &Executed<'_>) -> Vec<String> {
     failed
 }
 
+/// The vacuous and exempt command counts a finished gate reports.
+fn run_counts(done: &Executed<'_>) -> (usize, usize) {
+    let vacuous = done
+        .runs
+        .iter()
+        .filter(|run| run.outcome == Outcome::Vacuous && !done.is_exempt(&run.layer))
+        .count();
+    let exempt = done
+        .runs
+        .iter()
+        .filter(|run| done.is_exempt(&run.layer))
+        .filter(|run| !done.shared.iter().any(|(layer, _)| *layer == run.layer))
+        .count();
+    (vacuous, exempt)
+}
+
 /// The count line, the short-count problem and the totals.
 fn finish(
     inputs: &Inputs<'_, '_>,
@@ -241,25 +271,17 @@ fn finish(
     survivors: Option<Survivors>,
 ) -> Judgement {
     let (plan, done) = (inputs.plan, inputs.done);
-    // The `count:` line, `ok:` line and closing `fail:` line say the same
-    // number: commands that ran.
     let commands = ran_commands(&done.runs, &done.shared);
-    let vacuous = done
-        .runs
-        .iter()
-        .filter(|run| run.outcome == Outcome::Vacuous && !done.is_exempt(&run.layer))
-        .count();
-    let exempt_commands = done
-        .runs
-        .iter()
-        .filter(|run| done.is_exempt(&run.layer))
-        .filter(|run| !done.shared.iter().any(|(layer, _)| *layer == run.layer))
-        .count();
+    let (vacuous, exempt_commands) = run_counts(done);
+    let in_process = InProcess {
+        laws: laws.judged,
+        crap: done.runs.iter().any(|run| run.layer == "crap"),
+    };
     let (count, short) = command_count(
         commands,
         &plan.enabled,
         &done.runs,
-        laws.judged,
+        in_process,
         plan.max_tier,
         &done.shared,
     );
@@ -432,6 +454,7 @@ fn judge_laws(
 pub(crate) fn ran_commands(runs: &[Run], shared: &[(&str, &str)]) -> usize {
     runs.iter()
         .filter(|run| !run.outcome.lacks_tool() && run.ran())
+        .filter(|run| run.layer != "crap")
         .filter(|run| !shared.iter().any(|(layer, _)| *layer == run.layer))
         .count()
 }
@@ -467,15 +490,11 @@ fn took_clauses(shared: &[(&str, &str)]) -> String {
 /// to one enabled layer, so fewer commands than layers is always short. A
 /// short count fails the gate. The judged laws layer is covered without a
 /// command, and the line says so.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "command_count reports the in-process judged laws layer with one flag"
-)]
 pub(crate) fn command_count(
     ran: usize,
     enabled: &[&config::Layer],
     runs: &[Run],
-    laws_judged: bool,
+    in_process: InProcess,
     max_tier: u8,
     shared: &[(&str, &str)],
 ) -> (String, bool) {
@@ -484,7 +503,9 @@ pub(crate) fn command_count(
         .map(|layer| layer.id.as_str())
         .filter(|id| {
             if *id == "laws" {
-                !laws_judged
+                !in_process.laws
+            } else if *id == "crap" {
+                !in_process.crap
             } else {
                 layer_without_command(id, runs)
             }
@@ -496,7 +517,10 @@ pub(crate) fn command_count(
         enabled.len()
     );
     line.push_str(&took_clauses(shared));
-    if laws_judged {
+    if in_process.crap {
+        line.push_str("; crap judged in-process, no command");
+    }
+    if in_process.laws {
         line.push_str("; laws judged in-process, no command");
     }
     if none.is_empty() {
@@ -631,7 +655,7 @@ mod tests {
                 .expect("layer");
         let selected = [&laws];
         assert_eq!(
-            super::command_count(0, &selected, &[], true, 1, &[]),
+            super::command_count(0, &selected, &[], super::InProcess { laws: true, crap: false }, 1, &[]),
             (
                 "count: 0 command(s) ran; 1 of 1 enabled layer(s) at tier <= 1 ran one; laws judged in-process, no command".to_string(),
                 false
@@ -645,8 +669,14 @@ mod tests {
             serde_saphyr::from_str("{ id: unit, enabled: true, tier: 1, runner: cargo nextest }")
                 .expect("layer");
         let selected = [&unit];
-        let (line, short) =
-            super::command_count(0, &selected, &[], false, 1, &[("unit", "coverage")]);
+        let (line, short) = super::command_count(
+            0,
+            &selected,
+            &[],
+            super::InProcess::default(),
+            1,
+            &[("unit", "coverage")],
+        );
         assert!(short, "{line}");
         assert_eq!(
             line,
@@ -656,7 +686,8 @@ mod tests {
             serde_saphyr::from_str("{ id: laws, enabled: true, tier: 0, runner: cargo-tops }")
                 .expect("layer");
         let selected = [&laws];
-        let (line, short) = super::command_count(0, &selected, &[], false, 0, &[]);
+        let (line, short) =
+            super::command_count(0, &selected, &[], super::InProcess::default(), 0, &[]);
         assert!(short, "{line}");
         assert_eq!(
             line,

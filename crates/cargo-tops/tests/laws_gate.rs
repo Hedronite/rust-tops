@@ -63,7 +63,11 @@ for arg in "$@"; do
   case $prev in
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
-      printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      if [ "$(basename "$arg")" = lcov.info ]; then
+        printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else
+        printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      fi
       if [ "$1 $2" = "llvm-cov nextest" ]; then
         j="$PWD/target/nextest/ci"
         mkdir -p "$j"
@@ -649,7 +653,7 @@ fn expect_fresh_init_passes(class: &str) {
     let (out, text) = gate(&fixture, p);
     assert_eq!(out.status.code(), Some(0), "{class}: {text}");
     expect_fresh_init_outcomes(class, &fixture, &text);
-    assert!(text.contains("took the coverage run\n"), "{class}: {text}");
+    assert!(text.contains("took the coverage run"), "{class}: {text}");
     assert!(
         text.contains("laws evaluated: 0/53 (laws layer off)"),
         "{class}: {text}"
@@ -683,7 +687,7 @@ fn expect_fresh_init_with_laws_passes(class: &str) {
     assert_eq!(out.status.code(), Some(0), "{class}: {text}");
     expect_fresh_init_outcomes(class, &fixture, &text);
     assert!(
-        text.contains("took the coverage run; laws judged in-process, no command\n"),
+        text.contains("took the coverage run; crap judged in-process, no command; laws judged in-process, no command\n"),
         "{class}: {text}"
     );
     let cases = cases_json(&fixture);
@@ -740,17 +744,12 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     let doc = yaml_doc(&fresh);
     assert!(fresh.repo.join("rust-tops.lock").is_file());
     let on = yaml_doc(&with_laws);
-    assert_eq!(
-        (
-            &layer(&on, "laws")["enabled"],
-            &layer(&on, "laws")["runner"]
-        ),
-        (&serde_json::json!(true), &serde_json::json!("cargo-tops"))
-    );
+    assert_eq!(&layer(&on, "laws")["enabled"], &serde_json::json!(true));
+    assert!(layer(&on, "laws").get("runner").is_none());
     drop(fs::remove_dir_all(&fresh.root));
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&serde_json::json!("1.10.0"))
+        Some(&serde_json::json!("2.0.0"))
     );
     assert_eq!(
         doc.pointer("/crate/msrv"),
@@ -759,14 +758,11 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     );
     let laws = layer(&doc, "laws");
     assert_eq!(
-        (&laws["enabled"], &laws["tier"], &laws["runner"]),
-        (
-            &serde_json::json!(false),
-            &serde_json::json!(0),
-            &serde_json::json!("cargo-tops")
-        ),
+        (&laws["enabled"], &laws["tier"]),
+        (&serde_json::json!(false), &serde_json::json!(0)),
         "init must write laws off (D3)"
     );
+    assert!(laws.get("runner").is_none());
     let acceptance = layer(&doc, "acceptance");
     assert_eq!(
         (&acceptance["enabled"], &acceptance["tier"]),
@@ -774,10 +770,11 @@ fn init_writes_the_laws_layer_off_with_the_native_runner_and_the_toolchain_pin()
     );
     let kani = layer(&doc, "formal-kani");
     assert_eq!(
-        (&kani["tier"], &kani["runner"]),
-        (&serde_json::json!(4), &serde_json::json!("cargo-kani")),
+        &kani["tier"],
+        &serde_json::json!(4),
         "formal-kani left tier 4"
     );
+    assert!(kani.get("runner").is_none());
     assert_eq!(
         doc.get("exemptions"),
         Some(&serde_json::json!([])),
@@ -1276,49 +1273,20 @@ fn a_property_filter_that_matches_nothing_fails() {
     assert!(!text.contains("\nok: "), "{text}");
 }
 
-/// An instance that still says `runner: bend` is judged like any
-/// other. Nothing named for the old judge is run, and the report says the
-/// runner is retired.
+/// `runner` is gone from the closed 2.0.0 layers schema.
 #[test]
-fn a_retired_runner_warns_and_is_judged_natively() {
-    let fixture = fixture("retired");
-    let called = fixture.root.join("called.log");
-    let log = format!("#!/bin/sh\necho \"$0\" >> '{}'\nexit 1\n", called.display());
-    stub(&fixture.bin, "bend", &log);
-    stub(&fixture.bin, "curl", &log);
-    fs::create_dir_all(fixture.repo.join("scripts")).expect("mkdir scripts");
-    stub(&fixture.repo.join("scripts"), "fetch-bend.sh", &log);
-    let runner = |value: &str| {
-        edit_yaml(&fixture, |doc| {
-            for layer in doc["layers"].as_array_mut().expect("layers") {
-                if layer["id"] == "laws" {
-                    layer["runner"] = serde_json::Value::from(value);
-                }
+fn a_runner_key_is_rejected_by_the_closed_layers_schema() {
+    let fixture = fixture("runner-key");
+    edit_yaml(&fixture, |doc| {
+        for layer in doc["layers"].as_array_mut().expect("layers") {
+            if layer["id"] == "laws" {
+                layer["runner"] = serde_json::Value::from("cargo-tops");
             }
-        });
-    };
-    let warning = "warning: layer laws names `runner: bend`, which is retired: cargo-tops judges the laws itself; set `runner: cargo-tops`";
-    // A git work tree: the census then warns of nothing else.
-    adopt(&fixture, Origin::None);
-
-    runner("bend");
+        }
+    });
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    assert!(text.contains(&format!("{warning}\n")), "{text}");
-    let report = report_json(&fixture);
-    assert_eq!(at(&report, "/warnings"), serde_json::json!([warning]));
-    assert_eq!(at(&layer_of(&report, "laws"), "/verdict"), "pass");
-    assert_eq!(at(&cases_json(&fixture), "/passed"), true);
-    assert!(!called.exists(), "{:?}", fs::read_to_string(&called));
-
-    runner("cargo-tops");
-    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    assert!(!text.contains("which is retired"), "{text}");
-    assert_eq!(
-        at(&report_json(&fixture), "/warnings"),
-        serde_json::Value::Null
-    );
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("key runner is not allowed"), "{text}");
 }
 
 #[test]
@@ -1448,10 +1416,6 @@ fn laws_report_follows_cargo_target_dir() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture checks every gate artifact lands under CARGO_TARGET_DIR"
-)]
 fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     let fixture = fixture_with("artifact-dir", &["static-lint", "coverage", "crap", "laws"]);
     adopt(&fixture, Origin::None);
@@ -1475,19 +1439,12 @@ fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     assert!(fixture.repo.join("target/nextest/ci/junit.xml").is_file());
     let lcov = report.join("lcov.info");
     let log = cargo_log(&fixture);
-    for run in [
-        format!(
-            "llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path {}",
-            lcov.display()
-        ),
-        format!(
-            "crap --lcov {} --format json --output {}",
-            lcov.display(),
-            report.join("crap.json").display()
-        ),
-    ] {
-        assert!(log.lines().any(|line| line == run), "{run}: {log}");
-    }
+    let run = format!(
+        "llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path {}",
+        lcov.display()
+    );
+    assert!(log.lines().any(|line| line == run), "{run}: {log}");
+    assert!(!log.lines().any(|line| line.starts_with("crap ")), "{log}");
     // The variable names where the report goes; it does not stand in for
     // the manifest check, so `cargo metadata` runs once either way.
     assert_eq!(metadata_runs(&fixture), 1, "CARGO_TARGET_DIR is set: {log}");
@@ -1528,8 +1485,7 @@ fn a_failed_coverage_run_reads_no_file_an_earlier_gate_wrote() {
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert_eq!(coverage_files_left(&fixture), COVERAGE_FILES, "{text}");
-    // `cargo crap` exits 2 with no LCOV to open.
-    stub_cargo_failing(&fixture, "\"llvm-cov nextest\"*|\"crap --lcov\"*", 2);
+    stub_cargo_failing(&fixture, "\"llvm-cov nextest\"*", 2);
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert_eq!(coverage_files_left(&fixture), [""; 0], "{text}");
@@ -1558,8 +1514,9 @@ fn a_crap_layer_without_a_coverage_layer_reads_no_earlier_lcov() {
             }
         }
     });
-    let (_, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(coverage_files_left(&fixture), ["crap.json"], "{text}");
+    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert_eq!(coverage_files_left(&fixture), [""; 0], "{text}");
 }
 
 /// The coverage layer stops on its pin before any command of its own, and
@@ -1582,8 +1539,8 @@ fn a_coverage_layer_stopped_by_its_pin_still_removes_the_files() {
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(3), "{text}");
     assert!(text.contains("tool-mismatch [coverage]"), "{text}");
-    // `cargo crap` still ran, and its stub writes a report without an LCOV.
-    assert_eq!(coverage_files_left(&fixture), ["crap.json"], "{text}");
+    // The native crap engine fails closed on the missing LCOV too.
+    assert_eq!(coverage_files_left(&fixture), [""; 0], "{text}");
 }
 
 /// A dry run, or a gate with neither layer, removes none.
@@ -1928,19 +1885,6 @@ fn a_missing_cargo_kani_fails_in_range_and_not_at_tier_1() {
     assert!(!text.contains("not on PATH"), "{text}");
 }
 
-/// The cargo stub, except that `cargo crap --version` prints `printed`
-/// (after logging), the way the binary `cargo crap` runs reports itself.
-fn stub_crap_version(fixture: &Fixture, printed: &str) {
-    let body = CARGO_STUB.replacen(
-        "#!/bin/sh\n",
-        &format!(
-            "#!/bin/sh\nif [ \"$*\" = \"crap --version\" ]; then\n  printf '%s\\n' \"$*\" >> \"$CARGO_STUB_LOG\"\n  echo '{printed}'\n  exit 0\nfi\n"
-        ),
-        1,
-    );
-    stub(&fixture.bin, "cargo", &body);
-}
-
 /// A `rust-tops.lock` beside `rust-tops.yaml` that pins cargo-crap.
 fn pin_crap(fixture: &Fixture, version: &str) {
     fs::write(
@@ -1951,58 +1895,13 @@ fn pin_crap(fixture: &Fixture, version: &str) {
 }
 
 #[test]
-fn a_cargo_crap_that_is_not_the_lock_pin_is_a_tool_mismatch_for_the_crap_layer() {
-    // The second pin is not 0.9.0: the gate reads the pin, it has none built in.
-    for (pin, printed, found) in [
-        ("0.9.0", "cargo-crap 0.5.0", "0.5.0"),
-        ("1.2.3", "cargo-crap 0.9.0", "0.9.0"),
-    ] {
-        let fixture = fixture_with(&format!("crap-pin-miss-{pin}"), &["coverage", "crap"]);
-        pin_crap(&fixture, pin);
-        stub_crap_version(&fixture, printed);
-        let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-        assert_eq!(out.status.code(), Some(3), "{text}");
-        let said = format!("mismatch cargo-crap: pin {pin}, found {found}");
-        // One wording: the stdout line, the problem and the layer's detail.
-        assert!(
-            text.contains(&format!("tool-mismatch [crap]: {said}")),
-            "{text}"
-        );
-        assert!(text.contains(&format!("crap: {said}")), "{text}");
-        let report = report_json(&fixture);
-        let crap = layer_of(&report, "crap");
-        assert_eq!(at(&crap, "/verdict"), "tool-mismatch");
-        assert_eq!(at(&crap, "/detail"), said);
-        assert_eq!(at(&report, "/exit_code"), 3);
-        assert!(
-            at(&report, "/problems")
-                .as_array()
-                .is_some_and(|all| all.iter().any(|p| p == &format!("crap: {said}"))),
-            "{report}"
-        );
-        let log = cargo_log(&fixture);
-        assert!(log.lines().any(|line| line == "crap --version"), "{log}");
-        assert!(
-            !log.lines().any(|line| line.starts_with("crap --lcov")),
-            "cargo crap ran past a version that is not the pin: {log}"
-        );
-        assert!(
-            !fixture.repo.join("target/rust-tops/crap.json").exists(),
-            "a report was written by the wrong cargo-crap: {text}"
-        );
-    }
-}
-
-#[test]
-fn the_crap_layer_runs_when_cargo_crap_reports_the_lock_pin() {
+fn the_crap_layer_runs_in_process_even_with_a_legacy_cargo_crap_pin() {
     for pin in ["0.9.0", "1.2.3"] {
-        let fixture = fixture_with(&format!("crap-pin-hit-{pin}"), &["coverage", "crap"]);
+        let fixture = fixture_with(&format!("crap-inproc-{pin}"), &["coverage", "crap"]);
         pin_crap(&fixture, pin);
-        stub_crap_version(&fixture, &format!("cargo-crap {pin}"));
-        let asked = format!("[crap] rust-tops.lock pins, asked first: cargo-crap {pin}");
         let (_, dry) = gate_with(&fixture, stub_path(&fixture.bin), None, &["--dry-run"]);
-        assert!(dry.contains(&asked), "{dry}");
-        assert!(dry.contains("\n==> [crap] cargo crap --lcov "), "{dry}");
+        assert!(dry.contains("\n==> [crap] cargo-tops "), "{dry}");
+        assert!(!dry.contains("cargo crap"), "{dry}");
         assert!(
             cargo_log(&fixture)
                 .lines()
@@ -2011,68 +1910,22 @@ fn the_crap_layer_runs_when_cargo_crap_reports_the_lock_pin() {
         );
         let (out, text) = gate(&fixture, stub_path(&fixture.bin));
         assert_eq!(out.status.code(), Some(0), "{text}");
-        assert!(text.contains(&asked), "{text}");
         let log = cargo_log(&fixture);
-        let crap: Vec<&str> = log
-            .lines()
-            .filter(|line| line.starts_with("crap "))
-            .collect();
-        // Asked once: the check and the report's tool version share the answer.
-        assert_eq!(crap.len(), 2, "{log}");
-        assert_eq!(crap.first().copied(), Some("crap --version"), "{log}");
-        assert!(
-            crap.get(1)
-                .is_some_and(|line| line.starts_with("crap --lcov ")),
-            "{log}"
-        );
+        assert!(!log.lines().any(|line| line.starts_with("crap ")), "{log}");
         assert!(
             fixture.repo.join("target/rust-tops/crap.json").is_file(),
             "{text}"
         );
         let report = report_json(&fixture);
-        assert_eq!(
-            at(&layer_of(&report, "crap"), "/tool_version"),
-            format!("cargo-crap {pin}")
+        let crap = layer_of(&report, "crap");
+        assert_eq!(at(&crap, "/argv"), serde_json::json!([]));
+        assert!(
+            at(&crap, "/tool_version")
+                .as_str()
+                .is_some_and(|version| version.starts_with("cargo-tops ")),
+            "{crap}"
         );
     }
-}
-
-#[test]
-fn without_a_rust_tops_lock_the_crap_layer_asks_no_version() {
-    let fixture = fixture_with("crap-no-lock", &["coverage", "crap"]);
-    fs::remove_file(fixture.repo.join("rust-tops.lock")).expect("init wrote a lock");
-    stub_crap_version(&fixture, "cargo-crap 0.5.0");
-    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    assert!(!text.contains("asked first"), "{text}");
-    let log = cargo_log(&fixture);
-    assert!(!log.lines().any(|line| line == "crap --version"), "{log}");
-    assert!(
-        fixture.repo.join("target/rust-tops/crap.json").is_file(),
-        "{text}"
-    );
-}
-
-#[test]
-fn a_pinned_cargo_crap_that_is_not_installed_is_missing_not_a_version_miss() {
-    let fixture = fixture_with("crap-pin-missing", &["coverage", "crap"]);
-    pin_crap(&fixture, "0.9.0");
-    // `cargo crap` with no cargo-crap on PATH: cargo itself says no such command.
-    stub_cargo_failing(&fixture, "\"crap --version\"", 101);
-    let (out, text) = gate(&fixture, stub_path(&fixture.bin));
-    assert_eq!(out.status.code(), Some(3), "{text}");
-    assert!(
-        text.contains("crap: missing  cargo-crap: pin 0.9.0, `cargo crap --version` exited 101"),
-        "{text}"
-    );
-    assert!(!text.contains("tool-mismatch"), "{text}");
-    let report = report_json(&fixture);
-    assert_eq!(at(&layer_of(&report, "crap"), "/verdict"), "tool-missing");
-    let log = cargo_log(&fixture);
-    assert!(
-        !log.lines().any(|line| line.starts_with("crap --lcov")),
-        "{log}"
-    );
 }
 
 #[test]

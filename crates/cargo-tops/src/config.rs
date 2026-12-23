@@ -39,7 +39,6 @@ pub(crate) struct TopsConfig {
     pub baseline: Option<String>,
     #[serde(rename = "crate")]
     pub crate_: Crate,
-    pub goals: serde_json::Value,
     pub layers: Vec<Layer>,
     pub gates: Gates,
     pub density: serde_json::Value,
@@ -93,7 +92,7 @@ impl TopsConfig {
     }
 
     /// Warnings emitted by `check` for non-fatal config anomalies (expired
-    /// advisory, unused `advisory`, or ignored `gates.crap.baseline`).
+    /// advisory or unused `advisory`).
     pub(crate) fn check_warnings(&self, today: &str) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(problem) = self.expired_advisory(today) {
@@ -101,11 +100,6 @@ impl TopsConfig {
         }
         if self.enforce != Some(Enforce::Advisory) && self.advisory.is_some() {
             out.push("advisory is ignored when enforce is not advisory (PROTOCOL.md §2.3)".into());
-        }
-        if self.enforce.is_some() && self.gates.crap.baseline.is_some() {
-            out.push(
-                "gates.crap.baseline is ignored when enforce is set; use top-level baseline (PROTOCOL.md §2.1, §2.3)".into(),
-            );
         }
         out
     }
@@ -128,7 +122,6 @@ pub(crate) struct Layer {
     pub id: String,
     pub enabled: bool,
     pub tier: Option<u8>,
-    pub runner: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -182,18 +175,13 @@ pub(crate) struct CoverageGate {
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct CrapGate {
     /// Absent on a `workspace-root`, whose packages keep their own floors.
-    pub threshold_agent: Option<f64>,
-    pub threshold_production: Option<f64>,
-    pub fail_on: Option<String>,
-    /// The CRAP baseline, relative to the instance directory. Absent means
-    /// `crap-baseline.json` in the Cargo target directory (§16).
-    pub baseline: Option<String>,
+    pub threshold: Option<f64>,
 }
 
 impl CrapGate {
-    /// Active CRAP score cap (`threshold_agent` takes precedence over `threshold_production`).
+    /// Active CRAP score cap (`gates.crap.threshold`).
     pub(crate) fn cap(&self) -> Option<f64> {
-        self.threshold_agent.or(self.threshold_production)
+        self.threshold
     }
 }
 
@@ -235,7 +223,7 @@ mod tests {
         TopsConfig {
             protocol: super::Protocol {
                 id: "rust-tops".into(),
-                version: "1.5.0".into(),
+                version: "2.0.0".into(),
             },
             enforce: None,
             advisory: None,
@@ -244,7 +232,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: json!({}),
             layers: Vec::new(),
             gates: gates(&json!({})),
             density: json!({}),
@@ -334,9 +321,8 @@ mod tests {
             expires: "2026-01-01".into(),
             reason: "legacy onboarding window".into(),
         });
-        cfg.gates.crap.baseline = Some("crap-baseline.json".into());
         let warnings = cfg.check_warnings("2026-11-25");
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
 
         let mut adv_cfg = base_cfg();
         adv_cfg.enforce = Some(Enforce::Advisory);
@@ -345,9 +331,5 @@ mod tests {
             reason: "legacy onboarding window".into(),
         });
         assert!(adv_cfg.check_warnings("2026-11-25").is_empty());
-
-        let mut legacy_cfg = base_cfg();
-        legacy_cfg.gates.crap.baseline = Some("crap-baseline.json".into());
-        assert!(legacy_cfg.check_warnings("2026-11-25").is_empty());
     }
 }

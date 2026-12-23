@@ -305,7 +305,6 @@ fn a_clean_repo_exits_0_lists_each_check_and_writes_nothing() {
             "tool-pin rustfmt: no pin in rust-tops.lock",
             "tool-pin cargo-llvm-cov: no pin in rust-tops.lock",
             "tool-pin cargo-mutants: no pin in rust-tops.lock",
-            "tool-pin cargo-crap: no pin in rust-tops.lock",
             "tool-pin cargo-deny: no pin in rust-tops.lock",
             "tool-pin proptest: a library or name, not a tool on PATH",
             "skills no rust-tops-* skills mounted",
@@ -453,7 +452,6 @@ fn only_the_tools_the_layers_up_to_max_tier_need_are_judged() {
         [
             "tool-pin rustfmt: no pin in rust-tops.lock",
             "tool-pin cargo-llvm-cov: no pin in rust-tops.lock",
-            "tool-pin cargo-crap: no pin in rust-tops.lock",
             "tool-pin cargo-deny: no pin in rust-tops.lock",
             "tool-pin cargo-fuzz 0.12: not needed at tier 0",
             "tool-pin cargo-mutants 1.0.0: not needed at tier 0",

@@ -73,7 +73,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.10.0");
+    assert_eq!(version, "2.0.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -88,7 +88,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .collect();
     assert_eq!(
         laws,
-        [serde_json::json!({"enabled": false, "id": "laws", "runner": "cargo-tops", "tier": 0})],
+        [serde_json::json!({"enabled": false, "id": "laws", "tier": 0})],
         "template must carry one disabled tier-0 laws layer"
     );
     layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
@@ -101,16 +101,10 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
 /// The floors pack types the keys the gate now judges. The oracle typed
 /// none of them, so drop them and the rest still compares to `968c390`.
 fn without_judged_floors(mut value: serde_json::Value) -> serde_json::Value {
-    let keys: [(&str, &[&str]); 2] = [
-        (
-            "/gates/coverage",
-            &["region_min_pct", "per_file_line_min_pct", "exclude_globs"],
-        ),
-        (
-            "/gates/crap",
-            &["threshold_production", "fail_on", "baseline"],
-        ),
-    ];
+    let keys: [(&str, &[&str]); 1] = [(
+        "/gates/coverage",
+        &["region_min_pct", "per_file_line_min_pct", "exclude_globs"],
+    )];
     for (pointer, names) in keys {
         let map = value
             .pointer_mut(pointer)
@@ -150,8 +144,8 @@ fn with_acceptance_restored(mut value: serde_json::Value) -> serde_json::Value {
 fn with_template_crap(class: &str, mut value: serde_json::Value) -> serde_json::Value {
     if class == "binary-cli" {
         let agent = value
-            .pointer_mut("/gates/crap/threshold_agent")
-            .expect("threshold_agent");
+            .pointer_mut("/gates/crap/threshold")
+            .expect("threshold");
         assert_eq!(*agent, serde_json::json!(8.0), "binary-cli agent CRAP");
         *agent = serde_json::json!(6.0);
     }
@@ -171,7 +165,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "1.10.0");
+    assert_eq!(version, "2.0.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -194,7 +188,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         .collect();
     assert_eq!(
         laws,
-        [serde_json::json!({"enabled": true, "id": "laws", "runner": "cargo-tops", "tier": 0})],
+        [serde_json::json!({"enabled": true, "id": "laws", "tier": 0})],
         "the kit must judge its own laws"
     );
     layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
@@ -325,23 +319,6 @@ fn workspace_instance_parses_to_pre_migration_config() {
 
 const YAML11_BOOL_WORDS: &[&str] = &["yes", "no", "on", "off", "y", "n"];
 
-/// An instance written before the native judge still loads, and is the
-/// one that is warned.
-#[test]
-fn an_instance_naming_the_bend_runner_still_loads_and_is_warned() {
-    let kit = include_str!("../../../rust-tops.yaml");
-    let old = kit.replacen("runner: cargo-tops,", "runner: bend,", 1);
-    assert_ne!(old, kit);
-    let warned =
-        |label: &str, yaml: &str| crate::laws::retired_runner(&load_yaml(label, yaml).layers);
-    assert_eq!(warned("kit", kit), None);
-    let warning = warned("old kit", &old).expect("a warning");
-    assert!(
-        warning.contains("`runner: bend`, which is retired"),
-        "{warning}"
-    );
-}
-
 fn strict_bool_yaml() -> String {
     include_str!("../tests/golden/strict-bool/instance.yaml").to_string()
 }
@@ -352,16 +329,16 @@ fn strict_bool_yaml() -> String {
 fn strict_booleans_keep_yaml11_words_as_strings() {
     let path = PathBuf::from("strict-bool/rust-tops.yaml");
     let cfg = super::parse_config(&path, &strict_bool_yaml()).expect("parse strict-bool");
-    let goals = config_json(&cfg)
-        .get("goals")
+    let density = config_json(&cfg)
+        .get("density")
         .cloned()
-        .expect("goals present");
+        .expect("density present");
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/strict-bool/goals.json");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/strict-bool/density.json");
     let expected: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).expect("read goals golden"))
-            .expect("strict-bool goals golden");
-    assert_eq!(goals, expected);
+        serde_json::from_str(&fs::read_to_string(&path).expect("read density golden"))
+            .expect("strict-bool density golden");
+    assert_eq!(density, expected);
 
     assert!(cfg.layers.first().expect("one layer").enabled);
 }

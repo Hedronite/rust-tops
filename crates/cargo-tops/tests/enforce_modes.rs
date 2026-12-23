@@ -31,7 +31,9 @@ for arg in "$@"; do
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
       name=$(basename "$arg")
-      if [ -f "$REPORTS/$name" ]; then cp "$REPORTS/$name" "$arg"; else printf 'lcov\n' > "$arg"; fi
+      if [ -f "$REPORTS/$name" ]; then cp "$REPORTS/$name" "$arg"
+      elif [ "$name" = lcov.info ]; then printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else printf 'lcov\n' > "$arg"; fi
       if [ "$1 $2" = "llvm-cov nextest" ]; then
         j="$PWD/target/nextest/ci"
         mkdir -p "$j"
@@ -153,22 +155,60 @@ fn set_key(doc: &mut Value, pointer: &str, key: &str, val: Option<Value>) {
     };
 }
 
+fn cc_of(score: f64) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "fixture score is a small positive whole number"
+    )]
+    let cc = score.round().max(1.0) as usize;
+    cc
+}
+
+fn write_crap(f: &Fixture, crap_entries: &[(&str, &str, f64)]) {
+    let mut files: Vec<(&str, Vec<(&str, usize)>)> = Vec::new();
+    for &(file, func, score) in crap_entries {
+        let cc = cc_of(score);
+        match files.iter_mut().find(|(name, _)| *name == file) {
+            Some((_, funcs)) => funcs.push((func, cc)),
+            None => files.push((file, vec![(func, cc)])),
+        }
+    }
+    let mut lcov = String::new();
+    for (file, funcs) in &files {
+        let rel = file.strip_prefix("./").unwrap_or(file);
+        let path = f.repo.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir source parent");
+        }
+        let mut source = String::new();
+        for (func, cc) in funcs {
+            if *cc <= 1 {
+                source.push_str(&format!("pub fn {func}() {{}}\n"));
+            } else {
+                let trues = vec!["true"; *cc].join(" && ");
+                source.push_str(&format!("pub fn {func}() -> bool {{ {trues} }}\n"));
+            }
+        }
+        fs::write(&path, source).expect("write source");
+        lcov.push_str(&format!("SF:{file}\n"));
+        for (index, _) in funcs.iter().enumerate() {
+            lcov.push_str(&format!("DA:{},1\n", index + 1));
+        }
+        lcov.push_str("end_of_record\n");
+    }
+    if files.is_empty() {
+        lcov.push_str("SF:src/lib.rs\nDA:1,1\nend_of_record\n");
+    }
+    fs::write(f.reports.join("lcov.info"), lcov).expect("lcov");
+}
+
 fn write_reports(f: &Fixture, line_cov: u64, crap_entries: &[(&str, &str, f64)]) {
     let cov = json!({"type": "llvm.coverage.json.export", "data": [{"files": [
         {"filename": "src/lib.rs", "summary": {"lines": {"covered": line_cov, "count": 100}, "regions": {"covered": line_cov, "count": 100}}}
     ]}]});
     fs::write(f.reports.join("coverage.json"), cov.to_string()).expect("write coverage");
-    let entries: Vec<Value> = crap_entries
-        .iter()
-        .map(|&(file, func, score)| {
-            json!({"file": file, "function": func, "line": 1, "cyclomatic": 1.0, "coverage": 100.0, "crap": score})
-        })
-        .collect();
-    fs::write(
-        f.reports.join("crap.json"),
-        json!({"version": "0.9.0", "entries": entries}).to_string(),
-    )
-    .expect("write crap");
+    write_crap(f, crap_entries);
 }
 
 fn write_v2(f: &Fixture, entries: &[(&str, f64)]) {
@@ -229,15 +269,19 @@ fn ratchet_requires_baseline_and_allows_listed_within_epsilon_only() {
     assert!(text.contains("cargo tops baseline --init"), "{text}");
 
     write_v2(&f, &[("src/lib.rs::legacy", 12.0)]);
-    write_reports(&f, 100, &[("./src/lib.rs", "legacy", 12.01)]);
+    write_reports(&f, 100, &[("./src/lib.rs", "legacy", 12.0)]);
     assert_eq!(
         run(&f, &["gate"]).0.status.code(),
         Some(0),
         "within epsilon"
     );
 
-    write_reports(&f, 100, &[("./src/lib.rs", "legacy", 12.02)]);
-    assert_eq!(run(&f, &["gate"]).0.status.code(), Some(1), "above epsilon");
+    write_reports(&f, 100, &[("./src/lib.rs", "legacy", 14.0)]);
+    assert_eq!(
+        run(&f, &["gate"]).0.status.code(),
+        Some(1),
+        "above baseline"
+    );
 
     write_reports(
         &f,
@@ -401,12 +445,9 @@ fn live_advisory_keeps_dry_run_pre_fault_and_refuses_baseline() {
 }
 
 #[test]
-fn omitted_enforce_preserves_legacy_v1_and_check_warns_when_both_set() {
+fn legacy_v1_baseline_key_is_rejected_by_the_schema() {
     let f = fixture("legacy");
-    let v1 = json!({"entries": [{"file": "./src/lib.rs", "function": "legacy", "line": 1, "crap": 12.0}]});
-    fs::write(f.repo.join("legacy-v1.json"), v1.to_string()).expect("write v1");
     edit_yaml(&f, |doc| {
-        set_key(doc, "", "enforce", None);
         set_key(
             doc,
             "/gates/crap",
@@ -414,30 +455,14 @@ fn omitted_enforce_preserves_legacy_v1_and_check_warns_when_both_set() {
             Some(json!("legacy-v1.json")),
         );
     });
-    assert_eq!(
-        run(&f, &["gate"]).0.status.code(),
-        Some(0),
-        "v1 compat pass"
-    );
-    assert!(
-        read_report(&f).get("enforce").is_none(),
-        "omitted enforce absent"
-    );
-
-    edit_yaml(&f, |doc| {
-        set_key(doc, "", "enforce", Some(json!("ratchet")))
-    });
-    let (chk, chk_txt) = run(&f, &["check"]);
-    assert_eq!(chk.status.code(), Some(0), "{chk_txt}");
-    assert!(
-        chk_txt.contains("gates.crap.baseline is ignored"),
-        "{chk_txt}"
-    );
-    assert_eq!(
-        run(&f, &["gate"]).0.status.code(),
-        Some(1),
-        "ratchet ignores v1"
-    );
+    for command in ["check", "gate"] {
+        let (out, text) = run(&f, &[command]);
+        assert_eq!(out.status.code(), Some(2), "{command}: {text}");
+        assert!(
+            text.contains("key baseline is not allowed"),
+            "{command}: {text}"
+        );
+    }
 }
 
 #[test]
@@ -448,7 +473,11 @@ fn live_advisory_never_masks_environment_exit_three() {
     let lock = fs::read_to_string(mismatch.repo.join("rust-tops.lock")).expect("read lock");
     fs::write(
         mismatch.repo.join("rust-tops.lock"),
-        lock.replacen("0.9.0", "0.0.1", 1),
+        lock.replacen(
+            "cargo-llvm-cov = \"0.9.1\"",
+            "cargo-llvm-cov = \"0.0.1\"",
+            1,
+        ),
     )
     .expect("write lock");
     let (out, text) = run(&mismatch, &["gate"]);
@@ -609,21 +638,11 @@ fn write_reports_counts(f: &Fixture, covered: u64, count: u64, crap_entries: &[(
         {"filename": "src/lib.rs", "summary": {"lines": {"covered": covered, "count": count}, "regions": {"covered": covered, "count": count}}}
     ]}]});
     fs::write(f.reports.join("coverage.json"), cov.to_string()).expect("write coverage");
-    let entries: Vec<Value> = crap_entries
-        .iter()
-        .map(|&(file, func, score)| {
-            json!({"file": file, "function": func, "line": 1, "cyclomatic": 1.0, "coverage": 100.0, "crap": score})
-        })
-        .collect();
-    fs::write(
-        f.reports.join("crap.json"),
-        json!({"version": "0.9.0", "entries": entries}).to_string(),
-    )
-    .expect("write crap");
+    write_crap(f, crap_entries);
 }
 
 #[test]
-fn coverage_hard_and_omitted_ignore_the_ledger() {
+fn coverage_hard_ignores_the_ledger() {
     let f = fixture("cov-hard");
     write_reports(&f, 80, &[("./src/lib.rs", "ok", 1.0)]);
     write_v2_full(
@@ -636,11 +655,6 @@ fn coverage_hard_and_omitted_ignore_the_ledger() {
         })),
     );
     edit_yaml(&f, |doc| set_key(doc, "", "enforce", Some(json!("hard"))));
-    let (out, text) = run(&f, &["gate"]);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("line_min_pct"), "{text}");
-
-    edit_yaml(&f, |doc| set_key(doc, "", "enforce", None));
     let (out, text) = run(&f, &["gate"]);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("line_min_pct"), "{text}");
@@ -673,14 +687,7 @@ fn coverage_exemption_still_excuses_per_file_under_ratchet() {
         {"filename": "src/gen.rs", "summary": {"lines": {"covered": 1, "count": 20}, "regions": {"covered": 1, "count": 20}}}
     ]}]});
     fs::write(f.reports.join("coverage.json"), cov.to_string()).expect("write coverage");
-    fs::write(
-        f.reports.join("crap.json"),
-        json!({"version": "0.9.0", "entries": [
-            {"file": "./src/lib.rs", "function": "ok", "line": 1, "cyclomatic": 1.0, "coverage": 100.0, "crap": 1.0}
-        ]})
-        .to_string(),
-    )
-    .expect("write crap");
+    write_crap(&f, &[("./src/lib.rs", "ok", 1.0)]);
     write_v2(&f, &[]);
     edit_yaml(&f, |doc| {
         set_key(

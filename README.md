@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://crates.io/crates/cargo-tops"><img alt="crates.io: cargo-tops" src="https://img.shields.io/crates/v/cargo-tops?style=flat-square&label=crates.io&labelColor=1A1A1A&color=B06038" /></a>
   <a href="https://github.com/Hedronite/rust-tops/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Hedronite/rust-tops?style=flat-square&label=release&labelColor=1A1A1A&color=C9A227" /></a>
-  <a href="PROTOCOL.md"><img alt="Protocol 1.10.0" src="https://img.shields.io/badge/protocol-1.10.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
+  <a href="PROTOCOL.md"><img alt="Protocol 2.0.0" src="https://img.shields.io/badge/protocol-2.0.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="spec/README.md"><img alt="Lean 4.34.0" src="https://img.shields.io/badge/lean-4.34.0-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="#pins"><img alt="MSRV 1.99.1" src="https://img.shields.io/badge/msrv-1.99.1-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="LICENSE"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
@@ -32,7 +32,7 @@
 
 Rust-TOPS turns standard Cargo quality tools into **one deterministic CI gate** with clear rules per crate class, a **Lean 4–verified verdict model**, and a **portable skills pack** for coding agents.
 
-- **No tool lock-in:** `cargo-tops` orchestrates `rustfmt`, Clippy, `cargo-deny`, `nextest`, `cargo-llvm-cov`, `cargo-crap`, and `cargo-mutants` — it never replaces them.
+- **No tool lock-in:** `cargo-tops` orchestrates `rustfmt`, Clippy, `cargo-deny`, `nextest`, `cargo-llvm-cov`, and `cargo-mutants`, and scores CRAP itself with an in-process native `syn` engine.
 - **Adopt legacy repos without rewriting them:** `enforce: ratchet` records existing coverage, CRAP, lint, and suppression debt into a baseline ledger so legacy code cannot get worse while every new or changed function meets strict floors.
 - **No silent passes:** Missing tools, stale artifacts, expired exemptions, and unverified locks fail closed.
 
@@ -72,7 +72,7 @@ Full command flags, exit codes, exemptions, manual drop-in setup, and Nix overla
 1. **Static lint & advisories** — `cargo fmt --check`, Clippy (strict class lint table under `ratchet`), `cargo deny check`.
 2. **Tests** — `cargo nextest` (`ci` profile) and `cargo test --doc`.
 3. **Coverage** — `cargo llvm-cov` (line & region floors per crate and per file; empty LCOV fails).
-4. **Complexity risk (CRAP)** — `cargo crap` against the run's LCOV (new code capped at CRAP ≤ 6 for agents, ≤ 4 for humans).
+4. **Complexity risk (CRAP)** — native `syn` engine in-process against the run's `lcov.info`, writing canonical `crap.json` (one class threshold: 6, or 8 for binaries and FFI).
 5. **Diff mutation** — `cargo mutants --in-diff` against the merge base (zero unexplained survivors).
 6. **Protocol laws** — judged in-process by `cargo-tops` from the Lean-generated law table.
 
@@ -103,7 +103,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Path | What it covers |
 | --- | --- |
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference (`init`, `adopt`, `doctor`, `baseline`, `lock`), exemptions, drop-ins, Nix overlay, and skill modes |
-| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 1.10.0 specification |
+| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 2.0.0 specification |
 | [`POLICIES.md`](POLICIES.md) | CI floor and operational rules |
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
@@ -117,14 +117,14 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 
 | Plane | Pin | Details |
 | --- | --- | --- |
-| Protocol | 1.10.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
+| Protocol | 2.0.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
 | Package | 0.11.0 | [`Cargo.toml`](Cargo.toml), [`v0.11.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.11.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
-| Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-crap 0.9.0, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
+| Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
 
 <details>
-<summary>Schema enforcement map (31 of 88 keys judged — 35.2%)</summary>
+<summary>Schema enforcement map (28 of 78 keys judged — 35.9%)</summary>
 
 Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcement.json`](schema/enforcement.json) as **judged** (read by `check`/`gate`) or **declarative**, verified in CI by `xtask docs`:
 
@@ -141,7 +141,7 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `gates` | 1 | 1 | 0 |
 | `gates.acceptance` | 1 | 1 | 0 |
 | `gates.coverage` | 7 | 5 | 2 |
-| `gates.crap` | 9 | 4 | 5 |
+| `gates.crap` | 4 | 1 | 3 |
 | `gates.formal` | 2 | 0 | 2 |
 | `gates.fuzz` | 3 | 0 | 3 |
 | `gates.lint` | 5 | 2 | 3 |
@@ -149,13 +149,12 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `gates.performance` | 4 | 0 | 4 |
 | `gates.property` | 5 | 1 | 4 |
 | `gates.unit` | 3 | 0 | 3 |
-| `goals` | 4 | 0 | 4 |
-| `layers` | 6 | 3 | 3 |
+| `layers` | 5 | 3 | 2 |
 | `performance` | 2 | 0 | 2 |
 | `protocol` | 4 | 2 | 2 |
-| **All** | **88** | **31** | **57** |
+| **All** | **78** | **28** | **50** |
 
-31 of 88 schema keys are judged (35.2%).
+28 of 78 schema keys are judged (35.9%).
 <!-- enforcement:end -->
 
 </details>
@@ -163,7 +162,7 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 ### Adversarial trick corpus
 
 <!-- trick-corpus:start -->
-Trick corpus: **27 of 30 caught (90.0%)** — 3 known gaps: closure-hidden CRAP, `Result::unwrap_or_default()`, production `Box::leak`.
+Trick corpus: **28 of 30 caught (93.3%)** — 2 known gaps: `Result::unwrap_or_default()`, production `Box::leak`.
 <!-- trick-corpus:end -->
 
 The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 30 single-cheat fixtures. `xtask docs` locks this published rate to `manifest.toml`.

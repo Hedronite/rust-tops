@@ -1693,10 +1693,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "fixture config lists every gate field"
-    )]
     fn cfg_for(name: &str) -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -1710,7 +1706,6 @@ mod tests {
                 name: name.into(),
                 class: "library-core".into(),
             },
-            goals: json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -1721,10 +1716,7 @@ mod tests {
                     patch_line_min_pct: None,
                 },
                 crap: CrapGate {
-                    threshold_agent: Some(6.0),
-                    threshold_production: Some(6.0),
-                    fail_on: None,
-                    baseline: None,
+                    threshold: Some(6.0),
                 },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,

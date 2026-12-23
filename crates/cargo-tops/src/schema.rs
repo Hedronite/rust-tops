@@ -419,12 +419,46 @@ mod tests {
     #[test]
     fn a_violation_names_its_pointer() {
         let rule = json!({"properties": {"gates": {"properties": {"crap": {"properties": {
-            "threshold_agent": {"type": "number", "minimum": 1}
+            "threshold": {"type": "number", "minimum": 1}
         }}}}}});
-        let doc = json!({"gates": {"crap": {"threshold_agent": 0}}});
+        let doc = json!({"gates": {"crap": {"threshold": 0}}});
         assert_eq!(
             validate(&rule, &doc),
-            ["/gates/crap/threshold_agent: 0 is below the minimum 1"]
+            ["/gates/crap/threshold: 0 is below the minimum 1"]
         );
+    }
+
+    #[test]
+    fn every_closed_gate_and_object_rejects_an_unknown_key() {
+        let schema = schema();
+        let pointers = [
+            "/properties/gates/properties/lint",
+            "/properties/gates/properties/unit",
+            "/properties/gates/properties/coverage",
+            "/properties/gates/properties/crap",
+            "/properties/gates/properties/mutation",
+            "/properties/gates/properties/property",
+            "/properties/gates/properties/acceptance",
+            "/properties/gates/properties/fuzz",
+            "/properties/gates/properties/formal",
+            "/properties/gates/properties/performance",
+            "/properties/performance",
+            "/properties/agent",
+            "/properties/exemptions/items",
+        ];
+        for pointer in pointers {
+            let node = schema.pointer(pointer).expect(pointer);
+            let errors = validate(node, &json!({"unknown_key": 1}));
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.contains("key unknown_key is not allowed")),
+                "{pointer}: {errors:?}"
+            );
+        }
+        let release = schema
+            .pointer("/properties/performance/properties/release_profile")
+            .expect("release_profile");
+        assert!(validate(release, &json!({"opt-level": 3, "custom": true})).is_empty());
     }
 }

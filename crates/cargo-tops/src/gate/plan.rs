@@ -214,25 +214,6 @@ const NEXTEST: [&str; 7] = [
     "ci",
 ];
 
-/// `cargo crap` over the LCOV, then a check that its report is not empty.
-fn crap_steps(report: &Path) -> Vec<Step> {
-    let lcov = report.join(steps::LCOV).display().to_string();
-    let crap = report.join(steps::CRAP).display().to_string();
-    vec![
-        Step::tool([
-            "cargo",
-            "crap",
-            "--lcov",
-            lcov.as_str(),
-            "--format",
-            "json",
-            "--output",
-            crap.as_str(),
-        ]),
-        Step::artifact(crap),
-    ]
-}
-
 /// `report` is [`laws::artifact_dir`]: the coverage LCOV, the CRAP report
 /// and the mutation diff are written there. `base` is where the mutation
 /// diff starts.
@@ -266,7 +247,6 @@ fn tool_plan(
     let id = layer.id.as_str();
     match id {
         "coverage" => Some(Plan::Chains(vec![steps::coverage_steps(report)])),
-        "crap" => Some(Plan::Chains(vec![crap_steps(report)])),
         "static-lint" => Some(Plan::Chains(static_lint_chains(dir, cfg, report))),
         "property" | "acceptance" => filters
             .for_layer(id)
@@ -348,6 +328,8 @@ pub(crate) struct GatePlan<'a> {
     /// empty when the run selects every enabled layer in range.
     pub(crate) only: Vec<String>,
     pub(crate) laws_on: bool,
+    /// The `crap` layer is enabled and runs in-process.
+    pub(crate) crap_on: bool,
     /// The coverage LCOV, CRAP report, mutation diff, laws report and
     /// `report.json` live here, as an absolute path.
     pub(crate) report: PathBuf,
@@ -564,7 +546,7 @@ fn units_of<'a>(
     enabled
         .iter()
         .copied()
-        .filter(|layer| layer.id != "laws")
+        .filter(|layer| layer.id != "laws" && layer.id != "crap")
         .map(|layer| {
             let what = match (
                 tests.shared_from(&layer.id),
@@ -631,6 +613,7 @@ pub(crate) fn build<'a>(
     Ok(GatePlan {
         max_tier,
         laws_on: enabled.iter().any(|l| l.id == "laws"),
+        crap_on: enabled.iter().any(|l| l.id == "crap"),
         // Enabled layers above the range are not judged, so they cannot
         // fail the gate. The run names them.
         above: ids(cfg, |l| l.enabled && crate::tiers::tier_for(l) > max_tier),
@@ -670,15 +653,11 @@ mod tests {
         .expect("layer")
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "fixture config lists every gate field"
-    )]
     fn ratchet_cfg() -> crate::config::TopsConfig {
         crate::config::TopsConfig {
             protocol: crate::config::Protocol {
                 id: "rust-tops".into(),
-                version: "1.5.0".into(),
+                version: "2.0.0".into(),
             },
             enforce: Some(crate::config::Enforce::Ratchet),
             advisory: None,
@@ -687,7 +666,6 @@ mod tests {
                 name: "x".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: crate::config::Gates {
                 coverage: crate::config::CoverageGate {
@@ -697,12 +675,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: crate::config::CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: crate::config::CrapGate { threshold: None },
                 mutation: crate::config::MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -811,7 +784,7 @@ mod tests {
                 &crate::config::TopsConfig {
                     protocol: crate::config::Protocol {
                         id: "rust-tops".into(),
-                        version: "1.5.0".into(),
+                        version: "2.0.0".into(),
                     },
                     enforce: None,
                     advisory: None,
@@ -820,7 +793,6 @@ mod tests {
                         name: "x".into(),
                         class: "library-core".into(),
                     },
-                    goals: serde_json::json!({}),
                     layers: Vec::new(),
                     gates: crate::config::Gates {
                         coverage: crate::config::CoverageGate {
@@ -830,12 +802,7 @@ mod tests {
                             exclude_globs: None,
                             patch_line_min_pct: None,
                         },
-                        crap: crate::config::CrapGate {
-                            threshold_agent: None,
-                            threshold_production: None,
-                            fail_on: None,
-                            baseline: None,
-                        },
+                        crap: crate::config::CrapGate { threshold: None },
                         mutation: crate::config::MutationGate {
                             unexplained_survivors_max: 0,
                             pr_budget_seconds: None,
@@ -877,7 +844,7 @@ mod tests {
     fn only_cfg() -> crate::config::TopsConfig {
         serde_saphyr::from_str(
             r#"
-protocol: {id: rust-tops, version: "1.7.0"}
+protocol: {id: rust-tops, version: "2.0.0"}
 crate: {name: demo, class: library-core}
 goals: {tests: "x", errors: "x", invariants: "x", performance: "x"}
 layers:
@@ -970,6 +937,7 @@ density: {}
             disabled: Vec::new(),
             only: Vec::new(),
             laws_on: false,
+            crap_on: false,
             report: PathBuf::new(),
             base: Base::unused(),
             tests: TestCommands {

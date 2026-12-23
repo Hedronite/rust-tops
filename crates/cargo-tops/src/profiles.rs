@@ -22,7 +22,6 @@ pub(crate) fn clippy_toml(class: &str) -> Result<String, crate::profile_data::Pr
 }
 pub(crate) const NEXTEST_TOML: &str = include_str!("../templates/drop-in/nextest.toml");
 pub(crate) const MUTANTS_TOML: &str = include_str!("../templates/drop-in/mutants.toml");
-pub(crate) const CARGO_CRAP_TOML: &str = include_str!("../templates/drop-in/cargo-crap.toml");
 pub(crate) const DENY_TOML: &str = include_str!("../templates/drop-in/deny.toml");
 /// The kit's file `path` at the version that writes the link.
 fn kit_url(path: &str) -> String {
@@ -58,7 +57,7 @@ pub(crate) const RUST_TOPS_MD: &str = include_str!("../templates/drop-in/RUST-TO
 
 /// Each `{{mark}}` in [`RUST_TOPS_MD`], the instance key that fills it, and
 /// the text for an instance that has no such key.
-const RECORD_MARKS: [(&str, &str, &str); 9] = [
+const RECORD_MARKS: [(&str, &str, &str); 8] = [
     ("{{protocol}}", "/protocol/version", "not set"),
     ("{{crate}}", "/crate/name", "not set"),
     ("{{class}}", "/crate/class", "not set"),
@@ -73,8 +72,7 @@ const RECORD_MARKS: [(&str, &str, &str); 9] = [
         "/gates/coverage/per_file_line_min_pct",
         "per package",
     ),
-    ("{{agent}}", "/gates/crap/threshold_agent", "per package"),
-    ("{{human}}", "/gates/crap/threshold_human", "per package"),
+    ("{{crap}}", "/gates/crap/threshold", "per package"),
     ("{{cargo_tops}}", "", env!("CARGO_PKG_VERSION")),
 ];
 
@@ -98,11 +96,6 @@ fn record_baseline(doc: &serde_json::Value) -> Option<String> {
         .or_else(|| {
             doc.pointer("/enforce")
                 .map(|_| "rust-tops-baseline.json".to_string())
-        })
-        .or_else(|| {
-            doc.pointer("/gates/crap/baseline")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
         })
 }
 
@@ -741,8 +734,8 @@ mod tests {
         let core = super::adoption_record(&super::profile_yaml("library-core", "demo").unwrap());
         assert!(!core.contains("{{"), "{core}");
         for want in [
-            "| Protocol version | `1.10.0` |",
-            "| `demo` | `library-core` | `rust-tops.yaml` | 95 | 90 | 90 | 6 | 4 |",
+            "| Protocol version | `2.0.0` |",
+            "| `demo` | `library-core` | `rust-tops.yaml` | 95 | 90 | 90 | 6 |",
             concat!(
                 "cargo install cargo-tops --version ",
                 env!("CARGO_PKG_VERSION")
@@ -753,12 +746,10 @@ mod tests {
         }
         let root = super::adoption_record(&super::profile_yaml("workspace-root", "ws").unwrap());
         assert!(
-            root.contains(
-                "| per package | per package | per package | per package | per package |"
-            ),
+            root.contains("| per package | per package | per package | per package |"),
             "{root}"
         );
-        let tracked = "gates:\n  crap:\n    baseline: ci/crap.json\n";
+        let tracked = "baseline: ci/crap.json\n";
         assert!(super::adoption_record(tracked).contains("Baseline: `ci/crap.json`"));
         assert!(super::adoption_record("[not yaml").contains("| Protocol version | not set |"));
         assert!(core.contains("cargo tops baseline --check --base origin/main"));
@@ -777,7 +768,7 @@ mod tests {
             format!("exemptions:\n{exemptions}")
         };
         format!(
-            "protocol:\n  version: \"1.10.0\"\ncrate:\n  name: {name}\n  class: library-core\nenforce: ratchet\n{baseline}{exemptions}gates:\n  coverage:\n    line_min_pct: 90\n    region_min_pct: 85\n    per_file_line_min_pct: 90\n  crap:\n    threshold_agent: 6\n    threshold_human: 4\n"
+            "protocol:\n  version: \"2.0.0\"\ncrate:\n  name: {name}\n  class: library-core\nenforce: ratchet\n{baseline}{exemptions}gates:\n  coverage:\n    line_min_pct: 90\n    region_min_pct: 85\n    per_file_line_min_pct: 90\n  crap:\n    threshold: 6\n"
         )
     }
 

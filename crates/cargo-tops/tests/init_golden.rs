@@ -100,7 +100,6 @@ const SHARED: &[&str] = &[
     "AGENTS.md",
     ".config/nextest.toml",
     ".cargo/mutants.toml",
-    ".cargo-crap.toml",
     "deny.toml",
     "rust-tops.lock",
 ];
@@ -673,7 +672,7 @@ fn laws_turns_the_layer_on_and_writes_no_file_of_its_own() {
             .as_array()
             .and_then(|layers| layers.iter().find(|layer| at(layer, "/id") == "laws"))
             .map(|layer| at(layer, "/runner"));
-        assert_eq!(runner, Some("cargo-tops".into()));
+        assert_eq!(runner, Some(serde_json::Value::Null));
         let (ok, out, err) = tops(&["check"], dir);
         assert!(ok, "{out}{err}");
         fs::remove_dir_all(dir).ok();

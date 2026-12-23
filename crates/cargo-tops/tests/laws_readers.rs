@@ -39,7 +39,11 @@ for arg in "$@"; do
   case $prev in
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
-      printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      if [ "$(basename "$arg")" = lcov.info ]; then
+        printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else
+        printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      fi
       ;;
   esac
   prev=$arg
@@ -356,7 +360,7 @@ fn fail_cargo(fixture: &Fixture, pattern: &str) {
 }
 
 fn apply_yaml(fixture: &Fixture, setup: &Setup) {
-    let protocol = setup.protocol.as_deref().unwrap_or("1.7.0").to_string();
+    let protocol = setup.protocol.as_deref().unwrap_or("2.0.0").to_string();
     let bench = setup.enable_bench;
     edit_yaml(fixture, |doc| {
         if let Some(version) = doc.pointer_mut("/protocol/version") {
@@ -1272,7 +1276,7 @@ fn reader_table_covers_all_15_laws_with_at_least_30_fixtures() {
 
 fn required_failure() -> Fixture {
     let fixture = Fixture::new("x3-required", "library-core");
-    apply_setup(&fixture, &Setup::new().protocol("1.8.0").no_workflow());
+    apply_setup(&fixture, &Setup::new().protocol("2.0.0").no_workflow());
     fixture
 }
 
@@ -1281,7 +1285,7 @@ fn required_failure() -> Fixture {
     clippy::too_many_lines,
     reason = "one fixture covers hard, ratchet, cases.json, report.json and layer rows"
 )]
-fn x3_1_8_fails_hard_and_ratchet_on_required_not_evaluated() {
+fn x3_2_0_fails_hard_and_ratchet_on_required_not_evaluated() {
     for mode in ["hard", "ratchet"] {
         let fixture = required_failure();
         edit_yaml(&fixture, |doc| {
@@ -1327,25 +1331,15 @@ fn x3_1_8_fails_hard_and_ratchet_on_required_not_evaluated() {
 }
 
 #[test]
-fn x3_1_7_instance_keeps_legacy_semantics_and_omits_required() {
+fn x3_1_7_instance_is_rejected_by_the_protocol_2_0_0_loader() {
     let fixture = Fixture::new("x3-legacy", "library-core");
     apply_setup(&fixture, &Setup::new().protocol("1.7.0").no_workflow());
     let (out, text) = run_gate(&fixture, &["--only".into(), "laws".into()]);
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    let parsed = cases(&fixture);
-    assert_eq!(field(&parsed, "passed"), true, "{parsed}");
-    assert!(field(&parsed, "laws")
-        .as_array()
-        .expect("laws")
-        .iter()
-        .all(|row| row.get("required").is_none()));
-    let report = report(&fixture);
-    assert_eq!(field(&report, "ok"), true, "{report}");
-    assert!(field(&report, "laws")
-        .as_array()
-        .expect("laws")
-        .iter()
-        .all(|row| row.get("required").is_none()));
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("rust-tops.yaml is protocol 1.7.0; cargo-tops 0.11.0 implements 2.0.0. Run cargo tops migrate --path "),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1385,7 +1379,7 @@ fn x3_live_advisory_keeps_exit_zero_with_ok_false() {
 
 fn check_generated_workflow(class: &str) {
     let fixture = Fixture::new(&format!("x3-fresh-{class}"), class);
-    apply_setup(&fixture, &Setup::new().protocol("1.8.0"));
+    apply_setup(&fixture, &Setup::new().protocol("2.0.0"));
     let (out, text) = run_gate(&fixture, &["--only".into(), "laws".into()]);
     assert_eq!(out.status.code(), Some(0), "{class}: {text}");
     let parsed = cases(&fixture);

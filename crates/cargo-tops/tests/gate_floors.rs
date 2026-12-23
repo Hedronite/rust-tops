@@ -130,7 +130,7 @@ fn fixture_with(name: &str, on: &[&str]) -> Fixture {
     .expect("write Cargo.toml");
     stub_tools(&fixture.bin);
     edit(&fixture, |doc| {
-        set(doc, "", "enforce", None);
+        set(doc, "", "enforce", Some(json!("hard")));
         let layers = doc.pointer_mut("/layers").and_then(Value::as_array_mut);
         for layer in layers.expect("layers") {
             let id = layer.get("id").and_then(Value::as_str);
@@ -194,16 +194,55 @@ fn summary(fixture: &Fixture, files: &[(&str, u64, u64, u64, u64)]) {
     fs::write(fixture.reports.join("coverage.json"), doc.to_string()).expect("write summary");
 }
 
-/// The CRAP report: each entry is `(file, function, crap)`.
+/// Writes production source and `reports/lcov.info` so the native `syn`
+/// CRAP engine scores each `(file, function, crap)` at 100% coverage where
+/// the CRAP score equals the function's cyclomatic complexity.
+fn cc_of(score: f64) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "fixture score is a small positive whole number"
+    )]
+    let cc = score.round().max(1.0) as usize;
+    cc
+}
+
 fn crap(fixture: &Fixture, entries: &[(&str, &str, f64)]) {
-    let entries: Vec<Value> = entries
-        .iter()
-        .map(|&(file, function, score)| {
-            json!({"file": file, "function": function, "line": 1, "cyclomatic": 1.0, "coverage": 100.0, "crap": score})
-        })
-        .collect();
-    let doc = json!({"version": "0.9.0", "entries": entries});
-    fs::write(fixture.reports.join("crap.json"), doc.to_string()).expect("write crap");
+    let mut files: Vec<(&str, Vec<(&str, usize)>)> = Vec::new();
+    for &(file, func, score) in entries {
+        let cc = cc_of(score);
+        match files.iter_mut().find(|(name, _)| *name == file) {
+            Some((_, funcs)) => funcs.push((func, cc)),
+            None => files.push((file, vec![(func, cc)])),
+        }
+    }
+    let mut lcov = String::new();
+    for (file, funcs) in &files {
+        let rel = file.strip_prefix("./").unwrap_or(file);
+        let path = fixture.repo.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir source parent");
+        }
+        let mut source = String::new();
+        for (func, cc) in funcs {
+            if *cc <= 1 {
+                source.push_str(&format!("pub fn {func}() {{}}\n"));
+            } else {
+                let trues = vec!["true"; *cc].join(" && ");
+                source.push_str(&format!("pub fn {func}() -> bool {{ {trues} }}\n"));
+            }
+        }
+        fs::write(&path, source).expect("write source");
+        lcov.push_str(&format!("SF:{file}\n"));
+        for (index, _) in funcs.iter().enumerate() {
+            lcov.push_str(&format!("DA:{},1\n", index + 1));
+        }
+        lcov.push_str("end_of_record\n");
+    }
+    if files.is_empty() {
+        lcov.push_str("SF:src/lib.rs\nDA:1,1\nend_of_record\n");
+    }
+    fs::write(fixture.reports.join("lcov.info"), lcov).expect("lcov");
 }
 
 fn tops(fixture: &Fixture, args: &[&str]) -> (Option<i32>, String) {
@@ -256,14 +295,7 @@ fn reports_that_meet_every_floor_pass() {
             && text.contains(": line >= 95%, region >= 90%, per-file line >= 90%"),
         "{text}"
     );
-    assert!(
-        text.contains("==> [crap] threshold 6 on new functions in "),
-        "{text}"
-    );
-    assert!(
-        text.contains("no baseline: every function is judged as new"),
-        "{text}"
-    );
+    assert!(text.contains("==> [crap] threshold 6 in "), "{text}");
     assert_eq!(text.matches("\n    ok\n").count(), 2, "{text}");
 }
 
@@ -300,7 +332,10 @@ fn a_crate_total_and_every_file_below_their_floors_fail() {
 
 #[test]
 fn a_new_function_over_the_threshold_fails_until_it_is_in_the_baseline() {
-    let fixture = fixture("ratchet");
+    let fixture = fixture_with("ratchet", &["static-lint", "coverage", "crap"]);
+    edit(&fixture, |doc| {
+        set(doc, "", "enforce", Some(json!("ratchet")));
+    });
     good_summary(&fixture);
     let legacy = [
         ("./src/lib.rs", "legacy", 12.0),
@@ -309,42 +344,52 @@ fn a_new_function_over_the_threshold_fails_until_it_is_in_the_baseline() {
     crap(&fixture, &legacy);
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains(
-            "  - crap: src/lib.rs legacy CRAP 12.00 is above the threshold 6 (new function)"
-        ),
-        "{text}"
-    );
-    let (code, text) = tops(&fixture, &["crap-baseline"]);
+    assert!(text.contains("crap: missing baseline"), "{text}");
+    let (code, text) = tops(&fixture, &["baseline", "--init"]);
     assert_eq!(code, Some(0), "{text}");
-    let baseline = fixture.repo.join("target/crap-baseline.json");
-    assert!(
-        text.contains(&format!("wrote {} (2 functions from ", baseline.display())),
-        "{text}"
+    let baseline: Value = serde_json::from_str(
+        &fs::read_to_string(fixture.repo.join("rust-tops-baseline.json")).expect("baseline"),
+    )
+    .expect("json");
+    assert_eq!(
+        baseline.get("functions"),
+        Some(&json!({"src/lib.rs::legacy": 12.0}))
     );
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(0), "{text}");
-    assert!(!text.contains("no baseline"), "{text}");
 }
 
 #[test]
 fn against_a_baseline_legacy_may_not_rise_and_new_code_meets_the_threshold() {
     let fixture = fixture("rise");
+    edit(&fixture, |doc| {
+        set(doc, "", "enforce", Some(json!("ratchet")));
+    });
     good_summary(&fixture);
-    crap(&fixture, &[("./src/lib.rs", "legacy", 12.0)]);
-    assert_eq!(gate(&fixture).0, Some(1));
-    assert_eq!(tops(&fixture, &["crap-baseline"]).0, Some(0));
+    fs::write(
+        fixture.repo.join("rust-tops-baseline.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&json!({
+                "version": 2,
+                "crate": "fixture",
+                "functions": {"src/lib.rs::legacy": 12.0}
+            }))
+            .expect("json")
+        ),
+    )
+    .expect("write v2");
     crap(
         &fixture,
         &[
-            ("./src/lib.rs", "legacy", 12.5),
+            ("./src/lib.rs", "legacy", 14.0),
             ("./src/lib.rs", "fresh", 7.0),
         ],
     );
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("  - crap: src/lib.rs legacy CRAP 12.50 rose above its baseline 12.00"),
+        text.contains("  - crap: src/lib.rs legacy CRAP 14.00 rose above its baseline 12.00"),
         "{text}"
     );
     assert!(
@@ -357,26 +402,22 @@ fn against_a_baseline_legacy_may_not_rise_and_new_code_meets_the_threshold() {
 
 #[test]
 fn an_instance_baseline_path_is_where_the_baseline_is_written_and_read() {
-    let fixture = fixture("tracked");
+    let fixture = fixture_with("tracked", &["static-lint", "coverage", "crap"]);
+    edit(&fixture, |doc| {
+        set(doc, "", "enforce", Some(json!("ratchet")));
+        set(doc, "", "baseline", Some(json!("debt/custom.json")));
+    });
     good_summary(&fixture);
     crap(&fixture, &[("./src/lib.rs", "legacy", 9.0)]);
-    edit(&fixture, |doc| {
-        set(
-            doc,
-            "/gates/crap",
-            "baseline",
-            Some(json!("ci/crap-baseline.json")),
-        );
-    });
     assert_eq!(gate(&fixture).0, Some(1));
-    let (code, text) = tops(&fixture, &["crap-baseline"]);
+    let (code, text) = tops(&fixture, &["baseline", "--init"]);
     assert_eq!(code, Some(0), "{text}");
-    let tracked = fixture.repo.join("ci/crap-baseline.json");
+    let tracked = fixture.repo.join("debt/custom.json");
     let doc: Value =
         serde_json::from_str(&fs::read_to_string(&tracked).expect("baseline")).expect("json");
     assert_eq!(
-        doc.pointer("/entries/0/function").and_then(Value::as_str),
-        Some("legacy")
+        doc.pointer("/functions/src~1lib.rs::legacy"),
+        Some(&json!(9.0))
     );
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(0), "{text}");
@@ -388,10 +429,7 @@ fn an_instance_baseline_path_is_where_the_baseline_is_written_and_read() {
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains(&format!(
-            "  - crap: baseline {}: the report is not JSON",
-            tracked.display()
-        )),
+        text.contains(&format!("  - crap: baseline {}: ", tracked.display())),
         "{text}"
     );
 }
@@ -511,30 +549,22 @@ fn an_unset_floor_is_a_config_error_not_a_gate_with_nothing_to_judge() {
         for key in ["line_min_pct", "region_min_pct", "per_file_line_min_pct"] {
             set(doc, "/gates/coverage", key, None);
         }
-        for key in ["threshold_agent", "threshold_production", "threshold_human"] {
-            set(doc, "/gates/crap", key, None);
-        }
+        set(doc, "/gates/crap", "threshold", None);
     });
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(2), "{text}");
-    for key in [
-        "line_min_pct",
-        "region_min_pct",
-        "threshold_agent",
-        "threshold_human",
-    ] {
+    for key in ["line_min_pct", "region_min_pct", "threshold"] {
         assert!(text.contains(&format!("{key} is not set")), "{key}: {text}");
     }
 }
 
 #[test]
-fn threshold_production_stands_in_for_a_missing_agent_threshold() {
-    let fixture = fixture("production");
+fn a_single_crap_threshold_is_judged_and_announced() {
+    let fixture = fixture("threshold-8");
     good_summary(&fixture);
     crap(&fixture, &[("./src/lib.rs", "f", 7.0)]);
     edit(&fixture, |doc| {
-        set(doc, "/gates/crap", "threshold_agent", None);
-        set(doc, "/gates/crap", "threshold_production", Some(json!(8)));
+        set(doc, "/gates/crap", "threshold", Some(json!(8)));
         // 1.3.0: a threshold above the class's needs a live crate-wide exemption.
         set(
             doc,
@@ -548,10 +578,7 @@ fn threshold_production_stands_in_for_a_missing_agent_threshold() {
     });
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains("==> [crap] threshold 8 on new functions"),
-        "{text}"
-    );
+    assert!(text.contains("==> [crap] threshold 8 in "), "{text}");
 }
 
 #[test]
@@ -559,20 +586,19 @@ fn a_report_that_is_missing_or_not_json_fails_and_a_failed_run_is_not_judged() {
     let fixture = fixture("broken");
     summary(&fixture, &[]);
     fs::write(fixture.reports.join("coverage.json"), "{}").expect("write");
-    fs::write(fixture.reports.join("crap.json"), "stub").expect("write");
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(1), "{text}");
     assert!(
         text.contains("coverage.json: the summary has no data[0].files"),
         "{text}"
     );
-    assert!(text.contains("crap.json: the report is not JSON"), "{text}");
-    // A coverage run that failed wrote no summary to judge; the crap run
-    // still passed, so its report is judged.
+    assert!(text.contains("crap: lcov "), "{text}");
+    // A coverage run that failed wrote no summary to judge; the native crap
+    // engine fails closed on the missing LCOV too.
     let (code, text) = tops_failing(&fixture, "llvm-cov nextest");
     assert_eq!(code, Some(1), "{text}");
     assert!(!text.contains("floors for "), "{text}");
-    assert!(text.contains("crap.json: the report is not JSON"), "{text}");
+    assert!(text.contains("crap: lcov "), "{text}");
 }
 
 fn tops_failing(fixture: &Fixture, pattern: &str) -> (Option<i32>, String) {
@@ -616,22 +642,22 @@ fn coverage_floors_are_judged_with_the_crap_layer_off() {
 }
 
 #[test]
-fn a_baseline_that_cannot_be_read_fails_and_is_not_taken_as_absent() {
+fn a_corrupt_ratchet_ledger_fails_closed() {
     let fixture = fixture("unreadable");
+    edit(&fixture, |doc| {
+        set(doc, "", "enforce", Some(json!("ratchet")));
+    });
     good_summary(&fixture);
     crap(&fixture, &[("./src/lib.rs", "f", 2.0)]);
-    fs::create_dir_all(fixture.repo.join("ci/baseline.json")).expect("mkdir");
-    edit(&fixture, |doc| {
-        set(
-            doc,
-            "/gates/crap",
-            "baseline",
-            Some(json!("ci/baseline.json")),
-        );
-    });
+    fs::write(fixture.repo.join("rust-tops-baseline.json"), "{not json\n")
+        .expect("write corrupt ledger");
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(1), "{text}");
-    let shown = fixture.repo.join("ci/baseline.json").display().to_string();
+    let shown = fixture
+        .repo
+        .join("rust-tops-baseline.json")
+        .display()
+        .to_string();
     assert!(
         text.contains(&format!("  - crap: baseline {shown}: ")),
         "{text}"
@@ -803,21 +829,21 @@ fn a_layer_that_takes_another_layers_run_says_which_and_shows_its_commands() {
 }
 
 #[test]
-fn the_crap_layer_alone_runs_the_pin_check_and_only_with_a_lock() {
-    let pin = json!(["cargo", "crap", "--version"]);
+fn the_crap_layer_runs_in_process_with_no_argv_and_no_pin() {
     let fixture = fixture("pin");
     good_summary(&fixture);
     crap(&fixture, &[("./src/lib.rs", "parse", 2.0)]);
     let (code, text) = gate(&fixture);
     assert_eq!(code, Some(0), "{text}");
     let report = written(&fixture);
-    assert_eq!(at(row(&report, "crap"), "/argv/0"), &pin);
-    assert_ne!(at(row(&report, "coverage"), "/argv/0"), &pin);
-
-    fs::remove_file(fixture.repo.join("rust-tops.lock")).expect("remove the lock");
-    let (code, text) = gate(&fixture);
-    assert_eq!(code, Some(0), "{text}");
-    assert_ne!(at(row(&written(&fixture), "crap"), "/argv/0"), &pin);
+    let crap = row(&report, "crap");
+    assert_eq!(at(crap, "/argv"), &json!([]));
+    assert!(
+        at(crap, "/tool_version")
+            .as_str()
+            .is_some_and(|version| version.starts_with("cargo-tops ")),
+        "{crap}"
+    );
 }
 
 #[test]
@@ -1210,7 +1236,7 @@ fn patch_floor_binds_under_ratchet_and_schema_boundaries_validate() {
                 Some(json!(value)),
             );
             set(doc, "", "exemptions", Some(json!([])));
-            set(doc, "", "enforce", None);
+            set(doc, "", "enforce", Some(json!("hard")));
             set(doc, "", "advisory", None);
             set(doc, "", "baseline", None);
         });

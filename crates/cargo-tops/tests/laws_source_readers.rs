@@ -38,7 +38,11 @@ for arg in "$@"; do
   case $prev in
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
-      printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      if [ "$(basename "$arg")" = lcov.info ]; then
+        printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else
+        printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      fi
       ;;
   esac
   prev=$arg
@@ -905,7 +909,7 @@ fn check_case(case: &Case) {
     let fixture = Fixture::new(case.name, case.class);
     edit_yaml(&fixture, |doc| {
         if let Some(version) = doc.pointer_mut("/protocol/version") {
-            *version = json!("1.7.0");
+            *version = json!("2.0.0");
         }
     });
     adopt(&fixture);
@@ -1073,7 +1077,7 @@ fn parse_error_is_not_evaluated_for_every_source_law() {
     let fixture = Fixture::new("parse-error", "library-core");
     edit_yaml(&fixture, |doc| {
         if let Some(version) = doc.pointer_mut("/protocol/version") {
-            *version = json!("1.7.0");
+            *version = json!("2.0.0");
         }
     });
     adopt(&fixture);
@@ -1118,7 +1122,7 @@ fn empty_source_is_not_evaluated_for_every_source_law() {
     let fixture = Fixture::new("empty-source", "library-core");
     edit_yaml(&fixture, |doc| {
         if let Some(version) = doc.pointer_mut("/protocol/version") {
-            *version = json!("1.7.0");
+            *version = json!("2.0.0");
         }
     });
     adopt(&fixture);

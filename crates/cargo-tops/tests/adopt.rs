@@ -57,7 +57,9 @@ for arg in "$@"; do
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
       name=$(basename "$arg")
-      if [ -f "$here/$name" ]; then cp "$here/$name" "$arg"; else printf 'lcov\n' > "$arg"; fi
+      if [ -f "$here/$name" ]; then cp "$here/$name" "$arg"
+      elif [ "$name" = lcov.info ]; then printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else printf 'lcov\n' > "$arg"; fi
       ;;
   esac
   prev=$arg
@@ -399,7 +401,7 @@ fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
         "expires: \"2099-01-01\"",
         "class ffi-bridge does not require the property layer",
         // A record excuses only in an instance that declares this protocol.
-        "version: \"1.10.0\"",
+        "version: \"2.0.0\"",
     ] {
         assert!(ffi.contains(want), "{want}: {ffi}");
     }
@@ -525,17 +527,22 @@ fn a_gate_that_fails_keeps_the_files_names_the_layer_and_leaves_no_baseline() {
 /// member, so one member's measurement can drift between gates.
 fn drift_stub() -> String {
     CARGO_STUB.replace(
-        "      name=$(basename \"$arg\")\n      if [ -f \"$here/$name\" ]; then cp \"$here/$name\" \"$arg\"; else printf 'lcov\\n' > \"$arg\"; fi",
+        "      name=$(basename \"$arg\")\n      if [ -f \"$here/$name\" ]; then cp \"$here/$name\" \"$arg\"\n      elif [ \"$name\" = lcov.info ]; then printf 'SF:src/lib.rs\\nDA:1,1\\nend_of_record\\n' > \"$arg\"\n      else printf 'lcov\\n' > \"$arg\"; fi",
         r#"      name=$(basename "$arg")
       gen=1
       if [ "$name" = coverage.json ]; then
         gen=$(( $(cat .rt-gen 2>/dev/null || echo 0) + 1 ))
         echo "$gen" > .rt-gen
+        if [ -f "$here/crap-drift" ] && [ "$gen" = 2 ] && [ "$(basename "$PWD")" = core ]; then
+          printf '\npub fn f() -> bool { true && true && true && true && true && true && true }\n' >> src/lib.rs
+        fi
       elif [ -f .rt-gen ]; then
         gen=$(cat .rt-gen)
       fi
       alt="$here/${name%.json}.$gen.json"
-      if [ -f "$alt" ]; then cp "$alt" "$arg"; elif [ -f "$here/$name" ]; then cp "$here/$name" "$arg"; else printf 'lcov\\n' > "$arg"; fi"#,
+      if [ -f "$alt" ]; then cp "$alt" "$arg"; elif [ -f "$here/$name" ]; then cp "$here/$name" "$arg"
+      elif [ "$name" = lcov.info ]; then printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else printf 'lcov\n' > "$arg"; fi"#,
     )
 }
 
@@ -544,14 +551,6 @@ fn coverage_report(covered: u64) -> String {
     json!({"type": "llvm.coverage.json.export", "data": [{"files": [
         {"filename": "src/lib.rs", "summary": {"lines": summary, "regions": summary}}]}]})
     .to_string()
-}
-
-fn crap_report(entries: &[(&str, f64)]) -> String {
-    let entries: Vec<Value> = entries
-        .iter()
-        .map(|(function, crap)| json!({"file": "src/lib.rs", "function": function, "crap": crap}))
-        .collect();
-    json!({"version": "0.9.0", "entries": entries}).to_string()
 }
 
 #[test]
@@ -580,9 +579,7 @@ fn a_second_gate_that_drifted_on_crap_settles_and_confirms() {
     for n in 1..=3 {
         fixture.report(&format!("coverage.{n}.json"), &coverage_report(100));
     }
-    fixture.report("crap.1.json", &crap_report(&[]));
-    fixture.report("crap.2.json", &crap_report(&[("f", 6.5)]));
-    fixture.report("crap.3.json", &crap_report(&[("f", 6.5)]));
+    fs::write(fixture.base.join("crap-drift"), "1").expect("marker");
     fixture.written(&["--yes"]);
     fixture.commit();
     let (code, out, err) = fixture.adopt(&["--resume"]);
@@ -590,7 +587,7 @@ fn a_second_gate_that_drifted_on_crap_settles_and_confirms() {
     assert!(out.contains("crap src/lib.rs::f"), "{out}");
     assert_eq!(ledgers(&fixture), 5, "{out}");
     let ledger = fixture.read("crates/core/rust-tops-baseline.json");
-    assert!(ledger.contains("\"src/lib.rs::f\": 6.5"), "{ledger}");
+    assert!(ledger.contains("\"src/lib.rs::f\": 7.0"), "{ledger}");
 }
 
 #[test]
@@ -722,7 +719,6 @@ fn yes_writes_the_shared_files_once_and_one_instance_per_member() {
         "clippy.toml",
         ".config/nextest.toml",
         ".cargo/mutants.toml",
-        ".cargo-crap.toml",
         "rust-toolchain.toml",
         ".github/workflows/rust-tops.yml",
     ] {
@@ -1126,19 +1122,18 @@ fn a_two_member_adopt_uses_the_member_matrix_not_the_single_floor() {
 
 #[test]
 fn a_tool_at_another_version_stops_before_anything_is_written() {
-    let fixture = Fixture::new("old-crap");
-    // A `cargo-crap` that cannot read the config `adopt` writes.
+    let fixture = Fixture::new("old-mutants");
     fixture.stub(
         "cargo",
-        &CARGO_STUB.replace("cargo-crap 0.9.0", "cargo-crap 0.5.0"),
+        &CARGO_STUB.replace("cargo-mutants 27.1.0", "cargo-mutants 27.0.0"),
     );
     let before = fixture.tree();
     let (code, out, err) = fixture.adopt(&["--yes"]);
     assert_eq!(code, 3, "{out}{err}");
     assert!(
         err.contains(
-            "cargo-crap: the adoption needs 0.9.0, found 0.5.0; run `cargo install --locked \
-             cargo-crap@0.9.0`"
+            "cargo-mutants: the adoption needs 27.1.0, found 27.0.0; run `cargo install --locked \
+             cargo-mutants@27.1.0`"
         ),
         "{err}"
     );

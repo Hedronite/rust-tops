@@ -81,3 +81,10 @@ slow-timeout = { period = "10s", terminate-after = 6 }
 [[profile.ci.overrides]]
 filter = "binary(gate_survivors) | binary(gate_exemptions) | binary(gate_base)"
 slow-timeout = { period = "10s", terminate-after = 6 }
+
+# The adversarial trick corpus runs the gate 30 times with stub tools. Tricks
+# 15 and 16 also run the native syn CRAP engine live, so under the full
+# parallel suite it can pass 20 s. This one test gets 90 s.
+[[profile.ci.overrides]]
+filter = "binary(trick_corpus)"
+slow-timeout = { period = "30s", terminate-after = 3 }

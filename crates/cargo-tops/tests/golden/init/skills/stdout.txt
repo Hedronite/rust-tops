@@ -6,7 +6,6 @@ wrote {path}/RUST-TOPS.md
 wrote {path}/clippy.toml
 wrote {path}/.config/nextest.toml
 wrote {path}/.cargo/mutants.toml
-wrote {path}/.cargo-crap.toml
 wrote {path}/deny.toml
 wrote {path}/.github/workflows/rust-tops.yml
 wrote {path}/.agents/skills/rust-tops-adopt/SKILL.md

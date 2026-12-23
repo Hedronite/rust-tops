@@ -118,9 +118,8 @@ fn the_shipped_map_matches_the_shipped_schema() {
 
 #[test]
 fn the_map_covers_every_leaf_the_schema_has() {
-    // 79 leaves at 73f86c6, plus `base_ref`, the two `test_filter` keys,
-    // `enforce`, the two `advisory` keys, `baseline` and `pr_budget_seconds`.
-    assert_eq!(schema_leaves(&schema()).len(), 88);
+    // Protocol 2.0.0: closed gate objects, one CRAP cap, no goals or runner.
+    assert_eq!(schema_leaves(&schema()).len(), 78);
 }
 
 #[test]
