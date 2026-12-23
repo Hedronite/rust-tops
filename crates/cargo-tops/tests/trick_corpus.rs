@@ -565,8 +565,13 @@ fn publish_hygiene_excludes_tests_and_tricks() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    let files: Vec<&str> = text.lines().collect();
-    assert_eq!(files.len(), 157, "packaged files: {}", files.len());
+    // `.cargo_vcs_info.json` exists only inside a git checkout; cargo-mutants
+    // tests a copy without VCS metadata, so count the packaged payload only.
+    let files: Vec<&str> = text
+        .lines()
+        .filter(|file| *file != ".cargo_vcs_info.json")
+        .collect();
+    assert_eq!(files.len(), 156, "packaged files: {}", files.len());
     assert!(
         files
             .iter()
