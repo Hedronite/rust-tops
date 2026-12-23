@@ -451,8 +451,11 @@ fn create_temp(target: &Path) -> Result<(PathBuf, fs::File), String> {
             .open(&candidate)
         {
             Ok(file) => return Ok((candidate, file)),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(format!("{}: {err}", candidate.display())),
+            Err(err) => {
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(format!("{}: {err}", candidate.display()));
+                }
+            }
         }
     }
     Err(format!("{}: no free temp name", target.display()))
@@ -720,6 +723,21 @@ SF:./src/lib.rs\nDA:6,0\nend_of_record\n",
         for attempt in 0..TEMP_ATTEMPTS {
             fs::remove_file(temp_path(&target, attempt)).expect("cleanup temp");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_temp_surfaces_open_errors_other_than_collisions() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::temp("crap-syn-perm").expect("scratch");
+        let dir = scratch.join("readonly");
+        fs::create_dir(&dir).expect("dir");
+        let target = dir.join("crap.json");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("chmod");
+        let err = write_report(&target, &[]).expect_err("permission");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("restore");
+        assert!(!err.contains("no free temp name"), "{err}");
+        assert!(err.contains("crap.json"), "{err}");
     }
 
     #[test]
