@@ -1,11 +1,11 @@
-# Agent standing orders (Rust-TOPS 1.10.0)
+# Agent standing orders (Rust-TOPS 2.0.0)
 
 Goal: correct, dense, fast Rust.
 Production: fewest necessary lines that preserve named invariants and measured performance.
 Tests: as many as the contract needs. Never write tests by reading the implementation.
 
-Protocol 1.10.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
-The `laws` layer is optional. A 1.0.0 instance with no `laws` layer still validates, and `gate` judges no law for it.
+Protocol 2.0.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
+The `laws` layer is optional. An instance with no `laws` layer still validates, and `gate` judges no law for it.
 
 ## Do this
 
@@ -38,17 +38,16 @@ mkdir -p target/rust-tops
 cargo llvm-cov nextest --workspace --all-features --lcov --output-path target/rust-tops/lcov.info
 test -s target/rust-tops/lcov.info
 cargo llvm-cov report --json --summary-only --output-path target/rust-tops/coverage.json
-cargo crap --lcov target/rust-tops/lcov.info --format json --output target/rust-tops/crap.json
 cargo mutants --test-tool nextest --in-diff <diff>
 ```
 
-After those commands the gate judges the reports itself. It fails when this crate's line or region coverage, or any of its production files, is under a floor in `rust-tops.yaml`. It enforces `enforce` (`hard` | `ratchet` | `advisory`; §2.3) against the Baseline v2 ledger (`rust-tops-baseline.json`, §16.1): unlisted functions are held to `threshold_agent` and listed ones may not rise. `cargo tops baseline --init` creates it, `cargo tops baseline` refreshes it after a pass, and `cargo tops baseline --check` refuses unrecorded rises.
+After those commands the gate judges the reports itself. It fails when this crate's line or region coverage, or any of its production files, is under a floor in `rust-tops.yaml`. The `crap` layer runs cargo-tops' native `syn` engine in-process over the same run's `lcov.info` and writes `crap.json`; it enforces `enforce` (`hard` | `ratchet` | `advisory`; §2.3) against the Baseline v2 ledger (`rust-tops-baseline.json`, §16.1): unlisted functions are held to `gates.crap.threshold` and listed ones may not rise. `cargo tops baseline --init` creates it, `cargo tops baseline` refreshes it after a pass, and `cargo tops baseline --check` refuses unrecorded rises.
 
 Do not set `RUSTFLAGS=-D warnings`. Do not pass `--fail-under-lines` unless the instance class floor says so and the LCOV is already nonempty. `cargo tops gate` does not pass it.
 
 ## Gates
 
-- New production functions: CRAP ≤ 6 (humans target ≤ 4). A function in the baseline may not rise above the threshold, and one already above it may not rise at all.
+- New production functions: CRAP ≤ `gates.crap.threshold` (class caps 6, or 8 for binaries and FFI). A function in the baseline may not rise above the threshold, and one already above it may not rise at all.
 - Coverage: class minimum in `rust-tops.yaml` (parsers: 95% line / 90% region).
 - Mutation on the diff: 0 unexplained survivors. Never `--baseline skip`.
 - Every claimed invariant has a `proptest` (or Kani proof).

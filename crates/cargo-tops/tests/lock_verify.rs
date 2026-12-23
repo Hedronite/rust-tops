@@ -332,7 +332,6 @@ fn the_lock_every_init_class_writes_passes_verify_against_shims_at_the_pins() {
         "cargo-nextest",
         "cargo-llvm-cov",
         "cargo-mutants",
-        "cargo-crap",
         "cargo-deny",
         "cargo-fuzz",
         "kani-verifier",
@@ -769,7 +768,7 @@ fn a_workspace_root_without_config_verifies_the_lock_and_honors_max_tier() {
     let said = text(&out);
     assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(said.contains("ok       rustc 1.99.1"), "{said}");
-    assert!(said.contains("ok       cargo-crap 0.9.0"), "{said}");
+    assert!(!said.contains("cargo-crap"), "{said}");
     assert!(!said.contains("cargo-mutants"), "{said}");
     assert!(!said.contains("cargo-fuzz"), "{said}");
     let out = scratch.run_in(&root, &["--verify", "--max-tier", "1"]);

@@ -45,137 +45,111 @@
       "line_min_pct": 90.0
     },
     "crap": {
-      "threshold_agent": 6.0
+      "threshold": 6.0
     },
     "mutation": {
       "unexplained_survivors_max": 0
     }
   },
-  "goals": {
-    "correctness": "behavior matches specified invariants under all applicable layers",
-    "density": "fewest necessary production lines that preserve clarity and performance",
-    "notes": "Public API is decode/encode plus Error. No builders. No trait for a single impl.\n",
-    "performance": "no unexplained regression on gated hot paths; prefer algorithmic then codegen then micro"
-  },
   "layers": [
     {
       "enabled": true,
       "id": "static-lint",
-      "runner": "cargo clippy/fmt/deny",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "unit",
-      "runner": "cargo nextest",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "doc",
-      "runner": "cargo test --doc",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "integration",
-      "runner": "cargo nextest",
       "tier": 1
     },
     {
       "enabled": true,
       "id": "acceptance",
-      "runner": "assert_cmd journeys",
       "tier": 1
     },
     {
       "enabled": false,
       "id": "snapshot",
-      "runner": "insta",
       "tier": 2
     },
     {
       "enabled": false,
       "id": "compile-fail",
-      "runner": "trybuild",
       "tier": 2
     },
     {
       "enabled": true,
       "id": "coverage",
-      "runner": "cargo-llvm-cov",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "crap",
-      "runner": "cargo-crap",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "mutation",
-      "runner": "cargo-mutants",
       "tier": 1
     },
     {
       "enabled": true,
       "id": "property",
-      "runner": "proptest",
       "tier": 1
     },
     {
       "enabled": true,
       "id": "fuzz",
-      "runner": "cargo-fuzz",
       "tier": 3
     },
     {
       "enabled": false,
       "id": "concurrency",
-      "runner": "loom",
       "tier": 3
     },
     {
       "enabled": true,
       "id": "miri",
-      "runner": "cargo +nightly miri",
       "tier": 3
     },
     {
       "enabled": true,
       "id": "sanitizer",
-      "runner": "asan/tsan nightly",
       "tier": 3
     },
     {
       "enabled": true,
       "id": "formal-kani",
-      "runner": "cargo-kani",
       "tier": 4
     },
     {
       "enabled": true,
       "id": "bench-criterion",
-      "runner": "criterion",
       "tier": 5
     },
     {
       "enabled": true,
       "id": "bench-callgrind",
-      "runner": "gungraun",
       "tier": 4
     },
     {
       "enabled": true,
       "id": "security-advisory",
-      "runner": "cargo-deny",
       "tier": 0
     },
     {
       "enabled": true,
       "id": "density-audit",
-      "runner": "review+clippy",
       "tier": 5
     }
   ],

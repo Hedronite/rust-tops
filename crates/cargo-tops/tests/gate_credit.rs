@@ -569,39 +569,19 @@ fn declare(fixture: &Fixture, version: &str) {
     });
 }
 
-/// Gives the record at `index` a `symbol`.
-fn name_symbol(fixture: &Fixture, index: usize) {
-    edit(fixture, |doc| {
-        let record = doc
-            .pointer_mut(&format!("/exemptions/{index}"))
-            .and_then(Value::as_object_mut)
-            .expect("a record");
-        record.insert("symbol".into(), json!("run"));
-    });
-}
-
 #[test]
-fn a_1_5_0_instance_reads_a_presence_record_as_before_1_6_0() {
+fn a_1_5_0_instance_is_rejected_by_the_protocol_2_0_0_loader() {
     let fixture = fixture("excused-1-5-0", &[], Some(&junit(&[("plain", true)])));
     declare(&fixture, "1.5.0");
-    let (code, _, verdict, detail) = gate(&fixture, "property");
-    let before = (code, verdict, detail, problems(&fixture));
-    let (check_code, _) = run_tops(&fixture, "check");
-    // A file, the whole crate, and a file with a symbol.
-    excuse(&fixture, "property", "src/lib.rs", "2099-01-01");
-    excuse(&fixture, "property", "**", "2099-01-01");
-    excuse(&fixture, "acceptance", "tests/a.rs", "2099-01-01");
-    name_symbol(&fixture, 2);
-    let (code, text, verdict, detail) = gate(&fixture, "property");
-    assert_eq!((code, verdict.as_str()), (Some(1), "fail"), "{text}");
-    assert_eq!(
-        (code, verdict, detail, problems(&fixture)),
-        before,
-        "{text}"
-    );
-    let (code, text) = run_tops(&fixture, "check");
-    assert_eq!(code, check_code, "{text}");
-    assert!(!text.contains("such a record"), "{text}");
+    for command in ["check", "gate"] {
+        let (code, text) = run_tops(&fixture, command);
+        assert_eq!(code, Some(2), "{command}: {text}");
+        assert!(
+            text.contains("rust-tops.yaml is protocol 1.5.0; cargo-tops 0.11.0 implements 2.0.0. Run cargo tops migrate --path "),
+            "{command}: {text}"
+        );
+        assert!(!text.contains("does not match schema"), "{command}: {text}");
+    }
 }
 
 /// `check` or `gate` on the fixture: the exit code and what it printed.

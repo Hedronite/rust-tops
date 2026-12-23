@@ -765,7 +765,6 @@ fn binary_present(binary: &str) -> bool {
 
 fn aliases(binary: &str) -> &'static [&'static str] {
     match binary {
-        "cargo-crap" => &["cargo-crappy"],
         "cargo-kani" => &["kani"],
         _ => &[],
     }
@@ -999,7 +998,6 @@ fn cargo_subcommand(segment: &[String]) -> Option<String> {
 const CARGO_BINARIES: &[(&str, &str)] = &[
     ("nextest", "cargo-nextest"),
     ("llvm-cov", "cargo-llvm-cov"),
-    ("crap", "cargo-crap"),
     ("mutants", "cargo-mutants"),
     ("deny", "cargo-deny"),
     ("fuzz", "cargo-fuzz"),

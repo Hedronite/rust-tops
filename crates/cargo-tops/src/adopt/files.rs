@@ -327,7 +327,6 @@ fn root_files(
         ),
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
         (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
-        (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
         (WORKFLOW, adoption_workflow(chosen, &classes)),
     ];
     if let Some(toolchain) = toolchain {

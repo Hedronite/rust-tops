@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 1.10.0  
+**Version:** 2.0.0
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -30,6 +30,8 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 > **1.9.0:** the first ten source-backed law readers (`Reader::Source`) inspect production Rust source parsed with `syn`: `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`. A source snapshot that cannot be parsed is `not-evaluated` with `reason_code` `"source_unparseable"`; an empty crate scope stays `"run_dependent"`. `H-12` is soft (`Ack`), and `H-48` follows `Q10` when GitHub Actions workflows are absent or another CI system is present. The kit evaluates 23 laws with zero `Refuse`; no schema key, default threshold or part of the CRAP formula changed.
 
 > **1.10.0:** adds optional `gates.coverage.patch_line_min_pct` (§7.6): a floor on changed executable lines from the committed `HEAD` diff against the merge base (`git diff --find-renames --unified=0`) intersected with the coverage run's LCOV. Missing or unresolved bases, missing LCOV records for changed files, malformed diff or LCOV input fail the `coverage` layer closed; an empty diff or zero executable changed lines passes with `status: "empty"`. The schema adds the optional key; Baseline v2, existing thresholds and the CRAP formula are unchanged.
+
+> **2.0.0:** the atomic Protocol 2.0.0 switch. One class CRAP cap, `gates.crap.threshold` (`6` for the library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, none for `workspace-root`); `enforce` is required; the schema is closed (`additionalProperties: false` on every gate, `performance` and `agent` object, keeping `/performance/release_profile` open). Removed: `/goals`, `/layers/*/runner`, `/gates/crap/{threshold_agent, threshold_production, threshold_human, fail_on, tool, baseline}`, and the generated `gates.lint.{library_only, avoid_breaking_exported_api}` keys. The `crap` layer runs cargo-tops' native `syn` engine in-process over the same run's `lcov.info` and writes canonical `crap.json`; `cargo-crap` is decommissioned (an optional legacy lock row is still tolerated, never required). A 1.x instance exits 2 before schema validation with the `cargo tops migrate --path <dir>` hint (or use `cargo-tops 0.11.x`).
 
 ## 0. Purpose
 
@@ -80,8 +82,8 @@ Change Risk Anti-Patterns (Savoia & Evans, 2007):
 \mathrm{CRAP}(m) = \mathrm{CC}(m)^{2}\,(1-\mathrm{cov}(m))^{3} + \mathrm{CC}(m)
 \]
 
-- \(\mathrm{CC}(m)\) — cyclomatic complexity of function \(m\). In Rust count `if`, `else if`, `while`, `for`, `loop`, `?` (each early-return path), `&&` / `||` short-circuit, `match` arm that is not a trivial `_` discard of an already-exhausted enum, and labeled-block breaks that introduce a path.
-- \(\mathrm{cov}(m)\) — automated coverage of \(m\) as a fraction in \([0,1]\). Prefer **region** coverage from LLVM instrumentation; fall back to line coverage if region is unavailable for that function. Do not use doctest-only coverage as the CRAP input.
+- \(\mathrm{CC}(m)\) — cyclomatic complexity of production function \(m\), counted from the Rust AST by the normative native `syn 3.0.6` visitor: base `1`; `+1` for each `if`/`else if`, `for`, `while`, `loop`, `&&`, `||`, and each non-default `match` arm (a bare `_` pattern adds `0`; a guarded `_ if` adds `1`). Decisions inside a closure are attributed to its enclosing production function and reported as `closures`; `?` carries weight `0.0` and is reported as `tries`; `let ... else` and macro token bodies are not counted; `#[test]` and `#[cfg(test)]` functions/modules and nested items are skipped.
+- \(\mathrm{cov}(m)\) — automated **line** coverage of \(m\) as a fraction in \([0,1]\), joined from the same run's LCOV `DA` records inside the function span `[start..=end]` through `Scope::production` (tests, benches, examples and `exclude_globs` excluded): `covered / executable * 100`, with an empty span at `100.0` and a production file absent from the LCOV at `0.0`. Do not use doctest-only coverage as the CRAP input.
 
 Properties of the curve:
 
@@ -98,20 +100,22 @@ Properties of the curve:
 Classic industry threshold: **30 = CRAPpy**.  
 This protocol uses tighter numbers on *new production code* because high coverage collapses the score onto raw complexity, and Rust functions should rarely need CC > 8 if pattern matching is used honestly.
 
-**Protocol thresholds (production functions only; tests excluded):**
+**Protocol CRAP cap (production functions only; tests excluded):**
 
-| Actor | Max CRAP | Intent |
-|---|---|---|
-| Human-authored new code | **4** | Prefer extract-method only when the extract has a name that exists in the domain. |
-| Agent-authored new code | **6** | Same scar-guard. Slightly looser because agents over-split when squeezed. |
-| Legacy / imported | **30** then ratchet | No new function may exceed 8 CC without an exemption. |
-| Generated (`build.rs`, proto) | exempt | Listed in `exemptions`. |
+| Class | `gates.crap.threshold` |
+|---|---|
+| `library-core`, `library-util`, `parser-codec`, `unsafe-kernel`, `no-std-embedded` | **6** |
+| `binary-cli`, `ffi-bridge` (and `binary-service`, `concurrency-runtime`, `proc-macro` in the §4 table) | **8** |
+| `workspace-root` | none at the root; each package keeps its own class cap |
+| Generated (`build.rs`, proto) | exempt when listed in `exemptions` |
+
+The cap is declared once per instance as `gates.crap.threshold`; the class profile in `profiles/` supplies the default. The scar-guard below holds for every class.
 
 ### 2.1 New, changed, and existing code (since 1.2.0)
 
 The thresholds above apply to **new and changed** production functions. Existing code is held by a **baseline ratchet**, not by the threshold:
 
-- The **baseline** is a `cargo crap --format json` report of the code as it was accepted (§16). A function is identified by its file and its name.
+- The **baseline** is the canonical `crap.json` report of the code as it was accepted (§16), or the Baseline v2 debt ledger (§16.1) carrying the same `<file>::<function>` keys. A function is identified by its file and its name.
 - A **new** function is one the baseline does not have (a new name, or a function moved to another file). It fails when its CRAP is above the threshold.
 - A **changed** function is one the baseline has. A change may not take it above the threshold if its baseline score was at or under it. If its baseline score was already above the threshold, its score may not rise above that baseline score (a rise of 0.01 or less is noise and not a rise).
 - With no baseline, every function is new, so the whole crate is held to the threshold.
@@ -119,9 +123,9 @@ The thresholds above apply to **new and changed** production functions. Existing
 
 The "Legacy / imported: 30 then ratchet" row means that imported code enters through the baseline at whatever it scores, 30 being the classic line, and may then only move down. A function leaves the ratchet for the threshold once a baseline refresh records it at or under the threshold.
 
-Since 1.5.0 the instance's `enforce` key selects whether a baseline may excuse anything (§2.3), and the baseline it reads is the debt ledger of §16.1. The rules above, with the report of §16 as the baseline, are those of an instance that omits `enforce`.
+The instance's required `enforce` key selects whether a baseline may excuse anything (§2.3), and the baseline it reads is the debt ledger of §16.1. `gates.crap.baseline` and the Baseline v1 report are gone in 2.0.0; a 1.x instance is rejected with the `cargo tops migrate` hint.
 
-`cargo tops gate` implements this in its crap layer: it reads the `cargo crap` JSON of the run, compares each production function of the crate with the baseline, and fails on any new function above the threshold and any changed function that broke the ratchet. The threshold is `gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold. An instance with neither (a `workspace-root`) is not judged at the root; each package's own instance is.
+`cargo tops gate` implements this in its crap layer: the native `syn` engine scores this run's production functions over the same run's `lcov.info`, writes canonical `crap.json` (§16), compares each production function of the crate with the ratchet, and fails on any new function above `gates.crap.threshold` and any listed function that broke the ratchet. An instance with no threshold (a `workspace-root`) is not judged at the root; each package's own instance is.
 
 ### 2.2 Exhaustive dispatch matches (since 1.2.0)
 
@@ -134,13 +138,7 @@ Counting such a match as one decision is a candidate CC refinement for a future 
 **Scar-guard (normative):**  
 A change whose *only* justification is “CRAP was 7, now 3” and that increases production SLOC or fragments a named abstraction is a protocol violation. Fix CRAP by adding a test that asserts a real behavior, or by simplifying control flow, or by extracting a *named* concept. Never by slicing a function into `foo_part_1`.
 
-**Rust tools (any one, pinned in the instance file):**
-
-- `cargo-crap` — walks functions, consumes `lcov.info` from `cargo llvm-cov --lcov`, JSON + baseline delta, `.cargo-crap.toml`, default fail at 30.
-- `cargo-crappy` — same formula plus an idiom penalty (`CRAPPY = CRAP × (1 + 0.25·demerits)`). Useful as an *advisory* density signal, not as the gate (idiom penalties can fight A6).
-- `cargo-crap4rust` — workspace reports, production-only default.
-
-Canonical gate tool for this spec: **`cargo-crap`** against LLVM LCOV. Record the exact version in `rust-tops.lock` (a tiny TOML next to the instance).
+**Normative engine (since 2.0.0):** `cargo-tops` scores CRAP itself with its native `syn 3.0.6` engine (`crates/cargo-tops/src/crap_syn.rs`) over the same run's `lcov.info`. `cargo-crap` is decommissioned as a gate dependency: it is not installed, pinned, or required at any tier; a legacy `cargo-crap` pin in `rust-tops.lock` is tolerated as an optional row and reported "not needed". `cargo-crappy` and `cargo-crap4rust` remain external cross-check tools, never the gate.
 
 ### 2.3 Enforcement modes (since 1.5.0)
 
@@ -152,7 +150,7 @@ The top-level key `enforce` says how floors and caps are applied. `cargo tops in
 | `ratchet` | The `hard` rules, except where the debt ledger (§16.1) holds an entry for a function that is over the cap, or for coverage that is below a floor. |
 | `advisory` | No finding, while the advisory is live. Config errors and environment faults still fail. The report keeps every problem. |
 
-The **cap** is `gates.crap.threshold_agent`, or `threshold_production` when the instance has no agent threshold. An instance with neither is not judged for CRAP (§2.1), in any mode. `enforce` changes no threshold and no class floor: `cargo tops check` holds an instance to its class in every mode (§4). An instance that sets `enforce` does not read `gates.crap.baseline`.
+The **cap** is `gates.crap.threshold` (one number per class profile: `6` or `8`, none for `workspace-root`). An instance with none is not judged for CRAP (§2.1), in any mode. `enforce` changes no threshold and no class floor: `cargo tops check` holds an instance to its class in every mode (§4). `enforce` is required in 2.0.0.
 
 **`hard`.** Every non-exempt production function is held to the cap, new or old, and every `gates.coverage` floor binds in full (§7.5). A ledger file, if there is one, is not read by the gate, its `coverage` object included. An instance that omits `enforce` does not read it either.
 
@@ -253,7 +251,7 @@ No law may claim to see author intent. `evidence_not_self_served` stays `not-eva
 
 **Report.** The layer writes `rust-tops/cases.json` under the Cargo target directory: `protocol_layer` (`laws`), `judge` (`cargo-tops <version>`), `table_sha256` (the SHA-256 of the table it judged by), `passed`, and `laws`, one entry per law in table order. Each entry has `law`, `status` (`checked` or `not-evaluated`), `case`, `read`, `verdict` and `reason_code`; a checked law adds `verdict_fn`, and one not checked adds a `reason`. Under `protocol.version` `1.8.0` or later every entry also carries `required`, a boolean saying whether the law is in the class's required set. When the layer is judged, `report.json` `laws` lists the same status, verdict, reason code and (since 1.8.0) `required` for each law; otherwise it is empty.
 
-**Instance.** The layer is `{ id: laws, tier: 0 }`; `cargo tops init` writes it with `runner: cargo-tops` and `enabled: false`, and `cargo tops init --laws` writes it `enabled: true`. Neither writes a law file. The schema requires `runner`, and its value does not choose another judge. An instance from an earlier release that says `runner: bend` is judged by `cargo tops` like any other, and an enabled layer that says it adds a warning, on stdout and in `report.json` `warnings`, that this runner is retired.
+**Instance.** The layer is `{ id: laws, tier: 0 }`; `cargo tops init` writes it `enabled: false`, and `cargo tops init --laws` writes it `enabled: true`. Neither writes a law file. Since 2.0.0 `layers[]` entries are closed objects of `id`, `enabled`, `tier`, `scope` and `config_ref`; the old `runner` key is gone and an instance carrying it is rejected by the schema. `cargo tops` is always the judge.
 
 An adopter's gate runs no Lean. This repository checks the spec and the table in CI ([`spec/README.md`](spec/README.md)).
 
@@ -263,22 +261,22 @@ An adopter's gate runs no Lean. This repository checks the spec and the table in
 
 Set `crate.class` in the instance file. Defaults below are the starting gate set. Tighten; do not loosen without an exemption.
 
-| Class | Line cov | Region cov | CRAP (new) | Mutation kill / unexplained | Property | Fuzz | Miri | Kani | Callgrind |
+| Class | Line cov | Region cov | CRAP cap | Mutation kill / unexplained | Property | Fuzz | Miri | Kani | Callgrind |
 |---|---|---|---|---|---|---|---|---|---|
-| `library-core` | 95 | 90 | 6 / 4 | 95% / 0 on diff | required on pure functions | optional | if unsafe | kernels | hot paths |
-| `library-util` | 90 | 85 | 6 / 4 | 90% / 0 on diff | encouraged | no | if unsafe | no | optional |
-| `parser-codec` | 95 | 90 | 6 / 4 | 95% / 0 | required (roundtrip) | **required** | if unsafe | framing kernels | decode hot path |
-| `concurrency-runtime` | 90 | 85 | 8 / 6 | advisory + loom | required (ordering) | no | required | selected | hot paths |
-| `unsafe-kernel` | 95 | 90 | 6 / 4 | 95% / 0 | required | encouraged | **required** | **required** | required |
-| `ffi-bridge` | 90 | 85 | 8 / 6 | 90% / 0 | optional | required on inbound bytes | required | optional | optional |
-| `binary-cli` | 80 lib / journeys 100 | 75 | 8 / 6 | diff only | flags/parse | parse path | no | no | no |
-| `binary-service` | 85 | 80 | 8 / 6 | diff + domain | protocol invariants | public codecs | if unsafe | no | p50 handlers |
-| `no-std-embedded` | 90 | 85 | 6 / 4 | 95% / 0 | required | optional | required | kernels | size + cycle |
-| `proc-macro` | 85 + compile-fail | n/a branch | 8 / 6 | trybuild is the mutant analog | optional | no | no | no | no |
+| `library-core` | 95 | 90 | 6 | 95% / 0 on diff | required on pure functions | optional | if unsafe | kernels | hot paths |
+| `library-util` | 90 | 85 | 6 | 90% / 0 on diff | encouraged | no | if unsafe | no | optional |
+| `parser-codec` | 95 | 90 | 6 | 95% / 0 | required (roundtrip) | **required** | if unsafe | framing kernels | decode hot path |
+| `concurrency-runtime` | 90 | 85 | 8 | advisory + loom | required (ordering) | no | required | selected | hot paths |
+| `unsafe-kernel` | 95 | 90 | 6 | 95% / 0 | required | encouraged | **required** | **required** | required |
+| `ffi-bridge` | 90 | 85 | 8 | 90% / 0 | optional | required on inbound bytes | required | optional | optional |
+| `binary-cli` | 80 lib / journeys 100 | 75 | 8 | diff only | flags/parse | parse path | no | no | no |
+| `binary-service` | 85 | 80 | 8 | diff + domain | protocol invariants | public codecs | if unsafe | no | p50 handlers |
+| `no-std-embedded` | 90 | 85 | 6 | 95% / 0 | required | optional | required | kernels | size + cycle |
+| `proc-macro` | 85 + compile-fail | n/a branch | 8 | trybuild is the mutant analog | optional | no | no | no | no |
 | `workspace-root` | inherits per-package | | | | | | | | |
 
 **`check` holds an instance to its class (since 1.3.0).** `cargo tops check` fails an instance when:
-- a floor is looser than the class profile in `profiles/`: `gates.coverage.line_min_pct` and `region_min_pct`, the CRAP thresholds (a minimum may not drop, a maximum may not rise), and `gates.mutation.kill_rate_min_pct` and `unexplained_survivors_max`. A floor that is missing counts as looser. A live, dated exemption (§19) for the floor's layer (`coverage`, `crap` or `mutation`) whose `path` covers the whole crate lifts the failure. The path is `**`, `./**`, `**/*`, `.` or `./`, and the record names no `symbol`. An exemption for part of the crate, for one symbol, or an expired one does not.
+- a floor is looser than the class profile in `profiles/`: `gates.coverage.line_min_pct` and `region_min_pct`, the CRAP cap `gates.crap.threshold` (a maximum may not rise), and `gates.mutation.kill_rate_min_pct` and `unexplained_survivors_max`. A floor that is missing counts as looser. A live, dated exemption (§19) for the floor's layer (`coverage`, `crap` or `mutation`) whose `path` covers the whole crate lifts the failure. The path is `**`, `./**`, `**/*`, `.` or `./`, and the record names no `symbol`. An exemption for part of the crate, for one symbol, or an expired one does not.
 - a layer the class requires is disabled or absent: `security-advisory` for every class, and each layer a class profile marks `required` (§4 table), except `acceptance`, which no class requires until it has a runner.
 
 Each message names the file, the key, the class value and the one-line fix.
@@ -390,7 +388,7 @@ Do not:
 
 `density.max_fn_cc` (default 8) is a design ceiling on any production function's cyclomatic complexity. Reviewers apply it in the `density-audit` layer. The CRAP threshold (§2) is what the gate enforces. Neither default changes here, and both hold.
 
-CRAP is never below CC, and equals it at 100% coverage. So a function that meets a CRAP threshold of 8 or less already has CC within `max_fn_cc`: under the agent threshold of 6, a new function that passes the gate has CC at most 6. For new and changed code the CRAP threshold is the tighter limit and it governs; `max_fn_cc` never loosens it.
+CRAP is never below CC, and equals it at 100% coverage. So a function that meets a CRAP cap of 8 or less already has CC within `max_fn_cc`: under the `6` class cap, a new function that passes the gate has CC at most 6. The cap is the single `gates.crap.threshold` value (§2, §4); for new and changed code it is the tighter limit and governs, and `max_fn_cc` never loosens it.
 
 `max_fn_cc` governs the functions the threshold does not reach. A legacy function held only by the ratchet (§2.1) can raise its CC and still lower its CRAP by gaining coverage; review holds it to `max_fn_cc`: it may not grow past CC 8, and one already past 8 may not grow. An exempted function is held to `max_fn_cc` too, except an exhaustive dispatch match (§2.2), whose `crap` exemption also covers `max_fn_cc` because density treats such a match as a table (§5.3, `allow_long_table_functions`).
 
@@ -563,7 +561,7 @@ CRAP consumes the LCOV map. Functions with no coverage records score as 0% cover
 
 ### 7.5 How the gate judges the floors (since 1.2.0)
 
-`cargo tops gate` runs the suite once under `cargo llvm-cov nextest --workspace`, writes the LCOV for `cargo crap`, and writes a per-file summary with `cargo llvm-cov report --json --summary-only`. The run is workspace-wide on purpose: a test in any member counts for the code it reaches, and the one run stands for `unit`, `integration`, and `property`.
+`cargo tops gate` runs the suite once under `cargo llvm-cov nextest --workspace`, writes the LCOV for the native CRAP engine, and writes a per-file summary with `cargo llvm-cov report --json --summary-only`. The run is workspace-wide on purpose: a test in any member counts for the code it reaches, and the one run stands for `unit`, `integration`, and `property`.
 
 The floors judge only the instance's crate. Its root is the directory of the package `crate.name` names, found from the gate directory's `Cargo.toml` or from `cargo metadata`, and otherwise the gate directory itself. A file outside that root belongs to another crate and is not judged by this instance. Inside it, a file is production unless a glob in `gates.coverage.exclude_globs`, or one of `tests/**`, `benches/**`, `examples/**`, matches it. A glob matches the path relative to the crate root or any trailing part of it that starts at a directory, so `tests/**` also leaves out `src/tests/`, as `cargo llvm-cov` does.
 
@@ -977,7 +975,7 @@ This is the entire process cage. Do not add more stages unless a layer in §3 is
 
 1. Derive tests from the stated contract, not from the current body.
 2. Keep production functions small *because the domain is small*, not because CRAP yelled.
-3. After implementation: `fmt`, `clippy -D warnings`, `nextest`, `llvm-cov` (if available), `cargo crap`, `cargo mutants --in-diff`.
+3. After implementation: `fmt`, `clippy -D warnings`, `nextest`, `llvm-cov` (CRAP runs in-process over its LCOV), `cargo mutants --in-diff`.
 4. Stop when gates pass. Do not “clean up” by introducing traits, builders, or extra files.
 5. If a mutant survives, add the missing assertion or property. If CRAP is high, add coverage on the risky branch or reduce real branching.
 6. Do not enable extra clippy groups. Do not add dependencies for a one-liner.
@@ -1019,18 +1017,17 @@ The template is [`config/drop-in/RUST-TOPS.md`](config/drop-in/RUST-TOPS.md). `c
 | `cargo-nextest` | `cargo nextest --version` | `cargo-nextest ` |
 | `cargo-llvm-cov` | `cargo llvm-cov --version` | `cargo-llvm-cov ` |
 | `cargo-mutants` | `cargo mutants --version` | `cargo-mutants ` |
-| `cargo-crap` | `cargo crap --version` | `cargo-crap ` |
 | `cargo-deny` | `cargo deny --version` | `cargo-deny ` |
 | `cargo-fuzz` | `cargo fuzz --version` | `cargo-fuzz ` |
 | `kani-verifier` | `cargo kani --version` | `Kani Rust Verifier ` |
 | `nushell` | `nu --version` | (the version alone) |
 
-Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner`) are not tools on `PATH`: they print `skipped`. Any other key is not a tool this protocol knows (a misspelt one, say): `lock --verify` (at any `--max-tier`) and `lock --write` print `unknown`, and the gate prints a warning naming the key (since 1.5.0 also listed in `report.json` `warnings`), and none of them checks it. When a layer that runs needs a tool that has no pin while such keys exist, the gate's warning names both. The exit code is not changed.
+Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner`) are not tools on `PATH`: they print `skipped`. A legacy `cargo-crap` key is an optional row: it is still read and validated as a pin, never required at any tier, and `doctor` lists it as `not needed at tier 1`. Any other key is not a tool this protocol knows (a misspelt one, say): `lock --verify` (at any `--max-tier`) and `lock --write` print `unknown`, and the gate prints a warning naming the key (since 1.5.0 also listed in `report.json` `warnings`), and none of them checks it. When a layer that runs needs a tool that has no pin while such keys exist, the gate's warning names both. The exit code is not changed.
 
 **Matching.** A first word after the tool's name that is digits and dots is the version (a trailing dot goes). A pin matches when its dot-separated parts are the first parts of the version found: `0.12` matches `0.12.0` and `0.12.3`, and does not match `0.120.0`; `0.12.3` does not match `0.12`. A pre-release or a build (`0.9.0-rc.1`, `1.99.1-nightly`, `0.9.0+abc`) matches no pin, and the whole word is named as found. A line that does not have the shape above is a mismatch and is named as found; empty output reads `no version line`. A command that cannot be run, does not exit 0, or runs past the limit is a missing tool, and the line names the command and how it failed (`exited 101`, `timed out`).
 
 **In the gate.**
-- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property` and `acceptance` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `crap` (`cargo-crap`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
+- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property` and `acceptance` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
 - A tool that prints another version fails its layer with the verdict `tool-mismatch`. The layer's `detail`, its problem and the line on stdout carry the same words: `mismatch <tool>: pin <pin>, found <found>`. The kind is `environment` and the exit code is 3. None of the layer's commands run.
 - A tool that cannot be run is the `tool-missing` verdict, in the same words in the same three places: `missing  <tool>: pin <pin>, `<command>` <how it failed>`.
 - A layer that takes another layer's run takes its verdict, `tool-mismatch` included.
@@ -1057,7 +1054,6 @@ The reference workflow runs `cargo tops lock --verify` after the tools are insta
 ├── clippy.toml
 ├── deny.toml
 ├── .cargo/mutants.toml
-├── .cargo-crap.toml
 ├── .config/nextest.toml
 ├── Cargo.toml
 ├── Cargo.lock
@@ -1081,16 +1077,9 @@ Generated reports (`target/coverage`, mutants scratch, iai output, `target/rust-
 
 ---
 
-## 16. `.cargo-crap.toml` and coverage wiring
+## 16. Native CRAP engine, `crap.json`, and coverage wiring (since 2.0.0)
 
-```toml
-# .cargo-crap.toml (the drop-in, config/drop-in/cargo-crap.toml)
-threshold = 6.0
-try-weight = 0.0
-exclude = ["src/generated/**", "tests/**", "benches/**", "examples/**"]
-```
-
-`cargo-crap` does not fail the run by itself here: the gate reads its JSON and decides (§2.1). Earlier text showed `fail = true` and a `[coverage]` table; neither is a `cargo-crap` field, and the LCOV path is passed on the command line.
+`cargo-crap` is decommissioned. The `crap` layer runs cargo-tops' native `syn 3.0.6` engine in-process: it reads the **same run's** `<target>/rust-tops/lcov.info` written by the `coverage` layer, walks production sources under the crate root (skipping `.git`, `target`, `vendor`, `tests`, `benches`, `examples` and `gates.coverage.exclude_globs`), joins each function's span to the LCOV `DA` lines (§2), and atomically writes the canonical `<target>/rust-tops/crap.json` (symlink-safe temp+rename, never a symlink target). `--only crap` without `coverage` exits 2. Missing, empty or malformed `lcov.info` and unreadable, non-UTF-8 or unparseable production source fail the `crap` layer closed. The same-run artifact is non-empty and read back by the gate; the engine is `H-35`/`H-42`/`H-43` clean, and `report.json` records the layer as judged in-process with no command.
 
 Pipeline in CI, as `cargo tops gate` runs it (artifacts in `<target>/rust-tops/`):
 
@@ -1098,14 +1087,16 @@ Pipeline in CI, as `cargo tops gate` runs it (artifacts in `<target>/rust-tops/`
 cargo llvm-cov nextest --workspace --all-features --profile ci \
   --lcov --output-path target/rust-tops/lcov.info
 cargo llvm-cov report --json --summary-only --output-path target/rust-tops/coverage.json
-cargo crap --lcov target/rust-tops/lcov.info --format json --output target/rust-tops/crap.json
+# the crap layer runs in-process over lcov.info and writes target/rust-tops/crap.json
 ```
 
-The gate then judges the coverage floors (§7.5) and fails if any *non-exempt production* function is new and has `crap > threshold_agent`, or is in the baseline and broke the ratchet (§2.1).
+The gate then judges the coverage floors (§7.5) and fails if any *non-exempt production* function is new and has `crap > gates.crap.threshold`, or is in the ledger and broke the ratchet (§2.1).
 
-**Baseline.** The baseline is a `cargo crap --format json` report. By default it is `target/crap-baseline.json` (in the Cargo target directory, so `CARGO_TARGET_DIR` moves it). An instance may name a tracked path instead with `gates.crap.baseline`, relative to the instance directory; a repo whose CI runs the gate should, or CI judges every function as new. `cargo tops crap-baseline` copies the last gate run's report there, sorted by file and function. Refresh the baseline to record code that improved or new code at or under the threshold, in the same change. Never refresh it to let a score rise; a refresh is reviewed like any other change to a gate.
+**`crap.json` envelope.** `{ "version": "2.0.0", "generator": "cargo-tops <package>", "entries": [...] }`, entries sorted by `(file, function, line)` with deterministic field order and a final LF; each entry carries `file`, `function`, `line`, `cyclomatic`, `coverage`, `crap`, `closures` and `tries`. Writing, parsing and writing again is a fixed point.
 
-That report, `gates.crap.baseline` and `cargo tops crap-baseline` are **Baseline v1**. Since 1.5.0 they are deprecated and remain supported for 1.2.0 to 1.4.0 instances, which omit `enforce`. `cargo tops crap-baseline` prints a hint that names `cargo tops baseline`.
+**`.cargo-crap.toml`.** `init` and `adopt` no longer write it and the gate never invokes `cargo-crap`. A legacy file left in a repo is ignored by the CRAP layer; its `exclude` array is still counted by the suppression census (§16.3) as `.cargo-crap.toml::exclude`.
+
+**Baseline.** Baseline v1 (a `cargo crap` report at `target/crap-baseline.json` and the `gates.crap.baseline` key) is removed in 2.0.0. Every 2.0.0 instance requires `enforce` and uses the Baseline v2 debt ledger below. `cargo tops crap-baseline` remains only as a legacy compatibility alias that copies the last gate's `crap.json` to `target/crap-baseline.json` with a deprecation hint; the gate ignores it. A 1.x instance is rejected by the loader with the `cargo tops migrate --path <dir>` hint (or use `cargo-tops 0.11.x` for 1.x instances).
 
 ### 16.1 Baseline v2: the debt ledger (since 1.5.0)
 
@@ -1203,6 +1194,8 @@ The `suppressions` counts describe what the crate's own sources declare, not wha
 - Each string in the `exclude` array of `.cargo-crap.toml` counts one, under the key `.cargo-crap.toml::exclude`.
 
 The census counts the attributes a crate writes, not the suppressions clippy honours at a given level; a row the lint floor requires still has to be set (§2.3), and a suppression that hides it is the `lints` and `suppressions` ratchet's business.
+
+---
 
 ---
 
@@ -1351,7 +1344,7 @@ That is the whole suite applied to a small surface. Larger crates are the same p
 
 ```bash
 # install (once)
-cargo install --locked cargo-nextest cargo-llvm-cov cargo-mutants cargo-crap cargo-deny cargo-fuzz
+cargo install --locked cargo-nextest cargo-llvm-cov cargo-mutants cargo-deny cargo-fuzz
 rustup component add llvm-tools-preview clippy rustfmt
 # optional
 cargo install --locked kani-verifier && cargo kani setup
@@ -1365,7 +1358,7 @@ cargo nextest run --workspace --all-features --profile ci
 cargo test --doc --workspace
 cargo llvm-cov nextest --workspace --all-features \
   --lcov --output-path target/coverage/lcov.info --fail-under-lines 90
-cargo crap
+# CRAP is scored in-process by cargo-tops from lcov.info
 cargo tops lock --verify   # the installed tools are the pinned ones (section 14.5)
 git diff "$(git merge-base "$BASE" HEAD)" HEAD --unified=0 > /tmp/pr.diff   # BASE: section 8.3
 cargo mutants --in-diff /tmp/pr.diff
@@ -1390,7 +1383,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `1.10.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `2.0.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1411,6 +1404,8 @@ This spec is `1.10.0`. Additive layers bump minor. Changing a default threshold 
 1.9.0 adds the first ten source-backed law readers under `Reader::Source` (§3.1): `H-04`, `H-08`, `H-11`, `H-12`, `H-14`, `H-15`, `H-17`, `H-19`, `H-20` and `H-48`, with `H-11` contracts near their owner, `H-12` write-only state (soft `Ack`), `H-17` ordinary equality on auth tags, `H-19` zeroization of confidential buffers (excluding generic `token`), and `H-48` positive `cfg` target lanes with `Q10`. A source snapshot that fails to parse reports `reason_code` `"source_unparseable"`; empty production source keeps `"run_dependent"`. No schema key is added and no default threshold or part of the CRAP formula changed.
 
 1.10.0 adds optional `gates.coverage.patch_line_min_pct` and patch coverage on changed executable lines (§7.6) with a pure diff/LCOV engine, fail-closed missing base and LCOV behavior, structured `layers[coverage].judged.patch` in `report.json`, and named `path:line` failure lines. The schema adds the optional key; `gates.coverage` floors and the 8 profiles are unchanged, Baseline v2 and `schema/baseline.schema.json` gain no fields, and no default threshold or part of the CRAP formula changed.
+
+2.0.0 is the major atomic switch: the closed schema (`enforce` required, no `/goals`, no `/layers/*/runner`, one `gates.crap.threshold` cap per class, no `gates.crap.{tool, threshold_agent, threshold_production, threshold_human, fail_on, baseline}`, no generated `gates.lint.{library_only, avoid_breaking_exported_api}`; `additionalProperties: false` on the gates, `performance` and `agent` objects, with `/performance/release_profile` kept open), the native `syn` CRAP engine in-process for the `crap` layer (line-based LCOV join, canonical fixed-point `crap.json`), the `cargo-crap` decommission (optional legacy lock row only), and the loader's exit-2 rejection of 1.x instances naming `cargo tops migrate --path <dir>`. Profiles set `threshold: 6` for the five library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, and none for `workspace-root`; the kit keeps explicit `threshold: 6`. `init` and `adopt` stop writing `.cargo-crap.toml`; the suppression census keeps `.cargo-crap.toml::exclude`. Baseline v2 and the CRAP formula are unchanged.
 
 ---
 

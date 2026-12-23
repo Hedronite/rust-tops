@@ -1272,15 +1272,13 @@ fn an_overrun_mutation_budget_is_advisory_and_never_fails_the_gate() {
 }
 
 #[test]
-fn a_protocol_1_6_0_config_omitting_pr_budget_still_checks_and_gates() {
+fn a_legacy_1_6_0_config_is_rejected_before_schema_errors() {
     let fixture = fixture("compat-1-6");
     edit(&fixture, |doc| {
         let protocol = doc.get_mut("protocol").expect("protocol");
         set(protocol, "version", json!("1.6.0"));
     });
     mutation_repo(&fixture, CARGO_STUB);
-    let yaml = fs::read_to_string(fixture.repo.join("rust-tops.yaml")).expect("yaml");
-    assert!(!yaml.contains("pr_budget_seconds"), "{yaml}");
     lints::write_strict_table(&fixture.repo);
     let check = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["check", "--path"])
@@ -1289,22 +1287,22 @@ fn a_protocol_1_6_0_config_omitting_pr_budget_still_checks_and_gates() {
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .expect("spawn cargo-tops check");
-    let check_text = format!(
+    assert_eq!(check.status.code(), Some(2), "{check:?}");
+    let text = format!(
         "{}{}",
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
-    assert_eq!(check.status.code(), Some(0), "{check_text}");
     assert!(
-        check_text.contains("matches rust-tops 1.6.0"),
-        "{check_text}"
+        text.contains(
+            "rust-tops.yaml is protocol 1.6.0; cargo-tops 0.11.0 implements 2.0.0. Run cargo tops migrate --path "
+        ),
+        "{text}"
     );
+    assert!(!text.contains("does not match schema"), "{text}");
     let (out, text) = gate(&fixture, &["--base", "HEAD~1"], None);
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    let report = report(&fixture);
-    assert_eq!(at(&report, "/protocol_version"), &json!("1.10.0"));
-    assert_eq!(at(&report, "/mutation_budget/budget_seconds"), &json!(600));
-    assert_eq!(at(&report, "/mutation_budget/within_budget"), &json!(true));
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("Run cargo tops migrate --path"), "{text}");
 }
 
 /// A `cargo` stub that writes each report from the returned directory. The

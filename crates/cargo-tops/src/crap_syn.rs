@@ -22,14 +22,16 @@ use crate::patch_coverage::parse_lcov;
 use crate::scope::{self, Scope};
 
 /// Protocol version stamped into the native CRAP report.
-pub const CRAP_VERSION: &str = "2.0.0";
+pub(crate) const CRAP_VERSION: &str = "2.0.0";
 const GENERATOR: &str = concat!("cargo-tops ", env!("CARGO_PKG_VERSION"));
+/// What judged the native CRAP report: the `report.json` row's version.
+pub(crate) const JUDGE: &str = GENERATOR;
 const TEMP_ATTEMPTS: u32 = 64;
 type LcovMap = BTreeMap<String, BTreeMap<u64, bool>>;
 
 /// One production function's native CRAP measurement.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CrapEntry {
+pub(crate) struct CrapEntry {
     /// Path relative to the gate directory, with `/` separators.
     pub(crate) file: String,
     /// Function name: free function, `Type::method`, or `Trait::method`.
@@ -54,7 +56,7 @@ pub struct CrapEntry {
 ///
 /// Returns an error when the LCOV file is unreadable, empty or malformed, or
 /// when a production source file is unreadable, not UTF-8, or fails to parse.
-pub fn analyze_project(
+pub(crate) fn analyze_project(
     dir: &Path,
     crate_name: &str,
     globs: &[String],
@@ -77,7 +79,7 @@ pub fn analyze_project(
 /// # Errors
 ///
 /// Returns an error when the canonical report cannot be serialized to JSON.
-pub fn render_json(entries: &[CrapEntry]) -> Result<String, String> {
+pub(crate) fn render_json(entries: &[CrapEntry]) -> Result<String, String> {
     let mut rows: Vec<&CrapEntry> = entries.iter().collect();
     rows.sort_by(|left, right| {
         left.file
@@ -101,7 +103,7 @@ pub fn render_json(entries: &[CrapEntry]) -> Result<String, String> {
 ///
 /// Returns an error when rendering fails, the target is not a regular file, or
 /// the temp file cannot be created, written or renamed into place.
-pub fn write_report(path: &Path, entries: &[CrapEntry]) -> Result<(), String> {
+pub(crate) fn write_report(path: &Path, entries: &[CrapEntry]) -> Result<(), String> {
     let text = render_json(entries)?;
     check_target(path)?;
     let (temp, mut file) = create_temp(path)?;

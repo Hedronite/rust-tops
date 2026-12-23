@@ -143,7 +143,6 @@ fn init_files(
         ("clippy.toml", profiles::clippy_toml(class)?),
         (".config/nextest.toml", profiles::NEXTEST_TOML.to_string()),
         (".cargo/mutants.toml", profiles::MUTANTS_TOML.to_string()),
-        (".cargo-crap.toml", profiles::CARGO_CRAP_TOML.to_string()),
         ("deny.toml", profiles::DENY_TOML.to_string()),
         (
             ".github/workflows/rust-tops.yml",

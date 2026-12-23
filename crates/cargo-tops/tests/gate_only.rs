@@ -44,7 +44,11 @@ for arg in "$@"; do
   case $prev in
     --output-path | --output)
       mkdir -p "$(dirname "$arg")"
-      printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      if [ "$(basename "$arg")" = lcov.info ]; then
+        printf 'SF:src/lib.rs\nDA:1,1\nend_of_record\n' > "$arg"
+      else
+        printf '%s\n' '{"data":[{"files":[{"filename":"src/lib.rs","summary":{"lines":{"count":1,"covered":1},"regions":{"count":1,"covered":1}}}]}],"entries":[]}' > "$arg"
+      fi
       if [ "$1 $2" = "llvm-cov nextest" ]; then
         j="$PWD/target/nextest/ci"
         mkdir -p "$j"
@@ -316,7 +320,7 @@ fn coverage_and_crap_only_passes_normalized_and_marks_unselected() {
     }
     let log = cargo_log(&fixture);
     assert!(log.contains("llvm-cov nextest"), "{log}");
-    assert!(log.contains("crap --lcov"), "{log}");
+    assert!(!log.contains("crap --lcov"), "{log}");
     assert!(!log.contains("deny check"), "{log}");
 }
 

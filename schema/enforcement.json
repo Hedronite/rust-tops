@@ -59,18 +59,6 @@
     "/crate/hot_paths": {
       "class": "declarative"
     },
-    "/goals/correctness": {
-      "class": "declarative"
-    },
-    "/goals/density": {
-      "class": "declarative"
-    },
-    "/goals/performance": {
-      "class": "declarative"
-    },
-    "/goals/notes": {
-      "class": "declarative"
-    },
     "/layers/*/id": {
       "class": "judged",
       "reader": "crates/cargo-tops/src/gate/plan.rs",
@@ -85,9 +73,6 @@
       "class": "judged",
       "reader": "crates/cargo-tops/src/gate/plan.rs",
       "via": "gate"
-    },
-    "/layers/*/runner": {
-      "class": "declarative"
     },
     "/layers/*/scope": {
       "class": "declarative"
@@ -159,40 +144,19 @@
       "reader": "crates/cargo-tops/src/floors.rs",
       "via": "gate"
     },
-    "/gates/crap/tool": {
-      "class": "declarative"
+    "/gates/crap/threshold": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/floors.rs",
+      "via": "gate"
     },
     "/gates/crap/formula": {
       "class": "declarative"
     },
-    "/gates/crap/threshold_production": {
-      "class": "judged",
-      "reader": "crates/cargo-tops/src/floors.rs",
-      "via": "gate"
-    },
-    "/gates/crap/threshold_agent": {
-      "class": "judged",
-      "reader": "crates/cargo-tops/src/floors.rs",
-      "via": "gate"
-    },
-    "/gates/crap/threshold_human": {
-      "class": "judged",
-      "reader": "crates/cargo-tops/src/tiers.rs",
-      "via": "check"
-    },
     "/gates/crap/classic_crappy": {
-      "class": "declarative"
-    },
-    "/gates/crap/fail_on": {
       "class": "declarative"
     },
     "/gates/crap/scar_guard": {
       "class": "declarative"
-    },
-    "/gates/crap/baseline": {
-      "class": "judged",
-      "reader": "crates/cargo-tops/src/floors.rs",
-      "via": "gate"
     },
     "/gates/mutation/tool": {
       "class": "declarative"
@@ -208,13 +172,13 @@
       "reader": "crates/cargo-tops/src/tiers.rs",
       "via": "check"
     },
-    "/gates/mutation/timeout_multiplier": {
-      "class": "declarative"
-    },
     "/gates/mutation/pr_budget_seconds": {
       "class": "judged",
       "reader": "crates/cargo-tops/src/config.rs",
       "via": "gate"
+    },
+    "/gates/mutation/timeout_multiplier": {
+      "class": "declarative"
     },
     "/gates/property/framework": {
       "class": "declarative"

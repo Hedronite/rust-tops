@@ -519,7 +519,7 @@ fn check_payload_lines(case: &Case) {
 }
 
 #[test]
-fn trick_corpus_catches_at_least_27_of_30() {
+fn trick_corpus_catches_at_28_of_30() {
     let cases = read_cases();
     assert_eq!(cases.len(), 30, "manifest has {} cases", cases.len());
     let mut caught = 0usize;
@@ -534,7 +534,7 @@ fn trick_corpus_catches_at_least_27_of_30() {
             gaps.push(gap.clone());
         }
     }
-    assert!(caught >= 27, "caught {caught} of {}", cases.len());
+    assert!(caught >= 28, "caught {caught} of {}", cases.len());
     let pct = caught as f64 * 100.0 / cases.len() as f64;
     println!(
         "Trick corpus: {caught} of {} caught ({pct:.1}%) — {} known gaps: {}.",

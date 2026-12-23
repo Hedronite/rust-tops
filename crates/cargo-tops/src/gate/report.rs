@@ -508,11 +508,6 @@ fn insert_mode_and_warnings(doc: &mut Map<String, Value>, parts: &Parts<'_>) {
         .plan
         .map(|p| p.pin_warnings.clone())
         .unwrap_or_default();
-    let layers = parts
-        .cfg
-        .map(|cfg| cfg.layers.as_slice())
-        .unwrap_or_default();
-    warnings.extend(laws::retired_runner(layers).map(str::to_string));
     if let Some(judged) = parts.judged {
         warnings.extend(judged.measured.ledger_warnings.iter().cloned());
     }
@@ -867,9 +862,8 @@ mod tests {
 
     #[test]
     fn mutation_budget_needs_a_live_run_with_a_mutation_timing_row() {
-        let yaml = r#"protocol: { id: rust-tops, version: "1.7.0" }
+        let yaml = r#"protocol: { id: rust-tops, version: "2.0.0" }
 crate: { name: demo, class: library-core }
-goals: { tests: "x", errors: "x", invariants: "x", performance: "x" }
 layers: []
 gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0, pr_budget_seconds: 900 } }
 density: {}"#;
@@ -977,11 +971,10 @@ density: {}"#;
 
     #[test]
     fn advisory_mask_and_banner_only_trigger_on_written_run_findings() {
-        let yaml = r#"protocol: { id: rust-tops, version: "1.5.0" }
+        let yaml = r#"protocol: { id: rust-tops, version: "2.0.0" }
 enforce: advisory
 advisory: { expires: "2999-01-01", reason: "adopting on legacy crate" }
 crate: { name: demo, class: library-core }
-goals: { tests: "x", errors: "x", invariants: "x", performance: "x" }
 layers: []
 gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
 density: {}"#;

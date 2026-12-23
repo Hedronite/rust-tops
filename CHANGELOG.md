@@ -6,10 +6,24 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`1.10.0`) and `schema/` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.0.0`) and `schema/` |
 | Package | `cargo-tops` and git tag | `v0.11.0`, Cargo `0.11.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
+
+## [Unreleased]
+
+**Protocol 2.0.0 on package 0.11.0: atomic switch, native syn CRAP engine in-process, cargo-crap decommission, and Trick #16 caught (28 of 30).** Package `0.11.0` and `Cargo.toml`/`Cargo.lock` stay unchanged. Protocol 2.0.0 is a breaking major: the schema is closed, `enforce` is required, and 1.x instances exit 2 naming `cargo tops migrate --path <dir>` (or `cargo-tops 0.11.x`).
+
+### Changed
+
+- **Protocol 2.0.0 closed schema and single CRAP cap.** `gates.crap.threshold` replaces `threshold_agent`/`threshold_production`/`threshold_human`; dropped `/goals`, `/layers/*/runner`, `/gates/crap/{tool, fail_on, baseline}`, and generated `gates.lint.{library_only, avoid_breaking_exported_api}`; `additionalProperties: false` on every gate object, `/performance`, `/agent` and `/exemptions/*`, keeping `/performance/release_profile` open; `enforce` is required. `profiles/*.yaml` set `threshold: 6` for `library-core`, `library-util`, `parser-codec`, `unsafe-kernel` and `no-std-embedded`, `8` for `binary-cli` and `ffi-bridge`, and none for `workspace-root` (the kit keeps explicit `threshold: 6` with its existing `run_project` exemption). `load_config` rejects non-2 majors before schema validation with exit 2 and the migration hint.
+- **Native `syn` CRAP layer in-process.** `gate` runs `crap_syn::analyze_project` + `crap_syn::write_report` over the same run's `lcov.info`, writes canonical fixed-point `crap.json` under the target directory, records `crap` as judged in-process with no command (`command_count` counts it like `laws`), and keeps `--only crap` without `coverage` exit 2. `cargo-crap` is removed from `LAYER_TOOLS`, gate planning/steps, `init`/`adopt` (no `.cargo-crap.toml` written; the `.cargo-crap.toml::exclude` suppression census remains), lock templates, and CI installs while all six required checks remain; `lock::ROWS` keeps `cargo-crap` as an optional legacy row (`not needed at tier 1`, never required).
+- **Docs, configs and goldens.** `PROTOCOL.md` §2/§4/§5.6/§16 and version history rewritten for 2.0.0; `schema/enforcement.json` updated to **78 leaves / 28 judged = 35.9%** with `tests/enforcement_map.rs` and the README enforcement table; kit `rust-tops.yaml`, `config/rust-tops.example.yaml`, `templates/rust-tops.example.yaml`, `poire/rust/rust-tops.yaml`, `rust-tops.lock` (`notes.schema = "2.0.0"`, `cargo-crap` dropped), the eight init goldens and shared `AGENTS.md`/`RUST-TOPS.md` migrated.
+
+### Added
+
+- **Trick corpus 28 of 30 caught (93.3%).** Tricks 15 and 16 carry short `reports/lcov.info` fixtures so the native `syn` CRAP engine runs live; Trick #16 (`16-closure-hidden-crap`) flips to caught (`outer CRAP 7.00 is above the threshold 6`, exit 1). Published rate rises to 28 of 30 with 2 honest known gaps (`Result::unwrap_or_default()`, production `Box::leak`); `xtask docs` raises the caught floor to 28 and `doc_truth` tests follow.
 
 ## [0.11.0] - 2026-12-22
 

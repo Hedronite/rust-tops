@@ -387,7 +387,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -397,12 +396,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: CrapGate { threshold: None },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -1044,10 +1038,6 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "fixture config lists every gate field"
-    )]
     fn ratchet_cfg() -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -1061,7 +1051,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -1071,12 +1060,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: CrapGate { threshold: None },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -1110,7 +1094,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -1120,12 +1103,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: CrapGate { threshold: None },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -1175,7 +1153,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -1185,12 +1162,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: CrapGate { threshold: None },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,

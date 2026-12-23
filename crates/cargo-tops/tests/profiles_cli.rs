@@ -62,12 +62,12 @@ fn check(repo: &Path) -> (Output, String) {
 #[test]
 fn init_writes_each_profile_s_numbers() {
     let root = scratch("numbers");
-    // class, line, region, human CRAP, agent CRAP (PROTOCOL.md §4).
-    for (class, line, region, human, agent) in [
-        ("binary-cli", 80, 75, 6, 8),
-        ("library-util", 90, 85, 4, 6),
-        ("ffi-bridge", 90, 85, 6, 8),
-        ("library-core", 95, 90, 4, 6),
+    // class, line, region, CRAP threshold (PROTOCOL.md §4).
+    for (class, line, region, cap) in [
+        ("binary-cli", 80, 75, 8),
+        ("library-util", 90, 85, 6),
+        ("ffi-bridge", 90, 85, 8),
+        ("library-core", 95, 90, 6),
     ] {
         let repo = root.join(class);
         let doc = init(class, &repo);
@@ -84,14 +84,9 @@ fn init_writes_each_profile_s_numbers() {
             "{class} region"
         );
         assert_eq!(
-            gates.pointer("/crap/threshold_human"),
-            Some(&json!(human)),
-            "{class} human"
-        );
-        assert_eq!(
-            gates.pointer("/crap/threshold_agent"),
-            Some(&json!(agent)),
-            "{class} agent"
+            gates.pointer("/crap/threshold"),
+            Some(&json!(cap)),
+            "{class} threshold"
         );
         let (out, text) = check(&repo);
         assert!(out.status.success(), "check {class}: {text}");
@@ -106,8 +101,7 @@ fn workspace_root_inits_without_library_core_floors() {
     let gates = doc.get("gates").expect("gates");
     assert_eq!(doc.pointer("/crate/class"), Some(&json!("workspace-root")));
     for (gate, key) in [
-        ("crap", "threshold_agent"),
-        ("crap", "threshold_human"),
+        ("crap", "threshold"),
         ("coverage", "line_min_pct"),
         ("coverage", "region_min_pct"),
         ("mutation", "kill_rate_min_pct"),
@@ -120,7 +114,7 @@ fn workspace_root_inits_without_library_core_floors() {
         assert_eq!(value, Value::Null, "workspace-root kept {gate}.{key}");
     }
     let raw = fs::read_to_string(root.join("rust-tops.yaml")).expect("yaml");
-    assert!(!raw.contains("threshold_agent: 6"), "{raw}");
+    assert!(!raw.contains("threshold: 6"), "{raw}");
     assert!(!raw.contains("line_min_pct: 95"), "{raw}");
     assert_eq!(doc.get("exemptions"), Some(&json!([])));
     let (out, text) = check(&root);

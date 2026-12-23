@@ -58,7 +58,7 @@ const COVERAGE_FLOORS: &[&str] = &[
     "per_file_line_min_pct",
     "branch_min_pct",
 ];
-const CRAP_FLOORS: &[&str] = &["threshold_agent", "threshold_human", "threshold_production"];
+const CRAP_FLOORS: &[&str] = &["threshold"];
 const MUTATION_FLOORS: &[&str] = &["kill_rate_min_pct"];
 
 /// Why [`merge_profile`] produced no document.
@@ -211,7 +211,6 @@ fn apply_profile(
         ("coverage", "/gates/coverage"),
         ("crap", "/gates/crap"),
         ("mutation", "/gates/mutation"),
-        ("strict", "/gates/lint"),
     ] {
         if let Some(src) = profile.get(key) {
             overlay(doc, pointer, src, class)?;
@@ -220,7 +219,7 @@ fn apply_profile(
     if inherits_per_package(profile) {
         drop_unset_floors(doc, profile);
     }
-    reject_tighter_agent(doc, class)
+    Ok(())
 }
 
 fn set_crate(
@@ -327,25 +326,6 @@ fn remove_keys(doc: &mut Value, pointer: &str, keys: &[&str]) {
     for key in keys {
         slot.remove(*key);
     }
-}
-
-fn reject_tighter_agent(doc: &Value, class: &str) -> Result<(), ProfileError> {
-    let Some(crap) = doc.pointer("/gates/crap") else {
-        return Ok(());
-    };
-    let (Some(agent), Some(human)) = (
-        crap.get("threshold_agent").and_then(Value::as_f64),
-        crap.get("threshold_human").and_then(Value::as_f64),
-    ) else {
-        return Ok(());
-    };
-    if agent < human {
-        return Err(invalid(
-            class,
-            format!("agent CRAP {agent} is tighter than human {human}"),
-        ));
-    }
-    Ok(())
 }
 
 fn invalid(class: &str, detail: impl Into<String>) -> ProfileError {
@@ -512,13 +492,15 @@ mod strict_profile {
     use super::merge_profile;
 
     #[test]
-    fn library_classes_keep_lib_lints_and_binaries_do_not() {
+    fn merged_yaml_omits_generated_lint_extras_and_keeps_clippy_behavior() {
         let lib = merge_profile("library-util", "demo").unwrap();
-        assert!(lib.contains("library_only: true"));
-        assert!(lib.contains("avoid_breaking_exported_api: true"));
+        assert!(!lib.contains("library_only"), "{lib}");
+        assert!(!lib.contains("avoid_breaking_exported_api"), "{lib}");
         let bin = merge_profile("binary-cli", "demo").unwrap();
-        assert!(bin.contains("library_only: false"));
-        assert!(bin.contains("avoid_breaking_exported_api: false"));
+        assert!(!bin.contains("library_only"), "{bin}");
+        assert!(!bin.contains("avoid_breaking_exported_api"), "{bin}");
+        assert_eq!(super::avoid_breaking_exported_api("library-util"), Ok(true));
+        assert_eq!(super::avoid_breaking_exported_api("binary-cli"), Ok(false));
     }
 }
 
@@ -575,10 +557,7 @@ mod emit {
 /// the reason, never a document.
 #[cfg(test)]
 mod errors {
-    use super::{
-        avoid_breaking_exported_api, overlay, reject_tighter_agent, remove_keys, set_crate,
-        ProfileError,
-    };
+    use super::{avoid_breaking_exported_api, overlay, remove_keys, set_crate, ProfileError};
     use serde_json::json;
 
     fn invalid(detail: &str) -> ProfileError {
@@ -616,20 +595,8 @@ mod errors {
             set_crate(&mut doc, "x", "demo", &json!({})),
             Err(invalid("template has no crate"))
         );
-        remove_keys(&mut doc, "/gates/crap", &["threshold_agent"]);
+        remove_keys(&mut doc, "/gates/crap", &["threshold"]);
         assert_eq!(doc, json!({"gates": {"coverage": {}}}));
-    }
-
-    #[test]
-    fn an_agent_threshold_tighter_than_the_human_one_is_refused() {
-        let doc = json!({"gates": {"crap": {"threshold_agent": 4, "threshold_human": 6}}});
-        assert_eq!(
-            reject_tighter_agent(&doc, "x"),
-            Err(invalid("agent CRAP 4 is tighter than human 6"))
-        );
-        let equal = json!({"gates": {"crap": {"threshold_agent": 6, "threshold_human": 6}}});
-        assert_eq!(reject_tighter_agent(&equal, "x"), Ok(()));
-        assert_eq!(reject_tighter_agent(&json!({}), "x"), Ok(()));
     }
 }
 

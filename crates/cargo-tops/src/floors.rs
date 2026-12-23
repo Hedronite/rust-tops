@@ -384,12 +384,12 @@ fn judge_crap(
 ) -> (Vec<String>, Option<CrapNumbers>) {
     let Some(threshold) = cfg.gates.crap.cap() else {
         println!(
-            "\n==> [crap] no threshold_agent or threshold_production: not judged here \
+            "\n==> [crap] no threshold in gates.crap: not judged here \
              (a workspace root keeps its packages' floors)"
         );
         return (Vec::new(), None);
     };
-    announce_crap_header(dir, cfg, scope, report, threshold);
+    announce_crap_header(dir, cfg, scope, threshold);
     let (live, mut problems) = split(cfg, "crap", today);
     let crap = report.join(steps::CRAP);
     let scores = read(&crap)
@@ -404,17 +404,11 @@ fn judge_crap(
             numbers.max = current.iter().map(|score| score.crap).reduce(f64::max);
             numbers.functions = current.len();
             if ledger.ready(cfg) {
-                match crap_baseline(dir, cfg, scope, report, ledger) {
-                    Ok(before) => {
-                        announce(cfg.enforce, before.as_deref());
-                        let over =
-                            crap_ratchet::judge(&current, before.as_deref(), threshold, &live);
-                        numbers.over = over.len();
-                        numbers.baseline = before.is_some();
-                        problems.extend(over);
-                    }
-                    Err(err) => problems.push(format!("crap: {err}")),
-                }
+                let before = crap_baseline(cfg, ledger);
+                let over = crap_ratchet::judge(&current, before.as_deref(), threshold, &live);
+                numbers.over = over.len();
+                numbers.baseline = before.is_some();
+                problems.extend(over);
             }
         }
         Err(err) => problems.push(format!("crap: {err}")),
@@ -423,27 +417,16 @@ fn judge_crap(
     (problems, Some(numbers))
 }
 
-fn announce_crap_header(
-    dir: &Path,
-    cfg: &TopsConfig,
-    scope: &Scope,
-    report: &Path,
-    threshold: f64,
-) {
+fn announce_crap_header(dir: &Path, cfg: &TopsConfig, scope: &Scope, threshold: f64) {
     match cfg.enforce {
         Some(Enforce::Hard) => println!(
             "\n==> [crap] threshold {threshold} in {} (enforce: hard; baseline disabled)",
             scope.root().display()
         ),
-        Some(Enforce::Ratchet | Enforce::Advisory) => println!(
+        _ => println!(
             "\n==> [crap] threshold {threshold} on new functions in {}; ratchet against {}",
             scope.root().display(),
             baseline::path(dir, cfg).display()
-        ),
-        None => println!(
-            "\n==> [crap] threshold {threshold} on new functions in {}; ratchet against {}",
-            scope.root().display(),
-            baseline_path(dir, cfg, report).display()
         ),
     }
 }
@@ -484,52 +467,19 @@ fn read_v2_mode(dir: &Path, cfg: &TopsConfig) -> LedgerLoad {
     }
 }
 
-fn crap_baseline(
-    dir: &Path,
-    cfg: &TopsConfig,
-    scope: &Scope,
-    report: &Path,
-    ledger: &LedgerLoad,
-) -> Result<Option<Vec<Score>>, String> {
+fn crap_baseline(cfg: &TopsConfig, ledger: &LedgerLoad) -> Option<Vec<Score>> {
     match (cfg.enforce, ledger) {
-        (None, _) => read_baseline(&baseline_path(dir, cfg, report), scope),
-        (Some(Enforce::Hard), _) | (_, LedgerLoad::Off | LedgerLoad::Invalid(_)) => Ok(None),
         (Some(Enforce::Ratchet | Enforce::Advisory), LedgerLoad::Present(v2)) => {
-            Ok(Some(baseline::scores_from(v2.as_ref())))
+            Some(baseline::scores_from(v2.as_ref()))
         }
-        (Some(Enforce::Ratchet | Enforce::Advisory), LedgerLoad::Absent) => Ok(None),
+        _ => None,
     }
 }
 
-/// Without a baseline under legacy 1.4.0 mode, say how to make one.
-fn announce(enforce: Option<Enforce>, baseline: Option<&[Score]>) {
-    if enforce.is_none() && baseline.is_none() {
-        println!(
-            "    no baseline: every function is judged as new. After a gate run, \
-             `cargo tops crap-baseline` records one (PROTOCOL.md §16)"
-        );
-    }
-}
-
-/// `gates.crap.baseline` under `dir`, or [`BASELINE`] in the Cargo target
-/// directory, the parent of the artifact directory `report`.
-pub(crate) fn baseline_path(dir: &Path, cfg: &TopsConfig, report: &Path) -> PathBuf {
-    cfg.gates.crap.baseline.as_deref().map_or_else(
-        || report.parent().unwrap_or(report).join(BASELINE),
-        |rel| dir.join(rel),
-    )
-}
-
-/// The legacy v1 baseline's production scores. A missing file is `None`; one
-/// that cannot be read or is not a report is an error, never "no baseline".
-fn read_baseline(path: &Path, scope: &Scope) -> Result<Option<Vec<Score>>, String> {
-    match fs::read_to_string(path) {
-        Ok(raw) => crap_ratchet::production_scores(&raw, scope)
-            .map(Some)
-            .map_err(|err| format!("baseline {}: {err}", path.display())),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!("baseline {}: {err}", path.display())),
-    }
+/// [`BASELINE`] in the Cargo target directory, the parent of the artifact
+/// directory `report` (legacy v1 baseline path).
+pub(crate) fn baseline_path(report: &Path) -> PathBuf {
+    report.parent().unwrap_or(report).join(BASELINE)
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -559,7 +509,7 @@ fn tally(problems: &[String]) {
 
 /// `cargo tops crap-baseline` (legacy v1 compatibility alias): the last gate's
 /// CRAP report, sorted, written to the legacy baseline path.
-pub(crate) fn record_baseline(dir: &Path, cfg: &TopsConfig) -> Result<()> {
+pub(crate) fn record_baseline(dir: &Path) -> Result<()> {
     laws::begin_gate();
     let report = std::path::absolute(laws::artifact_dir(dir))
         .with_context(|| format!("resolve the report dir of {}", dir.display()))?;
@@ -572,7 +522,7 @@ pub(crate) fn record_baseline(dir: &Path, cfg: &TopsConfig) -> Result<()> {
     })?;
     let (text, count) =
         crap_ratchet::baseline_json(&raw).map_err(|err| anyhow!("{}: {err}", source.display()))?;
-    let out = baseline_path(dir, cfg, &report);
+    let out = baseline_path(&report);
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -604,15 +554,11 @@ mod tests {
         lint_ratchet::JudgedLayers::of(&cfg(line, None), ran, Path::new("."))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "fixture config lists every gate field"
-    )]
     fn cfg(line: Option<f64>, cap: Option<f64>) -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
                 id: "rust-tops".into(),
-                version: "1.5.0".into(),
+                version: "2.0.0".into(),
             },
             enforce: Some(Enforce::Ratchet),
             advisory: None,
@@ -621,7 +567,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: json!({}),
             layers: Vec::new(),
             gates: Gates {
                 coverage: CoverageGate {
@@ -631,12 +576,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate {
-                    threshold_agent: cap,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: CrapGate { threshold: cap },
                 mutation: MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -728,6 +668,39 @@ mod tests {
             "{:?}",
             judged.problems
         );
+    }
+
+    #[test]
+    fn a_corrupt_crap_report_is_a_judged_crap_problem() {
+        use std::fs;
+
+        let dir = crate::scratch::Scratch::temp("floors-crap-bad-report").expect("scratch");
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"demo\"\nversion=\"0.0.0\"\n",
+        )
+        .expect("toml");
+        let report = dir.join("target/rust-tops");
+        fs::create_dir_all(&report).expect("report");
+        fs::write(report.join("crap.json"), "not json").expect("bad report");
+        let scope = Scope::new(&dir, &dir, &[]);
+        let (problems, numbers) = judge_crap(
+            &dir,
+            &cfg(None, Some(6.0)),
+            &scope,
+            &report,
+            "2026-11-19",
+            &LedgerLoad::Off,
+        );
+        fs::remove_dir_all(&dir).ok();
+        assert!(
+            problems.iter().any(|p| p.starts_with("crap: ")),
+            "{problems:?}"
+        );
+        assert_eq!(numbers.map(|n| n.functions), Some(0));
     }
 
     #[test]

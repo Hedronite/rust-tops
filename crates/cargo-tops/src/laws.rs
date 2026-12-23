@@ -22,7 +22,6 @@ use serde_json::{json, Value};
 pub(crate) mod catalog;
 pub(crate) mod meta;
 
-use crate::config::Layer;
 use crate::facts::{self, Choice, Ctx};
 use crate::profiles;
 
@@ -257,21 +256,6 @@ pub(crate) fn law_total() -> usize {
 /// The digest of the embedded table, without the file's newline.
 fn table_sha256() -> &'static str {
     profiles::LAWS_SHA256.trim_end()
-}
-
-/// What an instance that still says `runner: bend` is told.
-const RETIRED_RUNNER: &str = "warning: layer laws names `runner: bend`, which is retired: cargo-tops judges the laws itself; set `runner: cargo-tops`";
-
-/// An enabled `laws` layer that still names the retired runner is judged here
-/// like any other, and warned.
-pub(crate) fn retired_runner<'a>(
-    layers: impl IntoIterator<Item = &'a Layer>,
-) -> Option<&'static str> {
-    layers
-        .into_iter()
-        .filter(|layer| layer.enabled && layer.id == "laws")
-        .any(|layer| layer.runner.as_deref() == Some("bend"))
-        .then_some(RETIRED_RUNNER)
 }
 
 /// One law of the table, with the case chosen for it or the reason there is
@@ -733,22 +717,6 @@ mod tests {
                 .map(|law| law.law.clone()),
             Some("evidence_not_self_served".to_string())
         );
-    }
-
-    #[test]
-    fn only_an_enabled_laws_layer_naming_the_retired_runner_is_warned() {
-        let layer = |id: &str, enabled: bool, runner: &str| Layer {
-            id: id.into(),
-            enabled,
-            tier: Some(0),
-            runner: Some(runner.into()),
-        };
-        let warned = |layers: &[Layer]| retired_runner(layers).is_some();
-        assert!(warned(&[layer("laws", true, "bend")]));
-        assert!(!warned(&[layer("laws", false, "bend")]));
-        assert!(!warned(&[layer("laws", true, "cargo-tops")]));
-        assert!(!warned(&[layer("unit", true, "bend")]));
-        assert!(!warned(&[]));
     }
 
     #[test]

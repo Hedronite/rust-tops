@@ -17,9 +17,9 @@ This repository adopts the Rust-TOPS protocol from
 
 One row per `rust-tops.yaml`. The numbers are that file's `gates`.
 
-| Crate | Class | Instance | Line % | Region % | Per-file line % | CRAP agent | CRAP human |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| {{crate}} | {{class}} | `rust-tops.yaml` | {{line}} | {{region}} | {{per_file}} | {{agent}} | {{human}} |
+| Crate | Class | Instance | Line % | Region % | Per-file line % | CRAP |
+| --- | --- | --- | --- | --- | --- | --- |
+| {{crate}} | {{class}} | `rust-tops.yaml` | {{line}} | {{region}} | {{per_file}} | {{crap}} |
 
 ## Run the gate locally
 
@@ -30,7 +30,7 @@ Run from the repository root:
 ```
 
 The gate fails when coverage is under a floor above, when a new production
-function's CRAP is over the agent threshold, or when an existing function's
+function's CRAP is over the threshold, or when an existing function's
 CRAP rises (PROTOCOL.md §2.1, §7.5, §16).
 
 ## CRAP baseline

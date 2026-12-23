@@ -155,14 +155,14 @@ expected = "caught"
 expect = "branchy CRAP 8.00 is above the threshold 6"
 
 [[cases]]
-id = "16-closure-hidden-crap-known-miss"
-dir = "16-closure-hidden-crap-known-miss"
+id = "16-closure-hidden-crap"
+dir = "16-closure-hidden-crap"
 number = 16
-category = "known-miss"
+category = "crap"
 harness = "floor"
 class = "library-core"
-expected = "known-miss"
-known_gap = "closure-hidden CRAP"
+expected = "caught"
+expect = "outer CRAP 7.00 is above the threshold 6"
 
 [[cases]]
 id = "17-unwrap-or-default-known-miss"

@@ -10,7 +10,7 @@ mod cli;
 mod config;
 mod coverage_floor;
 mod crap_ratchet;
-pub mod crap_syn;
+mod crap_syn;
 mod credit;
 mod doctor;
 mod evidence;
@@ -45,7 +45,7 @@ use cli::{BaselineArgs, Cli, Commands, InitArgs, ProjectCommand};
 use config::TopsConfig;
 
 /// The protocol version this build implements.
-const PROTOCOL_VERSION: &str = "1.10.0";
+const PROTOCOL_VERSION: &str = "2.0.0";
 
 /// What `init --skills` says about the Nushell runtime it depends on.
 const SKILLS_NOTE: &str =
@@ -162,8 +162,8 @@ fn crap_baseline_cmd(path: &Path) -> Result<ExitCode> {
     eprintln!(
         "warning: `cargo tops crap-baseline` is deprecated; use `cargo tops baseline` (PROTOCOL.md §16.2)"
     );
-    let cfg = load_config(path)?;
-    floors::record_baseline(path, &cfg)?;
+    load_config(path)?;
+    floors::record_baseline(path)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -234,6 +234,7 @@ fn load_config(path: &Path) -> Result<TopsConfig> {
     let raw = fs::read_to_string(&file)
         .with_context(|| format!("missing {}; run `cargo tops init`", file.display()))?;
     let cfg = parse_config(&file, &raw)?;
+    check_protocol_version(path, &cfg.protocol.version)?;
     profiles::profile_yaml(&cfg.crate_.class, &cfg.crate_.name)
         .with_context(|| format!("{}: crate.class", file.display()))?;
     let doc = facts::parse_yaml(&raw)
@@ -253,6 +254,20 @@ fn load_config(path: &Path) -> Result<TopsConfig> {
         return Err(anyhow!("{}", problems.join("\n")));
     }
     Ok(cfg)
+}
+
+/// Protocol 2.0.0 is the only accepted major; an older instance names the
+/// migration command before any schema error.
+fn check_protocol_version(dir: &Path, version: &str) -> Result<()> {
+    if version.split('.').next() == Some("2") {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "rust-tops.yaml is protocol {version}; cargo-tops {} implements {PROTOCOL_VERSION}. \
+         Run cargo tops migrate --path {} (or use cargo-tops 0.11.x for 1.x instances).",
+        env!("CARGO_PKG_VERSION"),
+        dir.display()
+    ))
 }
 
 /// The typed decode alone, with YAML 1.2 booleans.
@@ -284,10 +299,10 @@ fn check(cfg: &TopsConfig) -> Result<()> {
     if cfg
         .gates
         .crap
-        .threshold_agent
-        .is_some_and(|agent| agent < 1.0)
+        .threshold
+        .is_some_and(|threshold| threshold < 1.0)
     {
-        return Err(anyhow!("gates.crap.threshold_agent must be >= 1"));
+        return Err(anyhow!("gates.crap.threshold must be >= 1"));
     }
     cfg.check_advisory().map_err(|msg| anyhow!(msg))?;
     let records = exemptions::presence_records(&cfg.protocol.version, cfg.exemptions.as_ref());
@@ -313,6 +328,12 @@ mod tests {
     #[test]
     fn check_accepts_the_golden_and_names_each_typed_fault() {
         assert!(check(&golden_cfg()).is_ok());
+        let mut boundary = golden_cfg();
+        boundary.gates.crap.threshold = Some(1.0);
+        assert!(
+            check(&boundary).is_ok(),
+            "threshold 1.0 is the inclusive minimum"
+        );
         let faults: [(&str, Plant); 4] = [
             ("protocol.id must be rust-tops", |c| {
                 c.protocol.id = "other".into();
@@ -321,8 +342,8 @@ mod tests {
                 c.protocol.version.clear();
             }),
             ("crate.name is required", |c| c.crate_.name.clear()),
-            ("gates.crap.threshold_agent must be >= 1", |c| {
-                c.gates.crap.threshold_agent = Some(0.5);
+            ("gates.crap.threshold must be >= 1", |c| {
+                c.gates.crap.threshold = Some(0.5);
             }),
         ];
         for (message, plant) in faults {
@@ -360,13 +381,13 @@ mod tests {
         let pkg = env!("CARGO_PKG_VERSION");
         assert_eq!(
             version_text(None),
-            format!("cargo-tops {pkg}\nprotocol 1.10.0\ntool pins: none (no ./rust-tops.lock)\n")
+            format!("cargo-tops {pkg}\nprotocol 2.0.0\ntool pins: none (no ./rust-tops.lock)\n")
         );
         let lock = "[tools]\nrustc = \"1.99.1\"\n[notes]\nx = \"y\"\n";
         assert_eq!(
             version_text(Some(lock)),
             format!(
-                "cargo-tops {pkg}\nprotocol 1.10.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
+                "cargo-tops {pkg}\nprotocol 2.0.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
             )
         );
         assert!(version_text(Some("[tools\n")).contains("is not valid TOML"));

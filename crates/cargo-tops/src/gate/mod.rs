@@ -116,7 +116,8 @@ fn carry_out(
 ) -> Result<ExitCode, Fault> {
     report::announce_skipped(plan);
     drop_old_coverage(plan, opts.mode)?;
-    let done = execute::run(dir, plan, opts.mode)?;
+    let mut done = execute::run(dir, plan, opts.mode)?;
+    execute::run_crap(dir, cfg, plan, &mut done, opts.mode);
     let judged = judge::judge(dir, cfg, plan, &done, opts.mode)?;
     Ok(report::finish(
         dir,
@@ -133,10 +134,11 @@ fn carry_out(
 /// coverage files an earlier gate left ([`crate::steps::clear_coverage`]), even
 /// when a pinned tool then stops the layer. A dry run removes nothing.
 fn drop_old_coverage(plan: &plan::GatePlan<'_>, mode: Mode) -> Result<(), Fault> {
-    let used = plan
-        .units
-        .iter()
-        .any(|unit| matches!(unit.layer.id.as_str(), "coverage" | "crap"));
+    let used = plan.crap_on
+        || plan
+            .units
+            .iter()
+            .any(|unit| matches!(unit.layer.id.as_str(), "coverage" | "crap"));
     if used && mode == Mode::Run {
         crate::steps::clear_coverage(&plan.report).map_err(Fault::env)?;
     }
@@ -153,7 +155,7 @@ pub(crate) fn config_error(dir: &Path, error: &anyhow::Error, opts: Options<'_>)
 
 #[cfg(test)]
 mod tests {
-    use super::judge::{command_count, ran_commands};
+    use super::judge::{command_count, ran_commands, InProcess};
     use super::plan::{plan_for, Filters, Plan, TestCommands};
     use crate::facts::{Outcome, Run};
     use crate::steps::{self, Base, Kind, Step};
@@ -171,10 +173,6 @@ mod tests {
         .expect("layer")
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "fixture config lists every gate field"
-    )]
     fn stub_cfg() -> config::TopsConfig {
         config::TopsConfig {
             protocol: config::Protocol {
@@ -188,7 +186,6 @@ mod tests {
                 name: "demo".into(),
                 class: "library-core".into(),
             },
-            goals: serde_json::json!({}),
             layers: Vec::new(),
             gates: config::Gates {
                 coverage: config::CoverageGate {
@@ -198,12 +195,7 @@ mod tests {
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: config::CrapGate {
-                    threshold_agent: None,
-                    threshold_production: None,
-                    fail_on: None,
-                    baseline: None,
-                },
+                crap: config::CrapGate { threshold: None },
                 mutation: config::MutationGate {
                     unexplained_survivors_max: 0,
                     pr_budget_seconds: None,
@@ -255,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn coverage_and_crap_check_their_own_binary() {
+    fn coverage_checks_its_own_binary_and_crap_has_no_command() {
         let coverage = chains("coverage");
         assert_eq!(coverage.len(), 1);
         let coverage = coverage.first().expect("coverage chain");
@@ -264,20 +256,19 @@ mod tests {
             Some("cargo-llvm-cov")
         );
         assert_eq!(coverage.last().map(|step| step.kind), Some(Kind::Artifact));
-        let crap = chains("crap");
-        let crap = crap.first().expect("crap chain");
-        assert_eq!(
-            steps::tool_binary(&tool_step(crap).argv).as_deref(),
-            Some("cargo-crap")
-        );
-        assert_eq!(
-            crap.last().and_then(Step::artifact_path),
-            Some(Path::new("/r/crap.json"))
-        );
+        assert!(plan_for(
+            &layer("crap"),
+            Path::new("/r"),
+            &stub_cfg(),
+            Path::new("/r"),
+            &Base::unused(),
+            &Filters::default(),
+        )
+        .is_none());
     }
 
     #[test]
-    fn coverage_and_crap_write_under_the_artifact_dir() {
+    fn coverage_writes_under_the_artifact_dir() {
         let coverage: Vec<String> = chains("coverage")
             .first()
             .expect("coverage chain")
@@ -292,19 +283,6 @@ mod tests {
                 "test -s /r/lcov.info",
                 "cargo llvm-cov report --json --summary-only --output-path /r/coverage.json",
                 "test -s /r/coverage.json",
-            ]
-        );
-        let crap: Vec<String> = chains("crap")
-            .first()
-            .expect("crap chain")
-            .iter()
-            .map(Step::display)
-            .collect();
-        assert_eq!(
-            crap,
-            [
-                "cargo crap --lcov /r/lcov.info --format json --output /r/crap.json",
-                "test -s /r/crap.json",
             ]
         );
     }
@@ -452,20 +430,34 @@ mod tests {
         let layers: Vec<config::Layer> =
             ["coverage", "unit", "doc"].into_iter().map(layer).collect();
         let enabled: Vec<&config::Layer> = layers.iter().collect();
-        let (line, short) = command_count(1, &enabled, &runs, false, 1, &[("unit", "coverage")]);
+        let (line, short) = command_count(
+            1,
+            &enabled,
+            &runs,
+            InProcess::default(),
+            1,
+            &[("unit", "coverage")],
+        );
         assert!(short);
         assert_eq!(
             line,
             "count: 1 command(s) ran; 2 of 3 enabled layer(s) at tier <= 1 ran one; unit took the coverage run; none ran for: doc"
         );
         let two: Vec<&config::Layer> = enabled.iter().copied().take(2).collect();
-        let (line, short) = command_count(2, &two, &runs, false, 1, &[("unit", "coverage")]);
+        let (line, short) = command_count(
+            2,
+            &two,
+            &runs,
+            InProcess::default(),
+            1,
+            &[("unit", "coverage")],
+        );
         assert!(!short);
         assert!(
             line.ends_with("ran one; unit took the coverage run"),
             "{line}"
         );
-        let (line, _) = command_count(2, &two, &runs, false, 1, &[("unit", "unit")]);
+        let (line, _) = command_count(2, &two, &runs, InProcess::default(), 1, &[("unit", "unit")]);
         assert!(line.ends_with("ran one; unit took the unit run"), "{line}");
     }
 
@@ -476,14 +468,14 @@ mod tests {
         let enabled: Vec<&config::Layer> = layers.iter().collect();
         assert_eq!(ran_commands(&runs, &[]), 1);
         assert_eq!(
-            command_count(1, &enabled, &runs, true, 0, &[]),
+            command_count(1, &enabled, &runs, InProcess { laws: true, crap: false }, 0, &[]),
             (
                 "count: 1 command(s) ran; 2 of 2 enabled layer(s) at tier <= 0 ran one; laws judged in-process, no command".to_string(),
                 false
             )
         );
         assert_eq!(
-            command_count(1, &enabled, &runs, false, 0, &[]),
+            command_count(1, &enabled, &runs, InProcess::default(), 0, &[]),
             (
                 "count: 1 command(s) ran; 1 of 2 enabled layer(s) at tier <= 0 ran one; none ran for: laws".to_string(),
                 true
@@ -541,7 +533,6 @@ mod tests {
             "integration",
             "doc",
             "coverage",
-            "crap",
             "property",
             "security-advisory",
         ] {

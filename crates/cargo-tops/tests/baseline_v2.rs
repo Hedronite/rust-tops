@@ -195,6 +195,20 @@ fn write_json(path: &Path, val: &Value) {
     .expect("write json");
 }
 
+fn cc_of(score: f64) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "fixture score is a small positive whole number"
+    )]
+    let cc = score.round().max(1.0) as usize;
+    cc
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "fixture writer builds source and lcov for the native engine"
+)]
 fn write_reports(f: &Fixture, line_cov: u64, crap_entries: &[(&str, &str, f64)]) {
     let cov_file = if f.repo.join("crates/demo/Cargo.toml").exists() {
         "./crates/demo/src/a.rs"
@@ -205,17 +219,41 @@ fn write_reports(f: &Fixture, line_cov: u64, crap_entries: &[(&str, &str, f64)])
         {"filename": cov_file, "summary": {"lines": {"covered": line_cov, "count": 100}, "regions": {"covered": line_cov, "count": 100}}}
     ]}]});
     fs::write(f.reports.join("coverage.json"), cov.to_string()).expect("coverage");
-    let entries: Vec<Value> = crap_entries
-        .iter()
-        .map(|&(file, func, score)| {
-            json!({"file": file, "function": func, "line": 42, "cyclomatic": 1.0, "coverage": 100.0, "crap": score})
-        })
-        .collect();
-    fs::write(
-        f.reports.join("crap.json"),
-        json!({"version": "0.9.0", "entries": entries}).to_string(),
-    )
-    .expect("crap");
+    let mut files: Vec<(&str, Vec<(&str, usize)>)> = Vec::new();
+    for &(file, func, score) in crap_entries {
+        let cc = cc_of(score);
+        match files.iter_mut().find(|(name, _)| *name == file) {
+            Some((_, funcs)) => funcs.push((func, cc)),
+            None => files.push((file, vec![(func, cc)])),
+        }
+    }
+    let mut lcov = String::new();
+    for (file, funcs) in &files {
+        let rel = file.strip_prefix("./").unwrap_or(file);
+        let path = f.repo.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir source parent");
+        }
+        let mut source = String::new();
+        for (func, cc) in funcs {
+            if *cc <= 1 {
+                source.push_str(&format!("pub fn {func}() {{}}\n"));
+            } else {
+                let trues = vec!["true"; *cc].join(" && ");
+                source.push_str(&format!("pub fn {func}() -> bool {{ {trues} }}\n"));
+            }
+        }
+        fs::write(&path, source).expect("write source");
+        lcov.push_str(&format!("SF:{file}\n"));
+        for (index, _) in funcs.iter().enumerate() {
+            lcov.push_str(&format!("DA:{},1\n", index + 1));
+        }
+        lcov.push_str("end_of_record\n");
+    }
+    if files.is_empty() {
+        lcov = format!("SF:{cov_file}\nDA:1,1\nend_of_record\n");
+    }
+    fs::write(f.reports.join("lcov.info"), lcov).expect("lcov");
 }
 
 fn tops(f: &Fixture, args: &[&str]) -> (Output, String) {
@@ -411,8 +449,8 @@ fn init_normalizes_paths_keeps_max_score_and_refuses_second_init() {
         &f,
         100,
         &[
-            ("./crates/demo/src/a.rs", "dup", 9.5),
-            ("./crates/demo/src/a.rs", "dup", 14.2),
+            ("./crates/demo/src/a.rs", "dup", 9.0),
+            ("./crates/demo/src/a.rs", "dup", 14.0),
             ("./crates/demo/src/a.rs", "clean", 6.0),
             ("./crates/demo/src/main.rs", "main", 29.0),
         ],
@@ -434,7 +472,7 @@ fn init_normalizes_paths_keeps_max_score_and_refuses_second_init() {
     assert!(!raw.contains("42") && !raw.contains("crates/demo"), "{raw}");
     let doc: Value = serde_json::from_str(&raw).expect("json");
     assert_eq!(doc.get("version"), Some(&json!(2)));
-    assert_eq!(doc.get("functions"), Some(&json!({"src/a.rs::dup": 14.2})));
+    assert_eq!(doc.get("functions"), Some(&json!({"src/a.rs::dup": 14.0})));
     assert!(doc.get("coverage").is_none(), "{raw}");
     let (gate, gate_text) = tops(&f, &["gate"]);
     assert_eq!(gate.status.code(), Some(0), "{gate_text}");
@@ -467,7 +505,7 @@ fn refresh_lowers_and_removes_after_pass() {
     write_reports(
         &f,
         100,
-        &[("./src/a.rs", "alpha", 8.0), ("./src/a.rs", "beta", 5.5)],
+        &[("./src/a.rs", "alpha", 8.0), ("./src/a.rs", "beta", 5.0)],
     );
     assert_eq!(tops(&f, &["gate"]).0.status.code(), Some(0), "pass gate");
     assert_eq!(tops(&f, &["baseline"]).0.status.code(), Some(0), "refresh");
@@ -743,7 +781,6 @@ fn two_branches_touching_different_functions_merge_without_conflict() {
 fn crap_baseline_alias_works_with_deprecation_warning() {
     let f = fixture("alias", Layout::Single);
     write_reports(&f, 100, &[("./src/a.rs", "legacy", 12.0)]);
-    edit_yaml(&f, |doc| set_key(doc, "", "enforce", None));
     assert_eq!(
         tops(&f, &["gate"]).0.status.code(),
         Some(1),
@@ -858,8 +895,7 @@ fn a_corrupt_ledger_does_not_fail_when_nothing_is_judged() {
 fn a_corrupt_ledger_fails_only_crap_when_coverage_floors_are_unset() {
     let f = fixture_with_class("corrupt-crap", "workspace-root", Layout::Single);
     edit_yaml(&f, |doc| {
-        set_key(doc, "/gates/crap", "threshold_agent", Some(json!(6.0)));
-        set_key(doc, "/gates/crap", "threshold_production", Some(json!(6.0)));
+        set_key(doc, "/gates/crap", "threshold", Some(json!(6.0)));
     });
     write_reports(&f, 100, &[("./src/a.rs", "ok", 1.0)]);
     fs::write(f.repo.join("rust-tops-baseline.json"), "{").expect("write");
@@ -1775,18 +1811,16 @@ fn a_case_different_path_is_a_different_key() {
 }
 
 #[test]
-fn check_no_ledger_is_a_no_op_for_hard_and_legacy_enforce() {
-    for (name, enforce) in [("hard", Some(json!("hard"))), ("legacy", None)] {
-        let f = fixture(&format!("check-no-ledger-{name}"), Layout::Single);
-        edit_yaml(&f, |doc| set_key(doc, "", "enforce", enforce));
-        assert!(!ledger_path(&f).exists());
-        let (out, text) = tops(&f, &["baseline", "--check"]);
-        assert_eq!(out.status.code(), Some(0), "{name}: {text}");
-        assert!(
-            text.contains("no baseline ledger") && text.contains("nothing to check"),
-            "{name}: {text}"
-        );
-    }
+fn check_no_ledger_is_a_no_op_for_hard_enforce() {
+    let f = fixture("check-no-ledger-hard", Layout::Single);
+    edit_yaml(&f, |doc| set_key(doc, "", "enforce", Some(json!("hard"))));
+    assert!(!ledger_path(&f).exists());
+    let (out, text) = tops(&f, &["baseline", "--check"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("no baseline ledger") && text.contains("nothing to check"),
+        "{text}"
+    );
 }
 
 #[test]

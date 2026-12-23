@@ -15,8 +15,7 @@ coverage:
   line_min_pct: 90
   region_min_pct: 85
 crap:
-  threshold_human: 4
-  threshold_agent: 6
+  threshold: 6
 mutation:
   scope: diff
   kill_rate_min_pct: 90
