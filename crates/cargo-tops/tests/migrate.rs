@@ -683,6 +683,40 @@ fn threshold_precedence_warnings_and_duplicate_baseline() {
 }
 
 #[test]
+fn equal_legacy_thresholds_map_without_conflict_warning() {
+    let yaml = adopter_yaml(
+        "    threshold_agent: 6\n    threshold_production: 6\n    threshold_human: 6",
+        "",
+    );
+    let dir = project("migrate-equal-thresholds", &yaml);
+    let plan = run(&dir, &["--plan"]);
+    assert_eq!(plan.code, 0, "{}", plan.stderr);
+    assert!(
+        plan.stdout.contains("dropped legacy gates.crap thresholds"),
+        "{}",
+        plan.stdout
+    );
+    assert!(
+        !plan.stdout.contains("warning:"),
+        "equal legacy values warn nothing: {}",
+        plan.stdout
+    );
+    let write = run(&dir, &[]);
+    assert_eq!(write.code, 0, "{}", write.stderr);
+    assert!(
+        !write.stdout.contains("warning:"),
+        "equal legacy values warn nothing: {}",
+        write.stdout
+    );
+    let doc = read_doc(&dir);
+    assert_eq!(
+        doc.pointer("/gates/crap/threshold").and_then(Value::as_f64),
+        Some(6.0),
+        "equal legacy threshold mapped"
+    );
+}
+
+#[test]
 fn preserves_advisory_and_existing_enforce_values() {
     let base = adopter_yaml("    threshold_agent: 6", "")
         .replace(
