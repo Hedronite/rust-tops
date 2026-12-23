@@ -10,6 +10,7 @@ mod cli;
 mod config;
 mod coverage_floor;
 mod crap_ratchet;
+pub mod crap_syn;
 mod credit;
 mod doctor;
 mod evidence;
