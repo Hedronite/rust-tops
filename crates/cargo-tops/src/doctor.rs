@@ -517,7 +517,7 @@ fn pinned(
         .flatten()
         .any(|cfg| lock::layers_in_range(cfg, tier).any(|id| matches!(id, "miri" | "fuzz")));
     let nightly = fs::read_to_string(&shared.path)
-        .map_err(|_| format!("read {}", shared.path.display()))
+        .map_err(|err| format!("read {}: {err}", shared.path.display()))
         .and_then(|text| lock::nightly_pin(&text).map_err(|err| format!("{err:#}")));
     Pinned {
         bad: pins.bad.into_iter().map(|(key, _)| key).collect(),
