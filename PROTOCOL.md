@@ -805,6 +805,10 @@ A fuzzer that only checks “no panic” is acceptable as a *crash* net. Prefer 
 
 Fuzz is not a substitute for CRAP or mutation. It is the layer that finds the input nobody wrote down.
 
+### 10.4 What the gate runs
+
+`gates.fuzz.engine` (default `libfuzzer`) selects the engine; only `libfuzzer` is implemented, and `afl` or `honggfuzz` fails closed with exit 2 naming the unsupported engine. `gates.fuzz.pr_smoke_seconds` (default `30`) is the `-max_total_time=<sec>` budget. When `fuzz` is enabled at or below `--max-tier`, the applying lock's `[notes] nightly` must be a dated `nightly-YYYY-MM-DD`; missing or bare exits 2 naming `[notes] nightly` and the fix. The gate refuses a missing or symlinked `fuzz/Cargo.toml`, and a `fuzz/fuzz_targets/` directory with no `.rs` targets, as a failed `fuzz` layer (exit 1, never a vacuous skip). Otherwise it runs each target once, sorted and deduplicated: `cargo +<nightly> fuzz run <target> -- -max_total_time=<sec>`, after a `cargo +<nightly> fuzz --version` preflight; a missing `cargo-fuzz` or nightly toolchain is `tool-missing` (exit 3). `-max_total_time` failure/timeout is an infrastructure failure, never a pass.
+
 ---
 
 ## 11. Concurrency, Miri, sanitizers, Kani (Tiers 3–4)
@@ -833,6 +837,8 @@ cargo +nightly miri test --lib
 Required on any crate with `unsafe_policy != forbid` for the modules that contain `unsafe`. Write *mean* tests: zero length, odd alignment, empty slices, maximum `usize` lengths that should fail, overlapping ranges that must be rejected.
 
 Miri is slow. Scope it: `cargo +nightly miri test --lib parse::unsafe_decode`.
+
+**In the gate.** When `miri` is enabled at or below `--max-tier`, the dated `[notes] nightly` is validated as in §10.4. The layer preflights `cargo +<nightly> miri --version` (missing program/non-zero exit is `tool-missing`, a wrong first line is `tool-mismatch`; both are environment exit 3), then runs `cargo +<nightly> miri test --lib --workspace --all-features`. It never silently skips.
 
 ### 11.3 Sanitizers
 
@@ -863,6 +869,8 @@ fn decode_never_overflows_len() {
 Use on small kernels: integer codecs, permission bitmaps, ring-buffer indices, `unsafe` slice construction from length+ptr that you already validated.
 
 Set an unwind bound. If Kani times out, shrink the proof; do not delete it.
+
+**In the gate.** `formal-kani` reads `gates.formal.unwind_bound_default` (default `8`) and runs `cargo kani --workspace --unwind <n>` from tier 4. Before running it requires at least one `#[kani::proof]` harness in the crate's Rust sources, including `#[cfg(kani)]` modules and skipping symlinks; zero harnesses fail the `formal-kani` layer (exit 1) naming `#[kani::proof]`, and a zero-harness exit 0 is never a pass. `kani-verifier` stays pinned at `0.68.0` and is isolated from the project's `[notes] nightly`.
 
 ---
 
@@ -921,7 +929,7 @@ fn bench_decode(c: &mut Criterion) {
 
 Always `black_box` input and use the output. Do not bench `println!`.
 
-Criterion is **not** a CI gate on GitHub-hosted VMs.
+Criterion is **not** a CI gate on GitHub-hosted VMs. The tier-5 `bench-criterion` layer is local-only: it has no gate runner in this release and is not wired into CI; `instruction_regression_max_pct` and `estimated_cycles_regression_max_pct` stay declarative.
 
 ### 12.4 CI: Gungraun / iai-callgrind
 
@@ -936,6 +944,8 @@ Count instructions (`Ir`), data-cache reads/writes, estimated cycles. Fail the P
 One-shot, environment-stable. Store baselines in `benches/baselines/` or the tool’s default `target/iai` cache that CI restores.
 
 A regression is allowed only with a written reason in the PR (“adds constant-time compare, +4% Ir, required for A8”) and an instance-file note.
+
+**In the gate.** `bench-callgrind` is Linux/Valgrind-only. When enabled at or below `--max-tier`, a non-Linux host or a missing `valgrind` is a `tool-missing` environment failure (exit 3) with the platform/install hint; it never silently passes and never falls back to wall-clock Criterion on macOS, so `perf_without_runner_is_not_gate` (`H-46`) stays honest. On Linux it preflights `valgrind --version` and then runs `cargo bench --workspace --bench hot`. The instruction and estimated-cycle regression keys remain declarative; the gate judges the runner's exit.
 
 ### 12.5 Density-related perf anti-patterns (deny in review)
 
@@ -1033,14 +1043,15 @@ Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner
 **Matching.** A first word after the tool's name that is digits and dots is the version (a trailing dot goes). A pin matches when its dot-separated parts are the first parts of the version found: `0.12` matches `0.12.0` and `0.12.3`, and does not match `0.120.0`; `0.12.3` does not match `0.12`. A pre-release or a build (`0.9.0-rc.1`, `1.99.1-nightly`, `0.9.0+abc`) matches no pin, and the whole word is named as found. A line that does not have the shape above is a mismatch and is named as found; empty output reads `no version line`. A command that cannot be run, does not exit 0, or runs past the limit is a missing tool, and the line names the command and how it failed (`exited 101`, `timed out`).
 
 **In the gate.**
-- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property`, `acceptance`, `snapshot` and `compile-fail` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
+- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property`, `acceptance`, `snapshot` and `compile-fail` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `miri` and `bench-callgrind` use the dated nightly toolchain and `valgrind` respectively, which have no `[tools]` row; their preflights fail as `tool-missing`/`tool-mismatch` exit 3.
 - A tool that prints another version fails its layer with the verdict `tool-mismatch`. The layer's `detail`, its problem and the line on stdout carry the same words: `mismatch <tool>: pin <pin>, found <found>`. The kind is `environment` and the exit code is 3. None of the layer's commands run.
 - A tool that cannot be run is the `tool-missing` verdict, in the same words in the same three places: `missing  <tool>: pin <pin>, `<command>` <how it failed>`.
 - A layer that takes another layer's run takes its verdict, `tool-mismatch` included.
 - A layer above `--max-tier`, or one that is off, asks nothing. A tool with no pin in the lock is not asked. With no lock file the gate asks nothing.
 - A `rust-tops.lock` that cannot be read or parsed, that has no `[tools]` table, or that holds a pin that cannot be read, when a layer in range needs a pinned tool, is a config error: exit 2.
+- **Dated nightly.** When `miri` or `fuzz` is enabled at or below `--max-tier`, the applying lock's `[notes] nightly` must match `^nightly-\d{4}-\d{2}-\d{2}$`. Missing, bare (`nightly`) or unreadable exits 2 naming `[notes] nightly` and the fix (`set nightly = "nightly-YYYY-MM-DD" under [notes]`). At lower tiers or with both layers off, the field is not judged.
 
-**`cargo tops lock --verify [--max-tier N] [--path P]`.** Reads the nearest `rust-tops.lock` at or above `P`, up to the workspace root (`P`'s own wins). It asks every tool in the lock, or, with `--max-tier`, only the tools that the enabled layers at or below `N` need (this includes `cargo-fuzz` from tier 3 and `kani-verifier` from tier 4, which the gate does not ask); with `--max-tier` and no `rust-tops.yaml` at `P`, it asks the tools of every layer in the layer table at or below `N`, so a workspace root holding only `rust-tops.lock` still verifies. It prints one line per tool: `ok`, `mismatch`, `missing`, `skipped` or `unknown`. A lock with an empty `[tools]` prints `nothing pinned in [tools]`. Exit 0 when none is a mismatch or missing, 2 when no lock applies, the lock cannot be read, has no `[tools]` table or holds a pin that cannot be read (or the config beside `P` exists and cannot be loaded for `--max-tier`), 3 otherwise. It never writes a file.
+**`cargo tops lock --verify [--max-tier N] [--path P]`.** Reads the nearest `rust-tops.lock` at or above `P`, up to the workspace root (`P`'s own wins). It asks every tool in the lock, or, with `--max-tier`, only the tools that the enabled layers at or below `N` need (this includes `cargo-fuzz` from tier 3 and `kani-verifier` from tier 4 when those layers are enabled); with `--max-tier` and no `rust-tops.yaml` at `P`, it asks the tools of every layer in the layer table at or below `N`, so a workspace root holding only `rust-tops.lock` still verifies. When `--max-tier` is 3 or higher and `miri` or `fuzz` is enabled in range, it also validates `[notes] nightly` and prints `ok       nightly <nightly-YYYY-MM-DD> ([notes] nightly)`; missing or bare nightly is exit 2 naming `[notes] nightly` and the fix. At tier 1 this line is absent and nightly is not judged. It prints one line per tool: `ok`, `mismatch`, `missing`, `skipped` or `unknown`. A lock with an empty `[tools]` prints `nothing pinned in [tools]`. Exit 0 when none is a mismatch or missing, 2 when no lock applies, the lock cannot be read, has no `[tools]` table or holds a pin that cannot be read (or the config beside `P` exists and cannot be loaded for `--max-tier`), 3 otherwise. It never writes a file.
 
 **`cargo tops lock --write [--path P]`.** Replaces the value of each pinned tool whose pin does not match what the tool prints now, with that release version; a partial pin that already matches is left alone, and a tool that cannot be run or prints a pre-release keeps its value. Only a plain `key = "value"` line under `[tools]` is rewritten, and comments, order, spacing and other tables are kept. Any other form of a key to be written (a quoted or dotted key, an inline table, a literal or multi-line string, a header written `[ tools ]`) is exit 2 naming the key, and the lock is not changed. A lock that is read-only (no write permission bit, such as mode `0444`) or hard-linked (`nlink > 1`) is refused with exit 2 before any tool is asked, and is not changed. The edited lock is read back before it is written, and it is written through a new temporary file of its own in the same directory, opened only if no file has that name, which is then renamed into place. It prints `wrote` only for a value it changed.
 
@@ -1222,6 +1233,8 @@ Legacy six-job workflows (`fmt-clippy-deny`, `nextest`, `msrv`, `feature-matrix`
 - `coverage_features_match_workspace` (`H-45`): a `cargo tops gate` workflow with no conflicting separate `cargo llvm-cov` / `cargo nextest` segments is `Allow`; explicit disagreeing segments still `Refuse`.
 - `artifact_check_is_its_own_step` (`H-50`): `cargo tops gate` is `Allow` (it fails closed on missing or empty `lcov.info` and `crap.json`); a workflow that folds `test -s` into cargo argv or chains it onto a cargo command with `&&` still `Refuse`s.
 - `drop_in_is_a_floor_not_a_ceiling` (`H-52`): `floor_jobs()` reads the drop-in template's `msrv` and `tops-gate` jobs; every legacy six-job, new two-job and multi-member matrix workflow has both.
+
+**Deep nightly workflow (since 2.1.0).** This kit ships `.github/workflows/deep-nightly.yml` (`schedule` at `0 4 * * *` + `workflow_dispatch`, `permissions: contents: read`, `concurrency` with `cancel-in-progress: false`, `ubuntu-24.04` x86_64, `fetch-depth: 0`, `persist-credentials: false`, pinned action SHAs). Its `deep-gate-exemplar` job installs the pinned tools (Rust `1.99.1`, `nightly-2026-11-16` with `miri` and `rust-src`, `cargo-fuzz 0.13.2`, `kani-verifier 0.68.0` + `cargo kani setup`, `valgrind`, Gungraun runner) and runs `cargo tops lock --verify --max-tier 4 --path examples/parser-codec` then `cargo tops gate --path examples/parser-codec --max-tier 4 --base origin/main`. Class-keyword jobs cover `fuzz-smoke` (`fuzz run`), `miri` (`miri test --lib --workspace --all-features`), `kani` (`kani --workspace --unwind 12`) and `callgrind-hot` (`bench --workspace --bench hot`), keeping `H-06`, `H-22`, `H-37`, `H-45`, `H-46`, `H-52`, `H-53` and `Q10` green with zero `Refuse`.
 
 | Job | When | Blocks merge |
 |---|---|---|

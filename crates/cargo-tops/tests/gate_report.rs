@@ -42,7 +42,7 @@ case "$1 $2" in
   "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
   "crap --version") echo "cargo-crap 0.9.0"; exit 0 ;;
   "deny --version") echo "cargo-deny 0.18.9"; exit 0 ;;
-  "fuzz --version") echo "cargo-fuzz 0.12.0"; exit 0 ;;
+  "fuzz --version") echo "cargo-fuzz 0.13.2"; exit 0 ;;
   "kani --version") echo "Kani Rust Verifier 0.68.0 (cargo plugin)"; exit 0 ;;
   "clippy --version") echo "clippy 0.1.99 (stub)"; exit 0 ;;
   "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
@@ -679,11 +679,11 @@ fn a_layer_at_the_max_tier_is_judged_and_the_one_above_is_not() {
 #[test]
 fn only_the_layer_with_no_command_carries_the_detail() {
     let fixture = fixture("unmapped");
-    enable(&fixture, &["fuzz"]);
+    enable(&fixture, &["sanitizer"]);
     let (out, text) = gate(&fixture, &["--max-tier", "3"], None);
     assert_eq!(out.status.code(), Some(1), "{text}");
     let report = report(&fixture);
-    let coverage = layer(&report, "fuzz");
+    let coverage = layer(&report, "sanitizer");
     assert_eq!(at(coverage, "/verdict"), "not-run", "{coverage}");
     assert_eq!(
         at(coverage, "/detail"),

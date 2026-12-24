@@ -644,15 +644,27 @@ impl<'p, 'a> Runner<'p, 'a> {
 
     fn unit(&mut self, unit: &Unit<'a>) -> Result<(), Fault> {
         let layer = unit.layer;
+        if let Some(refusal) = &unit.refusal {
+            self.refused(layer, refusal.outcome, &refusal.note);
+            return Ok(());
+        }
         match &unit.what {
-            What::Shared(from) => self.shared(layer, from),
-            What::NotRun => self.not_run(layer),
-            What::Mutation(mutation) => self.mutation(layer, mutation)?,
-            What::Chains(chains) => {
-                for chain in chains {
-                    self.chain(layer, chain)?;
-                }
+            What::Mutation(mutation) => self.mutation(layer, mutation),
+            What::Chains(chains) => self.chains(layer, chains),
+            What::Shared(from) => {
+                self.shared(layer, from);
+                Ok(())
             }
+            What::NotRun => {
+                self.not_run(layer);
+                Ok(())
+            }
+        }
+    }
+
+    fn chains(&mut self, layer: &Layer, chains: &[Vec<Step>]) -> Result<(), Fault> {
+        for chain in chains {
+            self.chain(layer, chain)?;
         }
         Ok(())
     }
@@ -726,6 +738,25 @@ impl<'p, 'a> Runner<'p, 'a> {
             "{}: NotRun (enabled at tier {tier}, no command mapped; disable it or lower --max-tier)",
             layer.id
         ));
+    }
+
+    /// A layer that cannot run at all on this host or crate: its note names
+    /// the cause and fix, and the outcome decides the gate's exit class.
+    fn refused(&mut self, layer: &Layer, outcome: Outcome, note: &str) {
+        let label = if outcome.lacks_tool() {
+            "tool-missing"
+        } else {
+            "fail"
+        };
+        println!("\n{label} [{}]: {note}", layer.id);
+        let run = Run {
+            layer: layer.id.clone(),
+            cmd: String::new(),
+            step: String::new(),
+            outcome,
+            note: Some(note.to_string()),
+        };
+        self.done.record(run, &Clock::start(), None);
     }
 
     fn mutation(&mut self, layer: &Layer, mutation: &MutationPlan) -> Result<(), Fault> {
@@ -1058,6 +1089,13 @@ pub(crate) fn finish(layer: &str, ran: &[String], outcome: Outcome) -> Run {
 /// What `cargo nextest` exits with when no test was selected.
 const NO_TESTS_RUN: i32 = 4;
 
+/// One step's outcome, exit code and failure note.
+struct StepCode {
+    outcome: Outcome,
+    code: Option<i32>,
+    note: Option<String>,
+}
+
 /// The run of `chain`, and the exit code of the last step, when it exited.
 fn run_chain_code(
     dir: &Path,
@@ -1079,15 +1117,22 @@ fn run_chain_code_with(
     sink: &mut Sink<'_>,
 ) -> Result<(Run, Option<i32>)> {
     let mut ran = Vec::new();
-    let mut last = (Outcome::Passed, None);
+    let mut last = StepCode {
+        outcome: Outcome::Passed,
+        code: None,
+        note: None,
+    };
     for step in chain {
         ran.push(step.display());
         last = run_step_code_with(dir, step, tmp, test_tmp, sink)?;
-        if !steps::chain_continues(last.0) {
-            break;
+        if steps::chain_continues(last.outcome) {
+            continue;
         }
+        break;
     }
-    Ok((finish(layer, &ran, last.0), last.1))
+    let mut run = finish(layer, &ran, last.outcome);
+    run.note = last.note;
+    Ok((run, last.code))
 }
 
 fn pin_header(plan: &GatePlan<'_>, layer: &Layer) -> String {
@@ -1260,17 +1305,8 @@ pub(crate) fn run_step(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
 ) -> Result<Outcome> {
-    run_step_code(dir, step, tmp, test_tmp).map(|(outcome, _)| outcome)
-}
-
-fn run_step_code(
-    dir: &Path,
-    step: &Step,
-    tmp: Option<&Path>,
-    test_tmp: Option<&Path>,
-) -> Result<(Outcome, Option<i32>)> {
     let mut sink = Sink::Inherit;
-    run_step_code_with(dir, step, tmp, test_tmp, &mut sink)
+    run_step_code_with(dir, step, tmp, test_tmp, &mut sink).map(|end| end.outcome)
 }
 
 fn run_step_code_with(
@@ -1279,15 +1315,135 @@ fn run_step_code_with(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
     sink: &mut Sink<'_>,
-) -> Result<(Outcome, Option<i32>)> {
+) -> Result<StepCode> {
+    if step.hint.is_some() {
+        return probe_step(dir, step, tmp, test_tmp, sink);
+    }
     match unstarted(dir, step) {
         Some((outcome, Some(line))) => {
             say(sink, &line)?;
-            Ok((outcome, None))
+            Ok(StepCode {
+                outcome,
+                code: None,
+                note: None,
+            })
         }
-        Some((outcome, None)) => Ok((outcome, None)),
-        None => Ok(ended_as(&spawn_with(dir, step, tmp, test_tmp, sink)?)),
+        Some((outcome, None)) => Ok(StepCode {
+            outcome,
+            code: None,
+            note: None,
+        }),
+        None => {
+            let (outcome, code) = ended_as(&spawn_with(dir, step, tmp, test_tmp, sink)?);
+            Ok(StepCode {
+                outcome,
+                code,
+                note: None,
+            })
+        }
     }
+}
+
+/// A preflight probe: exit 0 and, when `expect` is given, a first line that
+/// starts with it. Missing tools and refused versions stop the layer.
+fn probe_step(
+    dir: &Path,
+    step: &Step,
+    tmp: Option<&Path>,
+    test_tmp: Option<&Path>,
+    sink: &mut Sink<'_>,
+) -> Result<StepCode> {
+    let Some((program, args)) = step.program() else {
+        return Ok(StepCode {
+            outcome: Outcome::Failed,
+            code: None,
+            note: None,
+        });
+    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    step_env(&mut command, tmp, test_tmp);
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                let note = probe_note(step, "missing ", &format!("`{}` not found", step.display()));
+                return probe_said(sink, Outcome::ToolMissing, None, note);
+            }
+            return Err(err).with_context(|| format!("spawn: {}", step.display()));
+        }
+    };
+    judge_probe(step, &output, sink)
+}
+
+/// Judge a probe's output: a failed exit is `ToolMissing`; exit 0 whose first
+/// line lacks `expect` is `ToolMismatch`; otherwise `Passed`.
+fn judge_probe(
+    step: &Step,
+    output: &std::process::Output,
+    sink: &mut Sink<'_>,
+) -> Result<StepCode> {
+    let code = output.status.code();
+    if !output.status.success() {
+        let why = match code {
+            Some(code) => format!("exited {code}"),
+            None => "was ended by a signal".to_string(),
+        };
+        let note = probe_note(step, "missing ", &format!("`{}` {why}", step.display()));
+        return probe_said(sink, Outcome::ToolMissing, code, note);
+    }
+    let Some(expect) = step.expect.as_deref() else {
+        return Ok(StepCode {
+            outcome: Outcome::Passed,
+            code,
+            note: None,
+        });
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next().unwrap_or_default().trim();
+    if first.starts_with(expect) {
+        return Ok(StepCode {
+            outcome: Outcome::Passed,
+            code,
+            note: None,
+        });
+    }
+    let why = format!(
+        "`{}` printed {first:?}, expected a line starting with {expect:?}",
+        step.display()
+    );
+    let note = probe_note(step, "mismatch", &why);
+    probe_said(sink, Outcome::ToolMismatch, code, note)
+}
+
+/// Say a probe's failure note and return the run outcome carrying it.
+fn probe_said(
+    sink: &mut Sink<'_>,
+    outcome: Outcome,
+    code: Option<i32>,
+    note: String,
+) -> Result<StepCode> {
+    say(sink, &note)?;
+    Ok(StepCode {
+        outcome,
+        code,
+        note: Some(note),
+    })
+}
+
+/// The failure note of a probe, with its install or setup hint.
+fn probe_note(step: &Step, label: &str, why: &str) -> String {
+    let hint = step
+        .hint
+        .as_deref()
+        .map(|hint| format!("; {hint}"))
+        .unwrap_or_default();
+    format!("{label} {}: {why}{hint}", step.display())
 }
 
 /// What `step` comes to with nothing to run: an artifact check, or a tool
@@ -1777,7 +1933,11 @@ mod tests {
     }
 
     fn one_unit(layer: &'static Layer, what: What) -> GatePlan<'static> {
-        plan_with(vec![Unit { layer, what }])
+        plan_with(vec![Unit {
+            layer,
+            what,
+            refusal: None,
+        }])
     }
 
     #[test]

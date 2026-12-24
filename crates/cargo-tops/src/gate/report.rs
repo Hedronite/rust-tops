@@ -683,10 +683,12 @@ fn name_the_base(plan: &GatePlan<'_>, done: &Executed<'_>, entry: &mut Map<Strin
 /// Why a layer has no plain pass or fail: no command is mapped for it, or
 /// its run kept a note (the credit evidence of `property` and `acceptance`).
 fn layer_detail(plan: &GatePlan<'_>, done: &Executed<'_>, id: &str) -> Option<String> {
-    let unmapped = plan
-        .units
-        .iter()
-        .any(|unit| unit.layer.id == id && matches!(unit.what, What::NotRun));
+    let unmapped = plan.units.iter().any(|unit| {
+        if unit.layer.id != id || unit.refusal.is_some() {
+            return false;
+        }
+        matches!(unit.what, What::NotRun)
+    });
     if unmapped {
         return Some("enabled and no command is mapped".to_string());
     }

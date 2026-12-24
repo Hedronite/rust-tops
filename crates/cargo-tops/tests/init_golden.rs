@@ -74,6 +74,9 @@
 //! `gates.compile_fail` test filters, and `AGENTS.md` names the new protocol
 //! and presence layers.
 //!
+//! Re-recorded for deep-layers G2a: the shared `rust-tops.lock` pins
+//! `cargo-fuzz = "0.13.2"`.
+//!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 

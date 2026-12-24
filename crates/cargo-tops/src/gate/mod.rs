@@ -205,6 +205,8 @@ mod tests {
                 acceptance: None,
                 snapshot: None,
                 compile_fail: None,
+                fuzz: None,
+                formal: None,
             },
             density: serde_json::json!({}),
             performance: None,
@@ -548,15 +550,7 @@ mod tests {
 
     #[test]
     fn unmapped_layers_have_no_plan() {
-        for id in [
-            "fuzz",
-            "miri",
-            "sanitizer",
-            "bench-criterion",
-            "bench-callgrind",
-            "density-audit",
-            "laws",
-        ] {
+        for id in ["sanitizer", "bench-criterion", "density-audit", "laws"] {
             assert!(
                 plan_for(
                     &layer(id),
@@ -573,11 +567,27 @@ mod tests {
     }
 
     #[test]
-    fn formal_kani_runs_cargo_kani() {
-        let kani = chains("formal-kani");
+    fn formal_kani_runs_cargo_kani_with_the_unwind_bound() {
+        let scratch = Scratch::new("kani-plan");
+        fs::create_dir_all(scratch.0.join("src")).expect("mkdir src");
+        fs::write(
+            scratch.0.join("src/kani_proofs.rs"),
+            "#[kani::proof]\nfn proof() {}\n",
+        )
+        .expect("write proof");
+        let Some(Plan::Chains(kani)) = plan_for(
+            &layer("formal-kani"),
+            &scratch.0,
+            &stub_cfg(),
+            Path::new("/r"),
+            &Base::unused(),
+            &Filters::default(),
+        ) else {
+            unreachable!("formal-kani has chains");
+        };
         assert_eq!(kani.len(), 1);
         let step = tool_step(kani.first().expect("kani chain"));
-        assert_eq!(step.argv, ["cargo", "kani", "--workspace"]);
+        assert_eq!(step.argv, ["cargo", "kani", "--workspace", "--unwind", "8"]);
         assert_eq!(
             steps::tool_binary(&step.argv).as_deref(),
             Some("cargo-kani")

@@ -136,7 +136,7 @@ fn the_map_covers_every_leaf_the_schema_has() {
                 == Some("judged")
         })
         .count();
-    assert_eq!(judged, 30, "30 of 80 schema keys are judged");
+    assert_eq!(judged, 33, "33 of 80 schema keys are judged");
 }
 
 #[test]

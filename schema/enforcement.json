@@ -213,10 +213,14 @@
       "via": "gate"
     },
     "/gates/fuzz/engine": {
-      "class": "declarative"
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
     },
     "/gates/fuzz/pr_smoke_seconds": {
-      "class": "declarative"
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
     },
     "/gates/fuzz/nightly_seconds": {
       "class": "declarative"
@@ -225,7 +229,9 @@
       "class": "declarative"
     },
     "/gates/formal/unwind_bound_default": {
-      "class": "declarative"
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
     },
     "/gates/performance/ci_tool": {
       "class": "declarative"

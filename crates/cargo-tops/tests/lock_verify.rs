@@ -753,7 +753,7 @@ fn a_members_own_lock_wins_over_the_root_lock() {
 #[test]
 fn a_workspace_root_without_config_verifies_the_lock_and_honors_max_tier() {
     let scratch = Scratch::new("root-no-config");
-    let lock = "[tools]\nrustc = \"1.99.1\"\nclippy = \"1.99.1\"\nrustfmt = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\ncargo-llvm-cov = \"0.9.1\"\ncargo-crap = \"0.9.0\"\ncargo-deny = \"0.18.9\"\ncargo-mutants = \"27.1.0\"\ncargo-fuzz = \"0.12.0\"\n";
+    let lock = "[tools]\nrustc = \"1.99.1\"\nclippy = \"1.99.1\"\nrustfmt = \"1.99.1\"\ncargo-nextest = \"0.9.145\"\ncargo-llvm-cov = \"0.9.1\"\ncargo-crap = \"0.9.0\"\ncargo-deny = \"0.18.9\"\ncargo-mutants = \"27.1.0\"\ncargo-fuzz = \"0.13.2\"\n";
     workspace(&scratch, Some(lock));
     shim_toolchain(&scratch);
     scratch.tool(
@@ -783,7 +783,7 @@ fn a_workspace_root_without_config_verifies_the_lock_and_honors_max_tier() {
     let said = text(&out);
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(said.contains("missing  cargo-fuzz"), "{said}");
-    scratch.tool("cargo-fuzz", "cargo-fuzz 0.12.0");
+    scratch.tool("cargo-fuzz", "cargo-fuzz 0.13.2");
     let out = scratch.run_in(&root, &["--verify"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
@@ -990,4 +990,98 @@ fn write_refuses_hardlinked_lock_file_and_leaves_links_untouched() {
     assert!(said.contains("hard link"), "{said}");
     assert_eq!(scratch.read_lock(), lock);
     assert_eq!(fs::read_to_string(&hard_path).expect("read hard"), lock);
+}
+
+#[test]
+fn nightly_status_is_surfaced_at_tier_three_and_keeps_tier_one_clean() {
+    let scratch = Scratch::new("nightly-status");
+    init(&scratch, "library-core");
+    let text = scratch.read_lock();
+    shim_all(&scratch, &pins_of(&text));
+    let out = scratch.run(&["--verify", "--max-tier", "1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
+    let out = scratch.run(&["--verify", "--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("ok       nightly nightly-2026-11-16 ([notes] nightly)"),
+        "{}",
+        text_of(&out)
+    );
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
+}
+
+#[test]
+fn nightly_status_names_missing_or_bare_at_tier_three() {
+    let scratch = Scratch::new("nightly-status-bad");
+    init(&scratch, "library-core");
+    let text = scratch.read_lock();
+    shim_all(&scratch, &pins_of(&text));
+    let mut without = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("nightly ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    without.push('\n');
+    scratch.lock(&without);
+    let out = scratch.run(&["--verify", "--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("[notes] nightly") && text_of(&out).contains("nightly-YYYY-MM-DD"),
+        "{}",
+        text_of(&out)
+    );
+    let out = scratch.run(&["--verify", "--max-tier", "1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
+    scratch.lock(&text.replace("nightly-2026-11-16", "nightly"));
+    let out = scratch.run(&["--verify", "--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));
+    assert!(
+        text_of(&out).contains("[notes] nightly = \"nightly\"")
+            && text_of(&out).contains("dated nightly"),
+        "{}",
+        text_of(&out)
+    );
+}
+
+#[test]
+fn nightly_is_skipped_when_fuzz_and_miri_are_disabled() {
+    let scratch = Scratch::new("nightly-off");
+    init(&scratch, "library-core");
+    let path = scratch.repo().join("rust-tops.yaml");
+    let text = fs::read_to_string(&path).expect("read config");
+    let text = text
+        .replace(
+            "    enabled: true\n    id: \"fuzz\"",
+            "    enabled: false\n    id: \"fuzz\"",
+        )
+        .replace(
+            "    enabled: true\n    id: \"miri\"",
+            "    enabled: false\n    id: \"miri\"",
+        );
+    fs::write(&path, text).expect("write config");
+    let lock = scratch.read_lock();
+    shim_all(&scratch, &pins_of(&lock));
+    let out = scratch.run(&["--verify", "--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
+}
+
+fn text_of(out: &Output) -> String {
+    text(out)
 }

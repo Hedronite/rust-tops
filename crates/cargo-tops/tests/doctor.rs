@@ -1623,3 +1623,59 @@ fn an_unsearchable_managed_skill_directory_is_a_repo_finding() {
         assert!(line.contains(" cannot be inspected: "), "{line}");
     }
 }
+
+#[test]
+fn nightly_status_reports_a_malformed_or_unreadable_value() {
+    let repo = Scratch::clean("nightly-bad");
+    repo.lock("rustc = \"1.99.1\"\n[notes]\nnightly = 3\n");
+    let (code, doc) = repo.json(&["--max-tier", "3"]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(
+        findings(&doc).iter().any(|line| {
+            line.starts_with("nightly config ")
+                && line.contains("[notes] nightly")
+                && line.contains("expected a dated string")
+        }),
+        "{doc}"
+    );
+}
+
+#[test]
+fn nightly_status_is_judged_only_at_tier_three_and_names_missing_or_bare() {
+    let repo = Scratch::clean("nightly");
+    repo.lock("rustc = \"1.99.1\"\n[notes]\nnightly = \"nightly-2026-11-16\"\n");
+    let (_, doc) = repo.json(&["--max-tier", "1"]);
+    assert!(!doc.to_string().contains("nightly"), "{doc}");
+    let (_, doc) = repo.json(&["--max-tier", "3"]);
+    assert!(
+        rows(&doc, "/ok").iter().any(|row| {
+            text_at(row, "/check") == "nightly"
+                && text_at(row, "/detail").contains("nightly-2026-11-16")
+        }),
+        "{doc}"
+    );
+    assert!(
+        !findings(&doc)
+            .iter()
+            .any(|line| line.contains("[notes] nightly")),
+        "{doc}"
+    );
+    repo.lock("rustc = \"1.99.1\"\n[notes]\n");
+    let (code, doc) = repo.json(&["--max-tier", "3"]);
+    assert_eq!(code, 2, "{doc}");
+    assert!(
+        findings(&doc)
+            .iter()
+            .any(|line| line.starts_with("nightly config ")
+                && line.contains("[notes] nightly is missing")),
+        "{doc}"
+    );
+    repo.lock("rustc = \"1.99.1\"\n[notes]\nnightly = \"nightly\"\n");
+    let (_, doc) = repo.json(&["--max-tier", "3"]);
+    assert!(
+        findings(&doc)
+            .iter()
+            .any(|line| line.contains("[notes] nightly = \"nightly\" is not a dated nightly")),
+        "{doc}"
+    );
+}

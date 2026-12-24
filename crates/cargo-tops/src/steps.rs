@@ -45,6 +45,10 @@ pub(crate) enum Kind {
 pub(crate) struct Step {
     pub argv: Vec<String>,
     pub kind: Kind,
+    /// For a preflight probe: the prefix its first output line must start with.
+    pub expect: Option<String>,
+    /// For a preflight probe: the install or setup hint in a failure note.
+    pub hint: Option<String>,
 }
 
 impl Step {
@@ -53,6 +57,25 @@ impl Step {
         Self {
             kind,
             argv: argv.into_iter().map(Into::into).collect(),
+            expect: None,
+            hint: None,
+        }
+    }
+
+    /// A preflight probe: exit 0 and, when `expect` is given, a first line
+    /// starting with it. A failed probe stops its layer as an environment
+    /// fault (`ToolMissing` or `ToolMismatch`, exit 3).
+    #[must_use]
+    pub(crate) fn probe(
+        argv: impl IntoIterator<Item = impl Into<String>>,
+        expect: Option<&str>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            argv: argv.into_iter().map(Into::into).collect(),
+            kind: Kind::Command,
+            expect: expect.map(str::to_string),
+            hint: Some(hint.into()),
         }
     }
 
@@ -689,7 +712,7 @@ pub(crate) struct MutationPlan {
 
 impl MutationPlan {
     #[must_use]
-    pub(crate) fn new(report_dir: &Path, base: Base) -> Self {
+    pub(crate) fn new(report_dir: &Path, base: Base) -> Box<Self> {
         let diff_path = report_dir.join(DIFF_NAME);
         let diff_arg = diff_path.display().to_string();
         let from = match &base {
@@ -711,13 +734,13 @@ impl MutationPlan {
             "--output",
             output_arg.as_str(),
         ]);
-        Self {
+        Box::new(Self {
             diff,
             diff_path,
             mutants,
             base,
             output: report_dir.to_path_buf(),
-        }
+        })
     }
 
     /// Mutants runs only when the diff passed. Failed and Vacuous stop.

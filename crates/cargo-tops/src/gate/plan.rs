@@ -1,5 +1,7 @@
 //! The plan of one gate run: which layers run, with which commands, and
 //! which take another layer's run. Nothing here runs a layer.
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -21,7 +23,15 @@ pub(crate) enum Plan {
     /// Each chain runs on its own. Inside a chain only a pass continues.
     Chains(Vec<Vec<Step>>),
     /// The diff, judged, then `cargo mutants` on a non-empty diff.
-    Mutation(MutationPlan),
+    Mutation(Box<MutationPlan>),
+    /// The layer cannot run here: its note names the cause and fix.
+    Refused(Box<Refusal>),
+}
+
+/// Why a layer cannot run here, and the outcome class it reports.
+pub(crate) struct Refusal {
+    pub(crate) outcome: Outcome,
+    pub(crate) note: String,
 }
 
 /// The test commands of the enabled layers in range, which decide whether a
@@ -53,7 +63,7 @@ impl TestCommands {
                         .into_iter()
                         .flatten()
                         .find(|step| step.kind == Kind::Tool),
-                    Plan::Mutation(_) => None,
+                    Plan::Mutation(_) | Plan::Refused(_) => None,
                 })
                 .map(|step| step.argv)
                 .unwrap_or_default()
@@ -152,7 +162,6 @@ const TOOL_LAYERS: &[(&str, &[&[&str]])] = &[
         "security-advisory",
         &[&["cargo", "deny", "check", "advisories"]],
     ),
-    ("formal-kani", &[&["cargo", "kani", "--workspace"]]),
 ];
 
 /// The name prefixes `property`, `acceptance`, `snapshot` and `compile-fail`
@@ -254,6 +263,9 @@ fn tool_plan(
     cfg: &TopsConfig,
 ) -> Option<Plan> {
     let id = layer.id.as_str();
+    if let Some(plan) = deep_plan(id, dir, cfg) {
+        return Some(plan);
+    }
     match id {
         "coverage" => Some(Plan::Chains(vec![steps::coverage_steps(report)])),
         "static-lint" => Some(Plan::Chains(static_lint_chains(dir, cfg, report))),
@@ -265,6 +277,243 @@ fn tool_plan(
             .find(|(layer_id, _)| *layer_id == id)
             .map(|(_, chains)| Plan::Chains(chains.iter().map(|argv| tool(argv)).collect())),
     }
+}
+
+const FUZZ_MANIFEST_NOTE: &str =
+    "fuzz: `fuzz/Cargo.toml` is missing or a symlink; add a fuzz crate with a real \
+     manifest or disable the fuzz layer";
+const FUZZ_TARGETS_NOTE: &str =
+    "fuzz: no fuzz targets under `fuzz/fuzz_targets/`; add a `fuzz_target!` target \
+     or disable the fuzz layer";
+const KANI_HARNESS_NOTE: &str = "formal-kani: no `#[kani::proof]` harness found in crate sources; \
+     add a `#[kani::proof]` harness or disable the formal-kani layer";
+
+/// The tier 3–5 runners with their own preflight, discovery and guard rules.
+fn deep_plan(id: &str, dir: &Path, cfg: &TopsConfig) -> Option<Plan> {
+    match id {
+        "miri" => {
+            let nightly = lock::nearest_lock(dir)
+                .and_then(|path| fs::read_to_string(path).ok())
+                .and_then(|text| lock::nightly_pin(&text).ok().flatten())
+                .filter(|value| lock::valid_nightly(value))
+                .unwrap_or_default();
+            let toolchain = format!("+{nightly}");
+            let hint = format!(
+                "install the dated nightly and Miri: `rustup toolchain install {nightly} --component miri,rust-src`"
+            );
+            Some(Plan::Chains(vec![vec![
+                Step::probe(
+                    ["cargo", toolchain.as_str(), "miri", "--version"],
+                    Some("miri "),
+                    hint.as_str(),
+                ),
+                Step::command([
+                    "cargo",
+                    toolchain.as_str(),
+                    "miri",
+                    "test",
+                    "--lib",
+                    "--workspace",
+                    "--all-features",
+                ]),
+            ]]))
+        }
+        "fuzz" => Some(fuzz_plan(dir, cfg)),
+        "bench-callgrind" => Some(callgrind_plan_for(std::env::consts::OS)),
+        "formal-kani" => Some(kani_plan(dir, cfg)),
+        _ => None,
+    }
+}
+
+/// The `[notes] nightly` of the lock that applies to `dir`, checked when Miri
+/// or fuzz is enabled in range. Missing, undated or unreadable is a config
+/// fault (exit 2) naming `[notes] nightly` and the fix.
+fn nightly_checked(dir: &Path) -> Result<(), Fault> {
+    let Some(path) = lock::nearest_lock(dir) else {
+        return Err(Fault::config(anyhow!(
+            "rust-tops.lock: [notes] nightly is missing; {}",
+            lock::NIGHTLY_FIX
+        )));
+    };
+    let text = fs::read_to_string(&path).map_err(|err| {
+        Fault::config(anyhow!(
+            "{}: read: {err}; {}",
+            path.display(),
+            lock::NIGHTLY_FIX
+        ))
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("rust-tops.lock");
+    match lock::nightly_pin(&text) {
+        Ok(Some(value)) if lock::valid_nightly(&value) => Ok(()),
+        Ok(value) => Err(Fault::config(anyhow!(
+            "{}",
+            lock::nightly_problem(name, value.as_deref())
+        ))),
+        Err(err) => Err(Fault::config(anyhow!(
+            "{}: {err:#}; {}",
+            path.display(),
+            lock::NIGHTLY_FIX
+        ))),
+    }
+}
+
+/// Deep-layer config rules: fuzz honours only `libfuzzer`, and Miri/fuzz need
+/// a dated `[notes] nightly` in range.
+fn deep_validate(enabled: &[&config::Layer], dir: &Path, cfg: &TopsConfig) -> Result<(), Fault> {
+    if enabled.iter().any(|layer| layer.id == "fuzz") {
+        let engine = cfg.gates.fuzz_engine();
+        if engine != "libfuzzer" {
+            return Err(Fault::config(anyhow!(
+                "gates.fuzz.engine `{engine}` is not supported; only `libfuzzer` is implemented \
+                 (set gates.fuzz.engine: libfuzzer or disable the fuzz layer)"
+            )));
+        }
+    }
+    if enabled
+        .iter()
+        .any(|layer| matches!(layer.id.as_str(), "miri" | "fuzz"))
+    {
+        nightly_checked(dir)?;
+    }
+    Ok(())
+}
+
+/// The sorted, deduplicated fuzz target names under `fuzz/fuzz_targets/`.
+struct FuzzTargets(Vec<String>);
+
+fn fuzz_targets(dir: &Path) -> FuzzTargets {
+    let Ok(entries) = fs::read_dir(dir.join("fuzz/fuzz_targets")) else {
+        return FuzzTargets(Vec::new());
+    };
+    let names = entries.flatten().filter_map(|entry| {
+        let path = entry.path();
+        let kind = entry.file_type().ok()?;
+        let stem = path.file_stem()?.to_str()?;
+        (kind.is_file() && path.extension()? == "rs").then(|| stem.to_string())
+    });
+    FuzzTargets(names.collect::<BTreeSet<_>>().into_iter().collect())
+}
+
+/// The fuzz layer: refuse a missing or symlinked manifest or an empty target
+/// list (a layer failure, never vacuous), else bounded runs per target.
+fn fuzz_plan(dir: &Path, cfg: &TopsConfig) -> Plan {
+    let manifest = dir.join("fuzz").join("Cargo.toml");
+    let regular = fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.file_type().is_file());
+    if !regular {
+        return Plan::Refused(Box::new(Refusal {
+            outcome: Outcome::Failed,
+            note: FUZZ_MANIFEST_NOTE.to_string(),
+        }));
+    }
+    let targets = fuzz_targets(dir).0;
+    if targets.is_empty() {
+        return Plan::Refused(Box::new(Refusal {
+            outcome: Outcome::Failed,
+            note: FUZZ_TARGETS_NOTE.to_string(),
+        }));
+    }
+    let nightly = lock::nearest_lock(dir)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| lock::nightly_pin(&text).ok().flatten())
+        .filter(|value| lock::valid_nightly(value))
+        .unwrap_or_default();
+    let toolchain = format!("+{nightly}");
+    let hint = format!("install nightly {nightly} and cargo-fuzz 0.13.2");
+    let budget = format!("-max_total_time={}", cfg.gates.fuzz_pr_smoke_seconds());
+    let mut steps = vec![Step::probe(
+        ["cargo", toolchain.as_str(), "fuzz", "--version"],
+        None,
+        hint.as_str(),
+    )];
+    for target in &targets {
+        steps.push(Step::tool([
+            "cargo",
+            toolchain.as_str(),
+            "fuzz",
+            "run",
+            target.as_str(),
+            "--",
+            budget.as_str(),
+        ]));
+    }
+    Plan::Chains(vec![steps])
+}
+
+/// Callgrind is Linux/Valgrind-only: on any other host the layer stops as a
+/// missing tool with the platform and install hint; it never falls back.
+fn callgrind_plan_for(os: &str) -> Plan {
+    if os == "linux" {
+        return Plan::Chains(vec![vec![
+            Step::probe(
+                ["valgrind", "--version"],
+                None,
+                "bench-callgrind needs Linux and valgrind: `sudo apt-get install -y --no-install-recommends valgrind`",
+            ),
+            Step::tool(["cargo", "bench", "--workspace", "--bench", "hot"]),
+        ]]);
+    }
+    Plan::Refused(Box::new(Refusal {
+        outcome: Outcome::ToolMissing,
+        note: format!(
+            "bench-callgrind needs Linux and valgrind; this host is {os} \
+             (run on Linux CI with `sudo apt-get install -y --no-install-recommends valgrind`)"
+        ),
+    }))
+}
+
+/// Kani needs at least one `#[kani::proof]` harness in crate sources,
+/// including `#[cfg(kani)]` modules; a zero-harness exit 0 is never a proof.
+fn kani_plan(dir: &Path, cfg: &TopsConfig) -> Plan {
+    if !has_kani_proof(dir) {
+        return Plan::Refused(Box::new(Refusal {
+            outcome: Outcome::Failed,
+            note: KANI_HARNESS_NOTE.to_string(),
+        }));
+    }
+    let bound = cfg.gates.formal_unwind_bound().to_string();
+    Plan::Chains(vec![vec![Step::tool([
+        "cargo",
+        "kani",
+        "--workspace",
+        "--unwind",
+        bound.as_str(),
+    ])]])
+}
+
+/// Whether a regular `.rs` source under `dir` (not a symlink, not an excluded
+/// tree) holds a `#[kani::proof]` attribute.
+fn has_kani_proof(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            let excluded = matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(
+                    "target" | ".git" | "tests" | "benches" | "examples" | "fuzz" | "node_modules"
+                )
+            );
+            if excluded {
+                return false;
+            }
+            return has_kani_proof(&path);
+        }
+        if !kind.is_file() {
+            return false;
+        }
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            return false;
+        }
+        fs::read_to_string(&path).is_ok_and(|text| text.contains("#[kani::proof"))
+    })
 }
 
 fn static_lint_chains(dir: &Path, cfg: &TopsConfig, report: &Path) -> Vec<Vec<Step>> {
@@ -311,7 +560,7 @@ pub(crate) enum What {
     /// Each chain runs on its own.
     Chains(Vec<Vec<Step>>),
     /// The diff, judged, then `cargo mutants` on a non-empty diff.
-    Mutation(MutationPlan),
+    Mutation(Box<MutationPlan>),
     /// No command of its own: it takes the run of the named layer.
     Shared(&'static str),
     /// Enabled, in range, and no command is mapped: a skip is never a pass.
@@ -322,6 +571,8 @@ pub(crate) enum What {
 pub(crate) struct Unit<'a> {
     pub(crate) layer: &'a config::Layer,
     pub(crate) what: What,
+    /// The layer cannot run here: its outcome and note.
+    pub(crate) refusal: Option<Box<Refusal>>,
 }
 
 /// Everything a gate decides before it runs a command.
@@ -558,18 +809,29 @@ fn units_of<'a>(
         .copied()
         .filter(|layer| layer.id != "laws" && layer.id != "crap")
         .map(|layer| {
-            let what = match (
-                tests.shared_from(&layer.id),
-                plan_for(layer, dir, cfg, report, base, filters),
-            ) {
-                (Some(from), _) => What::Shared(from),
-                (None, Some(Plan::Chains(chains))) => What::Chains(chains),
-                (None, Some(Plan::Mutation(plan))) => What::Mutation(plan),
-                (None, None) => What::NotRun,
+            let plan = plan_for(layer, dir, cfg, report, base, filters);
+            let (plan, refusal) = match plan {
+                Some(Plan::Refused(refusal)) => (None, Some(refusal)),
+                other => (other, None),
             };
-            Unit { layer, what }
+            Unit {
+                layer,
+                what: unit_what(layer, tests, plan),
+                refusal,
+            }
         })
         .collect()
+}
+
+/// What one enabled layer does: take another run, run a plan, stop with a
+/// note, or fail closed as NotRun.
+fn unit_what(layer: &config::Layer, tests: &TestCommands, plan: Option<Plan>) -> What {
+    match (tests.shared_from(&layer.id), plan) {
+        (Some(from), _) => What::Shared(from),
+        (None, Some(Plan::Chains(chains))) => What::Chains(chains),
+        (None, Some(Plan::Mutation(plan))) => What::Mutation(plan),
+        (None, Some(Plan::Refused(_)) | None) => What::NotRun,
+    }
 }
 
 /// The pinned tools each unit that runs a command needs, and the warnings
@@ -609,6 +871,7 @@ pub(crate) fn build<'a>(
     only: &[String],
 ) -> Result<GatePlan<'a>, Fault> {
     let enabled = selected(cfg, max_tier, only)?;
+    deep_validate(&enabled, dir, cfg)?;
     let only_ids = if only.is_empty() {
         Vec::new()
     } else {
@@ -695,6 +958,8 @@ mod tests {
                 acceptance: None,
                 snapshot: None,
                 compile_fail: None,
+                fuzz: None,
+                formal: None,
             },
             density: serde_json::json!({}),
             performance: None,
@@ -828,6 +1093,8 @@ mod tests {
                         acceptance: None,
                         snapshot: None,
                         compile_fail: None,
+                        fuzz: None,
+                        formal: None,
                     },
                     density: serde_json::json!({}),
                     performance: None,
@@ -990,6 +1257,7 @@ density: {}
         let none = vec![Unit {
             layer: &miri,
             what: What::NotRun,
+            refusal: None,
         }];
         assert!(pins_of_units(&dir, &none)
             .is_ok_and(|(pins, warnings)| pins.is_empty() && warnings.is_empty()));
@@ -998,8 +1266,27 @@ density: {}
         let some = vec![Unit {
             layer: &lint,
             what: What::Chains(Vec::new()),
+            refusal: None,
         }];
         assert!(pins_of_units(&dir, &some).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn callgrind_runs_only_on_linux_and_stops_with_a_hint_elsewhere() {
+        assert!(matches!(
+            super::callgrind_plan_for("linux"),
+            Plan::Chains(chains) if chains.len() == 1
+        ));
+        let Plan::Refused(refusal) = super::callgrind_plan_for("macos") else {
+            unreachable!("macos is not linux");
+        };
+        assert_eq!(refusal.outcome, crate::facts::Outcome::ToolMissing);
+        let note = &refusal.note;
+        assert!(
+            note.contains("Linux") && note.contains("valgrind"),
+            "{note}"
+        );
+        assert!(note.contains("macos"), "{note}");
     }
 }

@@ -138,6 +138,36 @@ fn with_acceptance_restored(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// The deep-layers pack turns the kit's non-applicable deep layers off
+/// (`binary-cli` does not require them). Check that, then undo it so the rest
+/// still compares to the `968c390` oracle.
+fn with_deep_layers_restored(mut value: serde_json::Value) -> serde_json::Value {
+    let layers = value
+        .get_mut("layers")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("layers array");
+    for id in [
+        "fuzz",
+        "miri",
+        "sanitizer",
+        "formal-kani",
+        "bench-criterion",
+        "bench-callgrind",
+    ] {
+        let layer = layers
+            .iter_mut()
+            .find(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            .expect("deep layer");
+        assert_eq!(
+            layer.get("enabled"),
+            Some(&serde_json::Value::from(false)),
+            "template must write {id} off"
+        );
+        *layer.get_mut("enabled").expect("enabled") = serde_json::Value::from(true);
+    }
+    value
+}
+
 /// The profiles pack writes each class's CRAP numbers from `profiles/`. Of
 /// the oracle classes only binary-cli moved: agent 6 to 8 (PROTOCOL.md §4).
 /// Check that, then undo it so the rest still compares to the `968c390` oracle.
@@ -192,7 +222,7 @@ fn without_kit_drop_in(mut value: serde_json::Value) -> serde_json::Value {
         "the kit must judge its own laws"
     );
     layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
-    let mut value = with_acceptance_restored(value);
+    let mut value = with_deep_layers_restored(with_acceptance_restored(value));
     assert_eq!(
         value
             .get("performance")
