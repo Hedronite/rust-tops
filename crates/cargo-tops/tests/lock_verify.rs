@@ -993,7 +993,7 @@ fn write_refuses_hardlinked_lock_file_and_leaves_links_untouched() {
 }
 
 #[test]
-fn nightly_status_is_surfaced_at_tier_three_and_names_missing_or_bare() {
+fn nightly_status_is_surfaced_at_tier_three_and_keeps_tier_one_clean() {
     let scratch = Scratch::new("nightly-status");
     init(&scratch, "library-core");
     let text = scratch.read_lock();
@@ -1001,6 +1001,11 @@ fn nightly_status_is_surfaced_at_tier_three_and_names_missing_or_bare() {
     let out = scratch.run(&["--verify", "--max-tier", "1"]);
     assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
     assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
     let out = scratch.run(&["--verify", "--max-tier", "3"]);
     assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
     assert!(
@@ -1008,7 +1013,19 @@ fn nightly_status_is_surfaced_at_tier_three_and_names_missing_or_bare() {
         "{}",
         text_of(&out)
     );
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
+}
 
+#[test]
+fn nightly_status_names_missing_or_bare_at_tier_three() {
+    let scratch = Scratch::new("nightly-status-bad");
+    init(&scratch, "library-core");
+    let text = scratch.read_lock();
+    shim_all(&scratch, &pins_of(&text));
     let mut without = text
         .lines()
         .filter(|line| !line.trim_start().starts_with("nightly ="))
@@ -1026,7 +1043,6 @@ fn nightly_status_is_surfaced_at_tier_three_and_names_missing_or_bare() {
     let out = scratch.run(&["--verify", "--max-tier", "1"]);
     assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
     assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
-
     scratch.lock(&text.replace("nightly-2026-11-16", "nightly"));
     let out = scratch.run(&["--verify", "--max-tier", "3"]);
     assert_eq!(out.status.code(), Some(2), "{}", text_of(&out));

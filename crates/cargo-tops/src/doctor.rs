@@ -511,12 +511,11 @@ fn pinned(
         bad_pin(key, format!("{prefix}{why}"), &mut probe, report);
     }
     drop(probe);
-    let nightly_needed =
-        !no_instance
-            && tier >= 3
-            && shared.users.iter().flatten().any(|cfg| {
-                lock::layers_in_range(cfg, tier).any(|id| matches!(id, "miri" | "fuzz"))
-            });
+    let nightly_needed = shared
+        .users
+        .iter()
+        .flatten()
+        .any(|cfg| lock::layers_in_range(cfg, tier).any(|id| matches!(id, "miri" | "fuzz")));
     let nightly = fs::read_to_string(&shared.path)
         .map_err(|_| format!("read {}", shared.path.display()))
         .and_then(|text| lock::nightly_pin(&text).map_err(|err| format!("{err:#}")));

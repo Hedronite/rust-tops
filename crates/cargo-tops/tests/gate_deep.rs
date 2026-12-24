@@ -394,10 +394,25 @@ fn fuzz_rejects_unsupported_engines_with_exit_two() {
 }
 
 #[test]
+fn fuzz_engine_is_not_checked_when_fuzz_is_not_selected() {
+    let fixture = fixture("fuzz-engine-off");
+    enable_only(&fixture, &["miri"]);
+    set_gate(&fixture, "fuzz", "engine", json!("afl"));
+    let (out, text) = gate(&fixture, &["--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(verdict(&fixture, "miri"), "pass");
+}
+
+#[test]
 fn fuzz_runs_sorted_deduped_targets_with_the_smoke_seconds() {
     let fixture = fixture("fuzz-targets");
     enable_only(&fixture, &["fuzz"]);
     write_fuzz(&fixture, &["zeta", "alpha", "beta"]);
+    fs::write(
+        fixture.repo.join("fuzz/fuzz_targets/notes.txt"),
+        "not a target\n",
+    )
+    .expect("non-rs target");
     set_gate(&fixture, "fuzz", "pr_smoke_seconds", json!(7));
     let (out, text) = gate(&fixture, &["--max-tier", "3"]);
     assert_eq!(out.status.code(), Some(0), "{text}");
