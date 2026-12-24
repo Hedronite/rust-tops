@@ -7,13 +7,13 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`2.0.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.11.0`, Cargo `0.11.0` |
+| Package | `cargo-tops` and git tag | `v0.12.0`, Cargo `0.12.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
 
-## [Unreleased]
+## [0.12.0] - 2026-12-23
 
-**Protocol 2.0.0 on package 0.11.0: atomic switch, native syn CRAP engine in-process, cargo-crap decommission, and Trick #16 caught (28 of 30).** Package `0.11.0` and `Cargo.toml`/`Cargo.lock` stay unchanged. Protocol 2.0.0 is a breaking major: the schema is closed, `enforce` is required, and 1.x instances exit 2 naming `cargo tops migrate --path <dir>` (or `cargo-tops 0.11.x`).
+**Protocol 2.0.0 on package 0.12.0: closed schema with one CRAP cap per class and required `enforce`, native syn CRAP engine in-process, `cargo-crap` decommission, `cargo tops migrate` with workspace discovery and fail-closed unknown keys, Trick #16 caught (28 of 30 = 93.3%), and enforcement map 28 of 78 keys judged (35.9%).** Package `0.12.0` carries the `Cargo.toml`/`Cargo.lock` bump. Protocol 2.0.0 is a breaking major: the schema is closed, `enforce` is required, and 1.x instances exit 2 naming `cargo tops migrate --path <dir>` (or `cargo-tops 0.11.x`).
 
 ### Changed
 
@@ -23,7 +23,7 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ### Added
 
-- **`cargo tops migrate` for 1.x instances.** `cargo tops migrate [--path DIR] [--plan | --dry-run | --check]` discovers a single `rust-tops.yaml` or every workspace-member plus root instance at a Cargo workspace root (sorted, deduped), rewrites 1.x files to canonical Protocol 2.0.0 YAML via `emit_yaml`, and proves a second pass is a byte-for-byte no-op. The exact transforms bump `protocol.version`, rewrite only `.../blob/v*/PROTOCOL.md` `spec_uri` values, default omitted `enforce` to `ratchet`, map legacy CRAP thresholds to `gates.crap.threshold` in precedence order with duplicate/fallback warnings, move `gates.crap.baseline` to top-level `baseline`, and strip `goals`, `layers[].runner`, dead CRAP keys, and generated lint extras while preserving custom floors, `patch_line_min_pct`, `hot_paths`, exemptions, `advisory`, `baseline`, layer settings, and `performance.release_profile`. Every transformed document is validated against the closed 2.0.0 schema before any write; unknown keys fail closed naming `file: /pointer` with zero writes, symlinks/directories are refused, writes are atomic and preserve permissions, and existing 2.0.0 files stay untouched. `--plan` prints planned transforms, `--dry-run` prints a unified diff, and `--check` exits 0/1/2 for current/needing migration/error; all read-only modes write nothing. Adds the full migration test matrix (all eight 1.x init classes, kit 1.10.0, example, poire 1.5.0, adopter patterns, CRLF/BOM, symlink refusal, multi-member rollback, exit codes, idempotency, round-trip `cargo tops check`), the kit CI `cargo tops migrate --check` step, and the packaged payload count 158 for `src/migrate.rs`. Package stays `0.11.0`, protocol `2.0.0`.
+- **`cargo tops migrate` for 1.x instances.** `cargo tops migrate [--path DIR] [--plan | --dry-run | --check]` discovers a single `rust-tops.yaml` or every workspace-member plus root instance at a Cargo workspace root (sorted, deduped), rewrites 1.x files to canonical Protocol 2.0.0 YAML via `emit_yaml`, and proves a second pass is a byte-for-byte no-op. The exact transforms bump `protocol.version`, rewrite only `.../blob/v*/PROTOCOL.md` `spec_uri` values, default omitted `enforce` to `ratchet`, map legacy CRAP thresholds to `gates.crap.threshold` in precedence order with duplicate/fallback warnings, move `gates.crap.baseline` to top-level `baseline`, and strip `goals`, `layers[].runner`, dead CRAP keys, and generated lint extras while preserving custom floors, `patch_line_min_pct`, `hot_paths`, exemptions, `advisory`, `baseline`, layer settings, and `performance.release_profile`. Every transformed document is validated against the closed 2.0.0 schema before any write; unknown keys fail closed naming `file: /pointer` with zero writes, symlinks/directories are refused, writes are atomic and preserve permissions, and existing 2.0.0 files stay untouched. `--plan` prints planned transforms, `--dry-run` prints a unified diff, and `--check` exits 0/1/2 for current/needing migration/error; all read-only modes write nothing. Adds the full migration test matrix (all eight 1.x init classes, kit 1.10.0, example, poire 1.5.0, adopter patterns, CRLF/BOM, symlink refusal, multi-member rollback, exit codes, idempotency, round-trip `cargo tops check`), the kit CI `cargo tops migrate --check` step, and the packaged payload count 158 for `src/migrate.rs`. Package `0.12.0`, protocol `2.0.0`.
 
 - **Trick corpus 28 of 30 caught (93.3%).** Tricks 15 and 16 carry short `reports/lcov.info` fixtures so the native `syn` CRAP engine runs live; Trick #16 (`16-closure-hidden-crap`) flips to caught (`outer CRAP 7.00 is above the threshold 6`, exit 1). Published rate rises to 28 of 30 with 2 honest known gaps (`Result::unwrap_or_default()`, production `Box::leak`); `xtask docs` raises the caught floor to 28 and `doc_truth` tests follow.
 
@@ -481,7 +481,8 @@ First public kit. Protocol body is rust-tops **1.0.0**. Package / git tag is **0
 - `cargo-tops` CLI: `init` / `check` / `gate` (orchestrates existing Cargo tools).
 - Fixtures: `examples/parser-codec`, `examples/no-std-embedded`.
 
-[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Hedronite/rust-tops/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Hedronite/rust-tops/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Hedronite/rust-tops/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Hedronite/rust-tops/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Hedronite/rust-tops/compare/v0.8.2...v0.9.0
