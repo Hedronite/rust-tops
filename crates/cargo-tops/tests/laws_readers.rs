@@ -29,7 +29,7 @@ case "$1 $2" in
   "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
   "crap --version") echo "cargo-crap 0.9.0"; exit 0 ;;
   "deny --version") echo "cargo-deny 0.18.9"; exit 0 ;;
-  "fuzz --version") echo "cargo-fuzz 0.12.0"; exit 0 ;;
+  "fuzz --version") echo "cargo-fuzz 0.13.2"; exit 0 ;;
   "kani --version") echo "Kani Rust Verifier 0.68.0 (cargo plugin)"; exit 0 ;;
   "clippy --version") echo "clippy 0.1.99 (stub)"; exit 0 ;;
   "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;

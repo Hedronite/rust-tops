@@ -48,7 +48,7 @@ case "$1 $2" in
   "mutants --version") echo "cargo-mutants 27.1.0"; exit 0 ;;
   "crap --version") echo "cargo-crap 0.9.0"; exit 0 ;;
   "deny --version") echo "cargo-deny 0.18.9"; exit 0 ;;
-  "fuzz --version") echo "cargo-fuzz 0.12.0"; exit 0 ;;
+  "fuzz --version") echo "cargo-fuzz 0.13.2"; exit 0 ;;
   "kani --version") echo "Kani Rust Verifier 0.68.0 (cargo plugin)"; exit 0 ;;
   "clippy --version") echo "clippy 0.1.99 (stub)"; exit 0 ;;
   "fmt --version") echo "rustfmt 1.10.0-stable (stub)"; exit 0 ;;
@@ -1760,10 +1760,9 @@ fn a_real_diff_runs_mutants_on_the_report_dir_diff() {
 
 #[test]
 fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
-    // `miri` has no command in the gate. Turned on and in range at tier 3 it
-    // is NotRun, and the gate exits 1. No exemption. (This was `acceptance`
-    // at tier 1 until protocol 1.4.0 gave that layer `property`'s command.)
-    let fixture = fixture_with("not-run", &["static-lint", "miri", "laws"]);
+    // `sanitizer` has no command in the gate. Turned on and in range at tier 3
+    // it is NotRun, and the gate exits 1. No exemption.
+    let fixture = fixture_with("not-run", &["static-lint", "sanitizer", "laws"]);
     adopt(&fixture, Origin::None);
     let (out, text) = gate_with(
         &fixture,
@@ -1773,15 +1772,15 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
     );
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("NotRun [miri]: enabled at tier 3 (<= --max-tier 3)"),
+        text.contains("NotRun [sanitizer]: enabled at tier 3 (<= --max-tier 3)"),
         "{text}"
     );
     assert!(
-        text.contains("  - miri: NotRun (enabled at tier 3, no command mapped"),
+        text.contains("  - sanitizer: NotRun (enabled at tier 3, no command mapped"),
         "{text}"
     );
-    assert!(!text.contains("skip miri"), "{text}");
-    assert!(text.contains("none ran for: miri"), "{text}");
+    assert!(!text.contains("skip sanitizer"), "{text}");
+    assert!(text.contains("none ran for: sanitizer"), "{text}");
     let yaml = fs::read_to_string(fixture.repo.join("rust-tops.yaml")).expect("yaml");
     let doc: serde_json::Value = serde_saphyr::from_str(&yaml).expect("yaml parses");
     assert_eq!(doc.get("exemptions"), Some(&serde_json::json!([])), "{doc}");
@@ -1802,12 +1801,12 @@ fn an_enabled_unmapped_layer_in_range_is_not_run_and_fails() {
 
 #[test]
 fn a_layer_above_max_tier_is_not_judged_and_in_range_it_is() {
-    let fixture = fixture_with("above-tier", &["static-lint", "fuzz", "laws"]);
+    let fixture = fixture_with("above-tier", &["static-lint", "sanitizer", "laws"]);
     adopt(&fixture, Origin::None);
     let (out, text) = gate(&fixture, stub_path(&fixture.bin));
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
-        text.contains("above --max-tier 1, not judged: fuzz"),
+        text.contains("above --max-tier 1, not judged: sanitizer"),
         "{text}"
     );
     assert!(!text.contains("NotRun"), "{text}");
@@ -1820,14 +1819,15 @@ fn a_layer_above_max_tier_is_not_judged_and_in_range_it_is() {
     );
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("NotRun [fuzz]: enabled at tier 3 (<= --max-tier 3)"),
+        text.contains("NotRun [sanitizer]: enabled at tier 3 (<= --max-tier 3)"),
         "{text}"
     );
 }
 
 #[test]
-fn formal_kani_in_range_runs_cargo_kani() {
+fn formal_kani_in_range_runs_cargo_kani_with_unwind() {
     let fixture = fixture_with("kani", &["static-lint", "formal-kani", "laws"]);
+    write_kani_proof(&fixture, "#[kani::proof]\nfn proof() {}\n");
     adopt(&fixture, Origin::None);
     let (out, text) = gate_with(
         &fixture,
@@ -1837,22 +1837,28 @@ fn formal_kani_in_range_runs_cargo_kani() {
     );
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
-        text.contains("==> [formal-kani] cargo kani --workspace"),
+        text.contains("==> [formal-kani] cargo kani --workspace --unwind 8"),
         "{text}"
     );
     assert!(
         cargo_log(&fixture)
             .lines()
-            .any(|line| line == "kani --workspace"),
+            .any(|line| line == "kani --workspace --unwind 8"),
         "{}",
         cargo_log(&fixture)
     );
     assert!(!text.contains("NotRun"), "{text}");
 }
 
+fn write_kani_proof(fixture: &Fixture, body: &str) {
+    fs::create_dir_all(fixture.repo.join("src")).expect("mkdir src");
+    fs::write(fixture.repo.join("src/kani_proofs.rs"), body).expect("write proof");
+}
+
 #[test]
 fn a_missing_cargo_kani_fails_in_range_and_not_at_tier_1() {
     let fixture = fixture_with("no-kani", &["static-lint", "formal-kani", "laws"]);
+    write_kani_proof(&fixture, "#[kani::proof]\nfn proof() {}\n");
     adopt(&fixture, Origin::None);
     fs::remove_file(fixture.bin.join("cargo-kani")).expect("remove stub");
     let (out, text) = gate_with(

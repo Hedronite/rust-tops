@@ -1,1 +1,1 @@
-cargo-fuzz 0.12.0
+cargo-fuzz 0.13.2

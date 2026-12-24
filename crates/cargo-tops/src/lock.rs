@@ -176,6 +176,58 @@ pub(crate) fn is_dotted_digits(text: &str) -> bool {
         .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The fix line for a missing or undated `[notes] nightly`.
+pub(crate) const NIGHTLY_FIX: &str =
+    "set nightly = \"nightly-YYYY-MM-DD\" under [notes] in rust-tops.lock \
+     (miri and fuzz need a dated nightly, never a bare `nightly`)";
+
+/// `[notes] nightly` in a lock text, `None` when absent. A `[notes]` that is
+/// not a table or a `nightly` that is not a string is an error.
+pub(crate) fn nightly_pin(text: &str) -> Result<Option<String>> {
+    let lock: toml::Table = toml::from_str(text).context("parse rust-tops.lock")?;
+    let Some(notes) = lock.get("notes") else {
+        return Ok(None);
+    };
+    let Some(table) = notes.as_table() else {
+        bail!("[notes] must be a table, found {}", notes.type_str());
+    };
+    match table.get("nightly") {
+        None => Ok(None),
+        Some(toml::Value::String(value)) => Ok(Some(value.clone())),
+        Some(other) => bail!(
+            "[notes] nightly: expected a dated string such as \"nightly-2026-11-16\", found {}",
+            other.type_str()
+        ),
+    }
+}
+
+/// Whether `value` is a dated nightly pin: `^nightly-\d{4}-\d{2}-\d{2}$`.
+pub(crate) fn valid_nightly(value: &str) -> bool {
+    let Some(date) = value.strip_prefix("nightly-") else {
+        return false;
+    };
+    let bytes = date.as_bytes();
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+/// The problem line for a missing or undated `[notes] nightly` in `name`.
+pub(crate) fn nightly_problem(name: &str, value: Option<&str>) -> String {
+    match value {
+        Some(value) => format!(
+            "{name}: [notes] nightly = {value:?} is not a dated nightly; {}",
+            NIGHTLY_FIX
+        ),
+        None => format!("{name}: [notes] nightly is missing; {}", NIGHTLY_FIX),
+    }
+}
+
 /// What asking one tool came to.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -568,7 +620,7 @@ pub(crate) fn command(dir: &Path, action: &Action) -> anyhow::Result<ExitCode> {
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let pins = pins_of_text(&path, &text)?;
     match action {
-        Action::Verify { max_tier } => verify_command(dir, &pins, *max_tier),
+        Action::Verify { max_tier } => verify_command(dir, &path, &text, &pins, *max_tier),
         Action::Write => write::write_command(dir, &path, &text, &pins),
     }
 }
@@ -605,24 +657,70 @@ fn tools_of_layers_at_or_below(tier: u8) -> Vec<&'static str> {
     tools_for(layers)
 }
 
+/// Whether a `--max-tier` selection enables Miri or fuzz (the layers that
+/// need `[notes] nightly`): their tools/layers at or below `tier`.
+fn nightly_in_range(dir: &Path, tier: u8) -> anyhow::Result<bool> {
+    if tier < 3 {
+        return Ok(false);
+    }
+    if !dir.join("rust-tops.yaml").is_file() {
+        return Ok(true);
+    }
+    let cfg = crate::load_config(dir)?;
+    let needed = layers_in_range(&cfg, tier).any(|id| matches!(id, "miri" | "fuzz"));
+    Ok(needed)
+}
+
+/// The `--verify` line for `[notes] nightly`, or the config error naming it.
+fn nightly_verify(path: &Path, text: &str) -> anyhow::Result<String> {
+    let name = path.display().to_string();
+    let pinned = nightly_pin(text).map_err(|err| anyhow!("{name}: {err:#}; {}", NIGHTLY_FIX))?;
+    match pinned.as_deref() {
+        Some(value) if valid_nightly(value) => {
+            Ok(format!("ok       nightly {value} ([notes] nightly)"))
+        }
+        other => bail!("{}", nightly_problem(&name, other)),
+    }
+}
+
+/// The nightly line `--verify --max-tier` prints when Miri or fuzz is
+/// selected, or `None` at lower tiers or when neither layer is enabled.
+fn nightly_for_verify(
+    dir: &Path,
+    path: &Path,
+    text: &str,
+    max_tier: Option<u8>,
+) -> anyhow::Result<Option<String>> {
+    let Some(tier) = max_tier.filter(|tier| *tier >= 3) else {
+        return Ok(None);
+    };
+    if !nightly_in_range(dir, tier)? {
+        return Ok(None);
+    }
+    Ok(Some(nightly_verify(path, text)?))
+}
+
 fn verify_command(
     dir: &Path,
+    path: &Path,
+    text: &str,
     pins: &BTreeMap<String, String>,
     max_tier: Option<u8>,
 ) -> anyhow::Result<ExitCode> {
     let needed = max_tier.map(|tier| tools_in_range(dir, tier)).transpose()?;
+    let nightly = nightly_for_verify(dir, path, text, max_tier)?;
     let lines = verify(pins, needed.as_deref(), &mut probe_in(dir));
-    if lines.is_empty() {
+    if lines.is_empty() && nightly.is_none() {
         println!("nothing pinned in [tools]");
     }
     for line in &lines {
         println!("{}", line.text());
     }
-    Ok(if lines.iter().all(Line::passes) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(3)
-    })
+    if let Some(line) = nightly {
+        println!("{line}");
+    }
+    let failed = lines.iter().any(|line| !line.passes());
+    Ok(ExitCode::from(if failed { 3 } else { 0 }))
 }
 
 #[cfg(test)]
@@ -669,7 +767,7 @@ mod tests {
             ("cargo-mutants", "cargo-mutants", "27.1.0"),
             ("cargo-crap", "cargo-crap", "0.9.0"),
             ("cargo-deny", "cargo-deny", "0.18.9"),
-            ("cargo-fuzz", "cargo-fuzz", "0.12.0"),
+            ("cargo-fuzz", "cargo-fuzz", "0.13.2"),
             ("kani-verifier", "kani-verifier", "0.68.0"),
             ("nushell", "nushell", "0.108.0"),
         ] {
@@ -716,6 +814,56 @@ mod tests {
                 "ok       rustfmt 1.99.1 (pin 1.99.1)",
             ]
         );
+    }
+
+    #[test]
+    fn nightly_pins_must_be_dated_strings_under_notes() {
+        assert_eq!(
+            nightly_pin("[tools]\nrustc = \"1.99.1\"\n[notes]\nnightly = \"nightly-2026-11-16\"\n")
+                .expect("nightly"),
+            Some("nightly-2026-11-16".to_string())
+        );
+        assert_eq!(
+            nightly_pin("[tools]\nrustc = \"1.99.1\"\n").expect("none"),
+            None
+        );
+        assert_eq!(
+            nightly_pin("[notes]\nschema = \"2.0.0\"\n").expect("none"),
+            None
+        );
+        assert!(nightly_pin("[notes]\nnightly = 3\n").is_err());
+        assert!(nightly_pin("[notes] = 3\n").is_err());
+        assert!(nightly_pin("[tools\n").is_err());
+        for good in [
+            "nightly-2026-11-16",
+            "nightly-2000-01-01",
+            "nightly-2099-12-31",
+        ] {
+            assert!(valid_nightly(good), "{good}");
+        }
+        for bad in [
+            "nightly",
+            "nightly-2026-1-16",
+            "nightly-2026-11-1",
+            "nightly-26-11-16",
+            "stable-2026-11-16",
+            "nightly-2026/11/16",
+            "nightly-2026-11-16x",
+            "",
+        ] {
+            assert!(!valid_nightly(bad), "{bad}");
+        }
+        let missing = nightly_problem("rust-tops.lock", None);
+        assert!(missing.contains("[notes] nightly") && missing.contains("nightly-YYYY-MM-DD"));
+        let wrong = nightly_problem("rust-tops.lock", Some("nightly"));
+        assert!(wrong.contains("[notes] nightly = \"nightly\"") && wrong.contains("dated"));
+    }
+
+    #[test]
+    fn a_bare_nightly_value_reads_but_is_not_dated() {
+        let bare = nightly_pin("[notes]\nnightly = \"nightly\"\n").expect("bare reads");
+        assert_eq!(bare.as_deref(), Some("nightly"));
+        assert!(!valid_nightly(bare.as_deref().unwrap_or_default()));
     }
 
     #[test]

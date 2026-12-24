@@ -147,6 +147,12 @@ pub(crate) struct Gates {
     /// underscore; the layer id stays `compile-fail`.
     #[serde(default, skip_serializing)]
     pub compile_fail: Option<serde_json::Value>,
+    /// The `fuzz` gate. Only `engine` and `pr_smoke_seconds` are read here.
+    #[serde(default, skip_serializing)]
+    pub fuzz: Option<serde_json::Value>,
+    /// The `formal` gate. Only `unwind_bound_default` is read here.
+    #[serde(default, skip_serializing)]
+    pub formal: Option<serde_json::Value>,
 }
 
 /// The `gates` YAML key of `layer`; `compile-fail` is written `compile_fail`.
@@ -159,6 +165,33 @@ pub(crate) fn gate_key(layer: &str) -> &str {
 }
 
 impl Gates {
+    /// The fuzzing engine (`gates.fuzz.engine`): `libfuzzer` when absent.
+    pub(crate) fn fuzz_engine(&self) -> &str {
+        self.fuzz
+            .as_ref()
+            .and_then(|gate| gate.get("engine"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("libfuzzer")
+    }
+
+    /// The fuzz smoke budget in seconds (`gates.fuzz.pr_smoke_seconds`).
+    pub(crate) fn fuzz_pr_smoke_seconds(&self) -> u64 {
+        self.fuzz
+            .as_ref()
+            .and_then(|gate| gate.get("pr_smoke_seconds"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(DEFAULT_FUZZ_PR_SMOKE_SECONDS)
+    }
+
+    /// The Kani unwind bound (`gates.formal.unwind_bound_default`).
+    pub(crate) fn formal_unwind_bound(&self) -> u64 {
+        self.formal
+            .as_ref()
+            .and_then(|gate| gate.get("unwind_bound_default"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(DEFAULT_FORMAL_UNWIND_BOUND)
+    }
+
     /// The `test_filter` of `layer` (`property`, `acceptance`, `snapshot` or
     /// `compile-fail`): the name prefix a test must start a `::` segment with
     /// to count (PROTOCOL.md §6, §6.5.1, §6.6, §6.7, §9). It defaults to the
@@ -206,6 +239,10 @@ impl CrapGate {
 
 /// The default per-PR mutation wall-time budget, in seconds (PROTOCOL.md §8.7).
 pub(crate) const DEFAULT_PR_BUDGET_SECONDS: u64 = 600;
+/// The default fuzz smoke budget in seconds (`gates.fuzz.pr_smoke_seconds`).
+pub(crate) const DEFAULT_FUZZ_PR_SMOKE_SECONDS: u64 = 30;
+/// The default Kani unwind bound (`gates.formal.unwind_bound_default`).
+pub(crate) const DEFAULT_FORMAL_UNWIND_BOUND: u64 = 8;
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct MutationGate {
@@ -296,6 +333,25 @@ mod tests {
         assert_eq!(empty.test_filter("property"), "property");
         let absent = gates(&json!({"property": {"framework": "proptest"}}));
         assert_eq!(absent.test_filter("property"), "property");
+    }
+
+    #[test]
+    fn fuzz_and_formal_gates_default_and_read_their_keys() {
+        let none = gates(&json!({}));
+        assert_eq!(none.fuzz_engine(), "libfuzzer");
+        assert_eq!(none.fuzz_pr_smoke_seconds(), 30);
+        assert_eq!(none.formal_unwind_bound(), 8);
+        let set = gates(&json!({
+            "fuzz": {"engine": "afl", "pr_smoke_seconds": 0},
+            "formal": {"unwind_bound_default": 12}
+        }));
+        assert_eq!(set.fuzz_engine(), "afl");
+        assert_eq!(set.fuzz_pr_smoke_seconds(), 0);
+        assert_eq!(set.formal_unwind_bound(), 12);
+        let empty = gates(&json!({"fuzz": {}, "formal": {}}));
+        assert_eq!(empty.fuzz_engine(), "libfuzzer");
+        assert_eq!(empty.fuzz_pr_smoke_seconds(), 30);
+        assert_eq!(empty.formal_unwind_bound(), 8);
     }
 
     #[test]

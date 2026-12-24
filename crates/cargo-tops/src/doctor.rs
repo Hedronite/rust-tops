@@ -147,6 +147,10 @@ struct Pinned {
     /// The keys whose pin is not a version.
     bad: Vec<String>,
     tools: Selection,
+    /// Whether a selected instance enables Miri or fuzz at this tier.
+    nightly_needed: bool,
+    /// `[notes] nightly` read from the lock, or why it could not be read.
+    nightly: Result<Option<String>, String>,
 }
 
 impl Report {
@@ -278,6 +282,11 @@ fn examine(request: Request<'_>) -> Report {
     }
     for lock in &pinned {
         tool_pins(lock, max_tier, &mut report);
+    }
+    for lock in &pinned {
+        if lock.nightly_needed {
+            nightly_status(lock, &mut report);
+        }
     }
     base_ref(dir, (base, own_base_ref(dir, &read)), &mut report);
     shallow(&mut probe, &mut report);
@@ -502,6 +511,15 @@ fn pinned(
         bad_pin(key, format!("{prefix}{why}"), &mut probe, report);
     }
     drop(probe);
+    let nightly_needed =
+        !no_instance
+            && tier >= 3
+            && shared.users.iter().flatten().any(|cfg| {
+                lock::layers_in_range(cfg, tier).any(|id| matches!(id, "miri" | "fuzz"))
+            });
+    let nightly = fs::read_to_string(&shared.path)
+        .map_err(|_| format!("read {}", shared.path.display()))
+        .and_then(|text| lock::nightly_pin(&text).map_err(|err| format!("{err:#}")));
     Pinned {
         bad: pins.bad.into_iter().map(|(key, _)| key).collect(),
         good: pins.good,
@@ -512,6 +530,8 @@ fn pinned(
         },
         name,
         at,
+        nightly_needed,
+        nightly,
     }
 }
 
@@ -688,6 +708,29 @@ fn tool_pins(lock: &Pinned, tier: u8, report: &mut Report) {
     cargo_pin(lock, (needed, tier), &mut probe, report);
     if let Some(needed) = needed {
         not_needed(lock, needed, tier, report);
+    }
+}
+
+/// `[notes] nightly` when Miri or fuzz is selected: a dated nightly is a pass;
+/// missing, undated or unreadable is a config finding naming the fix.
+fn nightly_status(lock: &Pinned, report: &mut Report) {
+    let name = format!("{}[notes] nightly", prefix_of(&lock.name));
+    match &lock.nightly {
+        Ok(Some(value)) if lock::valid_nightly(value) => {
+            report.pass("nightly", format!("{value} ({name})"));
+        }
+        Ok(value) => report.find(
+            "nightly",
+            Class::Config,
+            lock::nightly_problem(&name, value.as_deref()),
+            "set nightly = \"nightly-YYYY-MM-DD\" under [notes] in rust-tops.lock",
+        ),
+        Err(why) => report.find(
+            "nightly",
+            Class::Config,
+            format!("{name}: {why}"),
+            "set nightly = \"nightly-YYYY-MM-DD\" under [notes] in rust-tops.lock",
+        ),
     }
 }
 
@@ -1422,6 +1465,8 @@ mod tests {
             good: std::collections::BTreeMap::new(),
             bad: vec!["bad".into()],
             tools: Selection::Nothing,
+            nightly_needed: false,
+            nightly: Ok(None),
         };
         let line = |key: &str| Line {
             key: key.into(),

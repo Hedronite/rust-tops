@@ -1693,6 +1693,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one config fixture covers every gate field the baseline tests compare"
+    )]
     fn cfg_for(name: &str) -> TopsConfig {
         TopsConfig {
             protocol: Protocol {
@@ -1727,6 +1731,8 @@ mod tests {
                 acceptance: None,
                 snapshot: None,
                 compile_fail: None,
+                fuzz: None,
+                formal: None,
             },
             density: json!({}),
             performance: None,

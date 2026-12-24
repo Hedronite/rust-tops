@@ -586,6 +586,8 @@ mod tests {
                 acceptance: None,
                 snapshot: None,
                 compile_fail: None,
+                fuzz: None,
+                formal: None,
             },
             density: json!({}),
             performance: None,

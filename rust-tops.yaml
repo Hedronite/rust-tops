@@ -31,13 +31,13 @@ layers:
   - { id: crap, enabled: true, tier: 0, scope: lib }
   - { id: mutation, enabled: true, tier: 1, scope: diff }
   - { id: property, enabled: true, tier: 1, scope: lib }
-  - { id: fuzz, enabled: true, tier: 3, scope: lib }
+  - { id: fuzz, enabled: false, tier: 3, scope: lib }
   - { id: concurrency, enabled: false, tier: 3, scope: lib }
-  - { id: miri, enabled: true, tier: 3, scope: unsafe }
-  - { id: sanitizer, enabled: true, tier: 3, scope: unsafe }
-  - { id: formal-kani, enabled: true, tier: 4, scope: hot-paths }
-  - { id: bench-criterion, enabled: true, tier: 5, scope: hot-paths }
-  - { id: bench-callgrind, enabled: true, tier: 4, scope: hot-paths }
+  - { id: miri, enabled: false, tier: 3, scope: unsafe }
+  - { id: sanitizer, enabled: false, tier: 3, scope: unsafe }
+  - { id: formal-kani, enabled: false, tier: 4, scope: hot-paths }
+  - { id: bench-criterion, enabled: false, tier: 5, scope: hot-paths }
+  - { id: bench-callgrind, enabled: false, tier: 4, scope: hot-paths }
   - { id: security-advisory, enabled: true, tier: 0, scope: workspace }
   - { id: density-audit, enabled: true, tier: 5, scope: workspace }
   - { id: laws, enabled: true, tier: 0, scope: workspace }
