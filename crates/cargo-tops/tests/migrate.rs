@@ -1,4 +1,4 @@
-//! `cargo tops migrate`: 1.x to Protocol 2.0.0 migration matrix.
+//! `cargo tops migrate`: 1.x to Protocol 2.1.0 migration matrix (2.0.0 stays valid).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::fs;
@@ -87,10 +87,14 @@ fn temp_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn assert_clean_2_0(doc: &Value) {
+fn assert_clean_current(doc: &Value) {
+    assert_clean_at(doc, "2.1.0");
+}
+
+fn assert_clean_at(doc: &Value, version: &str) {
     assert_eq!(
         doc.pointer("/protocol/version").and_then(Value::as_str),
-        Some("2.0.0"),
+        Some(version),
         "protocol.version"
     );
     assert!(doc.pointer("/goals").is_none(), "goals dropped");
@@ -155,7 +159,7 @@ fn migrates_all_eight_init_classes_and_is_idempotent() {
         let bytes = fs::read_to_string(&path).expect("read migrated");
         assert_emitted(&bytes);
         let doc = read_doc(&dir);
-        assert_clean_2_0(&doc);
+        assert_clean_current(&doc);
         assert_eq!(
             doc.pointer("/enforce").and_then(Value::as_str),
             Some("ratchet"),
@@ -192,7 +196,7 @@ fn migrates_all_eight_init_classes_and_is_idempotent() {
 }
 
 #[test]
-fn migrate_check_accepts_two_point_zero_init_goldens_without_writing() {
+fn migrate_check_accepts_current_init_goldens_without_writing() {
     for class in [
         "library-core",
         "parser-codec",
@@ -241,7 +245,7 @@ fn migrates_kit_fixture_preserving_ratchets_and_exemptions() {
         result.stdout
     );
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
+    assert_clean_current(&doc);
     assert_eq!(doc.pointer("/enforce"), Some(&json!("hard")), "enforce");
     assert_eq!(
         doc.pointer("/protocol/spec_uri"),
@@ -326,10 +330,10 @@ fn migrates_example_fixture_preserving_floors_and_release_profile() {
     let result = run(&dir, &[]);
     assert_eq!(result.code, 0, "{}", result.stderr);
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
+    assert_clean_current(&doc);
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&json!("2.0.0")),
+        Some(&json!("2.1.0")),
         "version"
     );
     assert_eq!(doc.pointer("/enforce"), Some(&json!("ratchet")), "enforce");
@@ -390,7 +394,7 @@ fn migrates_poire_and_preserves_relative_spec_uri() {
     let result = run(&dir, &[]);
     assert_eq!(result.code, 0, "{}", result.stderr);
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
+    assert_clean_current(&doc);
     assert_eq!(
         doc.pointer("/protocol/spec_uri"),
         Some(&json!("./PROTOCOL.md")),
@@ -510,7 +514,7 @@ fn migrates_legacy_adopter_with_defaults_baseline_and_custom_preservation() {
         plan.stdout
     );
     assert!(
-        plan.stdout.contains("protocol.version 1.2.0 -> 2.0.0"),
+        plan.stdout.contains("protocol.version 1.2.0 -> 2.1.0"),
         "{}",
         plan.stdout
     );
@@ -552,7 +556,7 @@ fn migrates_legacy_adopter_with_defaults_baseline_and_custom_preservation() {
     assert_eq!(write.code, 0, "{}", write.stderr);
     assert!(write.stdout.contains("migrated:"), "{}", write.stdout);
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
+    assert_clean_current(&doc);
     assert_eq!(doc.pointer("/enforce"), Some(&json!("ratchet")), "enforce");
     assert_eq!(
         doc.pointer("/protocol/spec_uri"),
@@ -788,10 +792,35 @@ fn rewrites_only_kit_blob_spec_uris_and_strips_legacy_from_two_point_zero() {
     assert_eq!(result.code, 0, "{}", result.stderr);
     assert!(result.stdout.contains("migrated:"), "{}", result.stdout);
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
+    assert_clean_at(&doc, "2.0.0");
     let second = run(&dir, &[]);
     assert_eq!(second.code, 0);
     assert!(second.stdout.contains("unchanged:"), "{}", second.stdout);
+}
+
+#[test]
+fn migrate_check_treats_a_valid_2_0_0_instance_as_a_clean_noop() {
+    let source = golden("library-core").replace("version: \"2.1.0\"", "version: \"2.0.0\"");
+    assert!(source.contains("version: \"2.0.0\""));
+    let dir = project("migrate-valid-2-0-0", &source);
+    let path = yaml_path(&dir);
+    for args in [&["--check"][..], &["--plan"][..], &["--dry-run"][..]] {
+        let result = run(&dir, args);
+        assert_eq!(result.code, 0, "{args:?}: {}", result.stderr);
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            source,
+            "{args:?}: read-only mode writes nothing"
+        );
+    }
+    let write = run(&dir, &[]);
+    assert_eq!(write.code, 0, "{}", write.stderr);
+    assert!(write.stdout.contains("unchanged:"), "{}", write.stdout);
+    assert_eq!(
+        fs::read_to_string(&path).expect("read"),
+        source,
+        "no-op write preserves bytes"
+    );
 }
 
 fn make_workspace(label: &str, member_yamls: &[(&str, &str)]) -> Scratch {
@@ -872,7 +901,7 @@ fn workspace_discovery_rollback_modes_and_sorted_output() {
     let plan = run(&dir, &["--plan"]);
     assert_eq!(plan.code, 0, "plan: {}", plan.stderr);
     assert!(
-        plan.stdout.contains("protocol.version 1.10.0 -> 2.0.0"),
+        plan.stdout.contains("protocol.version 1.10.0 -> 2.1.0"),
         "{}",
         plan.stdout
     );
@@ -909,7 +938,7 @@ fn workspace_discovery_rollback_modes_and_sorted_output() {
     }
     for path in [&paths[0], &paths[1], &paths[2]] {
         let raw = fs::read_to_string(path).expect("read migrated");
-        assert!(raw.contains("version: \"2.0.0\""), "{}", path.display());
+        assert!(raw.contains("version: \"2.1.0\""), "{}", path.display());
     }
     assert_eq!(
         fs::read_to_string(&paths[3]).expect("read outside"),
@@ -952,7 +981,7 @@ fn member_path_migrates_only_that_member() {
     );
     assert!(fs::read_to_string(dir.join("a/rust-tops.yaml"))
         .expect("read a")
-        .contains("version: \"2.0.0\""));
+        .contains("version: \"2.1.0\""));
     assert_eq!(
         fs::read_to_string(yaml_path(&dir)).expect("read root"),
         root_yaml,
@@ -983,8 +1012,8 @@ fn crlf_and_bom_input_migrates_to_canonical_lf() {
     let bytes = fs::read_to_string(&path).expect("read output");
     assert_emitted(&bytes);
     let doc = read_doc(&dir);
-    assert_clean_2_0(&doc);
-    assert_eq!(doc.pointer("/protocol/version"), Some(&json!("2.0.0")));
+    assert_clean_current(&doc);
+    assert_eq!(doc.pointer("/protocol/version"), Some(&json!("2.1.0")));
     let check = run(&dir, &["--check"]);
     assert_eq!(check.code, 0, "{}", check.stderr);
     let second = run(&dir, &[]);
@@ -1175,6 +1204,11 @@ fn migrated_fixture_round_trips_through_cargo_tops_check() {
         &["--class", "library-core", "--name", "golden-crate"],
     );
     assert_eq!(init.code, 0, "init: {}", init.stderr);
+    let fresh = fs::read_to_string(yaml_path(&dir)).expect("read fresh init");
+    assert!(
+        fresh.contains("version: \"2.1.0\""),
+        "init emits protocol 2.1.0: {fresh}"
+    );
     let fresh_check = run(&dir, &["--check"]);
     assert_eq!(fresh_check.code, 0, "fresh init: {}", fresh_check.stderr);
     write_file(&yaml_path(&dir), &fixture("init-library-core.yaml"));
@@ -1185,7 +1219,7 @@ fn migrated_fixture_round_trips_through_cargo_tops_check() {
     assert!(
         check
             .stdout
-            .contains("ok: golden-crate (library-core) matches rust-tops 2.0.0"),
+            .contains("ok: golden-crate (library-core) matches rust-tops 2.1.0"),
         "{}",
         check.stdout
     );

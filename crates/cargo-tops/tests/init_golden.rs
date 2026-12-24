@@ -69,6 +69,11 @@
 //! `CARGO_TOPS_VERSION` updated to `v0.12.0` / `0.12.0`, and `spec_uri`
 //! updated to the v0.12.0 tag.
 //!
+//! Re-recorded for protocol 2.1.0 (package 0.12.0): `protocol.version` and the
+//! adoption record move to `2.1.0`, the templates add `gates.snapshot` and
+//! `gates.compile_fail` test filters, and `AGENTS.md` names the new protocol
+//! and presence layers.
+//!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
 

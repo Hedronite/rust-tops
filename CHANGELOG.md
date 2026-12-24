@@ -6,10 +6,16 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.0.0`) and `schema/` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.1.0`) and `schema/` |
 | Package | `cargo-tops` and git tag | `v0.12.0`, Cargo `0.12.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0.
+
+## [Unreleased]
+
+### Added
+
+- **Protocol 2.1.0 additive: tier-2 `snapshot` and `compile-fail` crediting.** `PROTOCOL.md` moves to `2.1.0` with additive `gates.snapshot.test_filter` (default `"snapshot"`) and `gates.compile_fail.test_filter` (default `"compile_fail"`, underscore YAML key while the layer id stays `"compile-fail"`; pattern `^[A-Za-z0-9_]+$`). Both layers now run through the same nextest evidence path as `property` and `acceptance`: `credit::takes_coverage`, `Filters::for_layer`, `plan_for`/`tool_plan` (`selected_tests`), the pinned `cargo-nextest` tool ask, and `exemptions::PRESENCE_LAYERS` (`"snapshot"`, `"compile-fail"`) are extended, with `"2.1.0"` added to `PRESENCE_PROTOCOLS`. A qualifying coverage run credits the layer only on a fresh JUnit report holding a matching passed test; out of range or uncredited it runs `cargo nextest run --no-tests=fail -E 'test(/(^|::)<filter>/)'`; missing or stale reports, failed matching tests and empty selections fail closed; a live whole-crate presence record excuses only `NO_MATCH`/exit 4 as `exempt` (`Vacuous`), and expired or malformed records fail. Valid `2.0.0` instances remain valid (defaults apply without the new keys); `init` emits `2.1.0`, `migrate` upgrades `1.x → 2.1.0`, and `migrate --check` treats valid `2.0.0` configs as clean exit-0 no-ops. Package stays `0.12.0` and `Cargo.lock` is untouched (0 new crates); `crap_syn::CRAP_VERSION`, `rust-tops.lock` `[notes] schema`, `spec/Laws.lean`, `conformance/laws.json`, `laws/NAMES`, `scripts/law-diff.rs` and `schema/baseline.schema.json` are untouched. `schema/enforcement.json` rises from 28/78 (35.9%) to **30/80 (37.5%)** with the two judged gate keys; `xtask docs`, README, `PROTOCOL.md` (§6.6–§6.7, §9.5, §19, §23), example instances, templates, `AGENTS.md`, and all eight init goldens are updated. Additive protocol minor; no default threshold and no part of the CRAP formula changed.
 
 ## [0.12.0] - 2026-12-23
 

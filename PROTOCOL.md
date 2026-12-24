@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -31,7 +31,9 @@ This document is the canonical protocol. The JSON Schema is the machine contract
 
 > **1.10.0:** adds optional `gates.coverage.patch_line_min_pct` (§7.6): a floor on changed executable lines from the committed `HEAD` diff against the merge base (`git diff --find-renames --unified=0`) intersected with the coverage run's LCOV. Missing or unresolved bases, missing LCOV records for changed files, malformed diff or LCOV input fail the `coverage` layer closed; an empty diff or zero executable changed lines passes with `status: "empty"`. The schema adds the optional key; Baseline v2, existing thresholds and the CRAP formula are unchanged.
 
-> **2.0.0:** the atomic Protocol 2.0.0 switch. One class CRAP cap, `gates.crap.threshold` (`6` for the library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, none for `workspace-root`); `enforce` is required; the schema is closed (`additionalProperties: false` on every gate, `performance` and `agent` object, keeping `/performance/release_profile` open). Removed: `/goals`, `/layers/*/runner`, `/gates/crap/{threshold_agent, threshold_production, threshold_human, fail_on, tool, baseline}`, and the generated `gates.lint.{library_only, avoid_breaking_exported_api}` keys. The `crap` layer runs cargo-tops' native `syn` engine in-process over the same run's `lcov.info` and writes canonical `crap.json`; `cargo-crap` is decommissioned (an optional legacy lock row is still tolerated, never required). A 1.x instance exits 2 before schema validation with the `cargo tops migrate --path <dir>` hint (or use `cargo-tops 0.11.x`).
+> **2.1.0:** runs the tier-2 `snapshot` and `compile-fail` layers through the same nextest evidence path as `property` and `acceptance`: each takes a qualifying coverage run only on a matching passed test, or runs itself with `--no-tests=fail` and its own name filter. The schema adds the optional `gates.snapshot.test_filter` (default `snapshot`) and `gates.compile_fail.test_filter` (default `compile_fail`; the YAML key uses an underscore while the layer id stays `compile-fail`). Live whole-crate presence exemptions cover both layers, and `cargo tops migrate` emits `2.1.0` for 1.x while valid `2.0.0` instances remain unchanged no-ops under `migrate --check`. No default threshold and no part of the CRAP formula changed.
+
+> **2.0.0:** the atomic Protocol 2.0.0 switch. One class CRAP cap, `gates.crap.threshold` (`6` for the library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, none for `workspace-root`); `enforce` is required; the schema is closed (`additionalProperties: false` on every gate, `performance` and `agent` object, keeping `/performance/release_profile` open). Removed: `/goals`, `/layers/*/runner`, `/gates/crap/{threshold_agent, threshold_production, threshold_human, fail_on, tool, baseline}`, and the generated `gates.lint.{library_only, avoid_breaking_exported_api}` keys. The `crap` layer runs cargo-tops' native `syn` engine in-process over the same run's `lcov.info` and writes canonical `crap.json`; `cargo-crap` is decommissioned (an optional legacy lock row is still tolerated, never required). A 1.x instance exits 2 before schema validation with the `cargo tops migrate --path <dir>` hint (or use `cargo-tops 0.11.x`). One class CRAP cap, `gates.crap.threshold` (`6` for the library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, none for `workspace-root`); `enforce` is required; the schema is closed (`additionalProperties: false` on every gate, `performance` and `agent` object, keeping `/performance/release_profile` open). Removed: `/goals`, `/layers/*/runner`, `/gates/crap/{threshold_agent, threshold_production, threshold_human, fail_on, tool, baseline}`, and the generated `gates.lint.{library_only, avoid_breaking_exported_api}` keys. The `crap` layer runs cargo-tops' native `syn` engine in-process over the same run's `lcov.info` and writes canonical `crap.json`; `cargo-crap` is decommissioned (an optional legacy lock row is still tolerated, never required). A 1.x instance exits 2 before schema validation with the `cargo tops migrate --path <dir>` hint (or use `cargo-tops 0.11.x`).
 
 ## 0. Purpose
 
@@ -510,9 +512,13 @@ The gate runs the `acceptance` layer the way it runs `property` (§9.5): the sam
 
 `trybuild` or `ui_test`. These are the mutation tests of the type system: if a change makes an intended failure compile, the suite must go red.
 
+The gate runs `compile-fail` the way it runs `property` (§9.5): nextest narrowed to the tests it selects by name, with its own filter `gates.compile_fail.test_filter` (default `compile_fail`; the YAML key uses an underscore while the layer id stays `compile-fail`). A test counts when one `::`-separated segment of its nextest name starts with the filter, so `compile_fail_ui` and `ui::compile_fail_case` count and `a_compile_fail_helper` does not. With a qualifying coverage run the layer passes only if that run's fresh JUnit report holds a matching passed test; otherwise it runs its own selected nextest command (`--no-tests=fail`, exit 4 when nothing matches), so an empty selection fails closed and is never vacuous. A matching test that fails, a missing or stale report, and any other failure are `fail`; a live whole-crate `compile-fail` presence record excuses only `NO_MATCH` (§19).
+
 ### 6.7 Snapshots
 
 `insta` for diagnostics, help text, pretty IR. Snapshots are reviewed artifacts. Never snapshot a full `Debug` of an unstable struct to “get coverage.”
+
+The gate runs `snapshot` with the same rule and its own filter `gates.snapshot.test_filter` (default `snapshot`): tests named with a `::` segment starting with `snapshot` count, coverage-credited runs require a matching passed test in the fresh JUnit report, and out-of-range coverage runs the selected nextest command with `--no-tests=fail`. No match without a live `snapshot` presence record fails; stale or missing evidence fails closed (§9.5, §19).
 
 ---
 
@@ -757,7 +763,7 @@ A good property kills operator mutants that example tests miss (`<` vs `<=`, off
 - **The same rule** applies to the whole workspace, not to one crate, so credit equals running.
 - **A dated exemption** (since 1.6.0, §19). In an instance that declares 1.6.0 or later, with a live `property` record, finding no matching test is not a failure: the verdict is `exempt`, and the line on stdout, the row's `detail` and the summary name the record. It is found in the same two places: the layer's own run selects no test (`cargo nextest` exits 4), or the credited run's report holds none that matches. Only absence is excused. A matching test that fails or is skipped, a missing or stale report, and a failed coverage run are `fail` as before. Because the search covers the whole workspace, a matching test in any member passes the layer, and the record then has nothing to excuse.
 
-The same keys exist for `acceptance` under `gates.acceptance` (§6.5.1).
+The same keys exist for `acceptance` under `gates.acceptance` (§6.5.1), for `snapshot` under `gates.snapshot` (§6.7) and for `compile-fail` under `gates.compile_fail` (§6.6; underscore YAML key, layer id `compile-fail`). Each selecting layer has the same run-itself, coverage-credit, JUnit-freshness, fail-closed `NO_MATCH` and dated presence-exemption rules.
 
 ---
 
@@ -1027,7 +1033,7 @@ Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner
 **Matching.** A first word after the tool's name that is digits and dots is the version (a trailing dot goes). A pin matches when its dot-separated parts are the first parts of the version found: `0.12` matches `0.12.0` and `0.12.3`, and does not match `0.120.0`; `0.12.3` does not match `0.12`. A pre-release or a build (`0.9.0-rc.1`, `1.99.1-nightly`, `0.9.0+abc`) matches no pin, and the whole word is named as found. A line that does not have the shape above is a mismatch and is named as found; empty output reads `no version line`. A command that cannot be run, does not exit 0, or runs past the limit is a missing tool, and the line names the command and how it failed (`exited 101`, `timed out`).
 
 **In the gate.**
-- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property` and `acceptance` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
+- Before the commands of a layer that runs a command, the gate asks each pinned tool that layer needs, once per gate. The layers and tools are: `static-lint` (`rustc`, `clippy`, `rustfmt`, `cargo-deny`), `unit`, `integration`, `property`, `acceptance`, `snapshot` and `compile-fail` (`cargo-nextest`), `doc` (`rustc`), `coverage` (`cargo-llvm-cov`, `cargo-nextest`), `security-advisory` (`cargo-deny`), `mutation` (`cargo-mutants`, `cargo-nextest`), `fuzz` (`cargo-fuzz`) and `formal-kani` (`kani-verifier`). `fuzz` and `formal-kani` have no gate command in this release, so the gate does not ask for `cargo-fuzz` or `kani-verifier`.
 - A tool that prints another version fails its layer with the verdict `tool-mismatch`. The layer's `detail`, its problem and the line on stdout carry the same words: `mismatch <tool>: pin <pin>, found <found>`. The kind is `environment` and the exit code is 3. None of the layer's commands run.
 - A tool that cannot be run is the `tool-missing` verdict, in the same words in the same three places: `missing  <tool>: pin <pin>, `<command>` <how it failed>`.
 - A layer that takes another layer's run takes its verdict, `tool-mismatch` included.
@@ -1296,7 +1302,7 @@ The `symbol` of a `crap` or `mutation` record matches the function name as cargo
 
 A `Cli::twice` record does not match the trait-impl form above, since that name ends in `Cli>::twice`; write it as the table shows. The `path` is what tells two file modules apart.
 
-**`property` and `acceptance` records (since 1.6.0).** This applies to an instance that declares `protocol.version` `1.6.0` or a later additive version such as `1.7.0`. An instance that declares an earlier version reads such a record as before: it may name any path and a `symbol`, and it excuses no missing test. In a 1.6.0 or later instance such a record is about a test that is not there, so it is for the whole crate: its `path` is `.` or `**`, and it has no `symbol`. Any other shape is a config error, and `check` and `gate` exit 2 naming the record. While it is live, the layer stays enabled and a missing matching test gives the verdict `exempt` instead of `fail` (§9.5). `exempt` does not fail the gate. It is never evidence: no law counts the run, and the `ok:` line does not count it as passed. It excuses nothing else, and on its `expires` date it excuses nothing and is reported like every expired record.
+**`property`, `acceptance`, `snapshot` and `compile-fail` records (since 1.6.0; the last two since 2.1.0).** This applies to an instance that declares `protocol.version` `1.6.0` or a later additive version such as `1.7.0`, `2.0.0` or `2.1.0`. An instance that declares an earlier version reads such a record as before: it may name any path and a `symbol`, and it excuses no missing test. In a 1.6.0 or later instance such a record is about a test that is not there, so it is for the whole crate: its `path` is `.` or `**`, and it has no `symbol`. Any other shape is a config error, and `check` and `gate` exit 2 naming the record. While it is live, the layer stays enabled and a missing matching test (`NO_MATCH` from a credited run, or nextest exit 4 from its own run) gives the verdict `exempt` instead of `fail` (§9.5, §6.6, §6.7). `exempt` does not fail the gate. It is never evidence: no law counts the run, and the `ok:` line does not count it as passed. A matching test that fails or is skipped, a missing or stale JUnit report, and a failed coverage run are never excused. It excuses nothing else, and on its `expires` date it excuses nothing and is reported like every expired record.
 
 ```yaml
 exemptions:
@@ -1383,7 +1389,7 @@ cargo bench --bench hot          # local criterion
 
 ## 23. Versioning
 
-This spec is `2.0.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
+This spec is `2.1.0`. Additive layers bump minor. Changing a default threshold or the CRAP formula bump major. Instances pin `protocol.version`.
 
 1.1.0 added the `laws` layer (§3.1). A 1.0.0 instance that does not list `laws` still validates.
 
@@ -1406,6 +1412,8 @@ This spec is `2.0.0`. Additive layers bump minor. Changing a default threshold o
 1.10.0 adds optional `gates.coverage.patch_line_min_pct` and patch coverage on changed executable lines (§7.6) with a pure diff/LCOV engine, fail-closed missing base and LCOV behavior, structured `layers[coverage].judged.patch` in `report.json`, and named `path:line` failure lines. The schema adds the optional key; `gates.coverage` floors and the 8 profiles are unchanged, Baseline v2 and `schema/baseline.schema.json` gain no fields, and no default threshold or part of the CRAP formula changed.
 
 2.0.0 is the major atomic switch: the closed schema (`enforce` required, no `/goals`, no `/layers/*/runner`, one `gates.crap.threshold` cap per class, no `gates.crap.{tool, threshold_agent, threshold_production, threshold_human, fail_on, baseline}`, no generated `gates.lint.{library_only, avoid_breaking_exported_api}`; `additionalProperties: false` on the gates, `performance` and `agent` objects, with `/performance/release_profile` kept open), the native `syn` CRAP engine in-process for the `crap` layer (line-based LCOV join, canonical fixed-point `crap.json`), the `cargo-crap` decommission (optional legacy lock row only), and the loader's exit-2 rejection of 1.x instances naming `cargo tops migrate --path <dir>`. Profiles set `threshold: 6` for the five library/kernel classes, `8` for `binary-cli` and `ffi-bridge`, and none for `workspace-root`; the kit keeps explicit `threshold: 6`. `init` and `adopt` stop writing `.cargo-crap.toml`; the suppression census keeps `.cargo-crap.toml::exclude`. Baseline v2 and the CRAP formula are unchanged.
+
+2.1.0 adds tier-2 `snapshot` and `compile-fail` gate execution and crediting (§6.6, §6.7, §9.5): both take a qualifying coverage run only on a matching passed test in a fresh JUnit report, or run their own filter-selected nextest command with `--no-tests=fail`, and both join the dated whole-crate presence exemptions (§19). The schema adds the optional `gates.snapshot.test_filter` (default `snapshot`) and `gates.compile_fail.test_filter` (default `compile_fail`; the YAML key is underscored, the layer id stays `compile-fail`). `init` emits `2.1.0`; `migrate` upgrades 1.x to `2.1.0`, while valid `2.0.0` instances remain valid and `migrate --check` leaves them as clean no-ops. No default threshold and no part of the CRAP formula changed.
 
 ---
 

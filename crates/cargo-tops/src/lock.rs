@@ -111,6 +111,8 @@ const LAYER_TOOLS: &[(&str, &[&str])] = &[
     ("integration", &["cargo-nextest"]),
     ("property", &["cargo-nextest"]),
     ("acceptance", &["cargo-nextest"]),
+    ("snapshot", &["cargo-nextest"]),
+    ("compile-fail", &["cargo-nextest"]),
     ("doc", &["rustc"]),
     ("coverage", &["cargo-llvm-cov", "cargo-nextest"]),
     ("security-advisory", &["cargo-deny"]),

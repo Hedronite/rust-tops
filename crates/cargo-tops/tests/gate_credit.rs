@@ -38,6 +38,7 @@ if [ "$1 $2" = "llvm-cov nextest" ] && [ -f "$REPORTS/coverage-fails" ]; then ex
 if [ "$1 $2" = "llvm-cov nextest" ] && [ -f "$REPORTS/junit.xml" ]; then
   mkdir -p "$REPORTS/../repo/target/nextest/ci"
   cp "$REPORTS/junit.xml" "$REPORTS/../repo/target/nextest/ci/junit.xml"
+  [ -f "$REPORTS/stale-report" ] && touch -t 200001010000 "$REPORTS/../repo/target/nextest/ci/junit.xml"
 fi
 prev=
 for arg in "$@"; do
@@ -232,7 +233,7 @@ fn gate(fixture: &Fixture, layer: &str) -> (Option<i32>, String, String, String)
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(fixture.bin.clone()).chain(std::env::split_paths(&inherited));
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
-        .args(["gate", "--path"])
+        .args(["gate", "--max-tier", "2", "--path"])
         .arg(&fixture.repo)
         .env("PATH", std::env::join_paths(dirs).expect("PATH"))
         .env("REPORTS", &fixture.reports)
@@ -262,6 +263,292 @@ fn gate(fixture: &Fixture, layer: &str) -> (Option<i32>, String, String, String)
             .to_string()
     };
     (out.status.code(), text, field("verdict"), field("detail"))
+}
+
+/// Whether the coverage layer stays on for a credited-run fixture.
+#[derive(Clone, Copy)]
+enum Coverage {
+    On,
+    Off,
+}
+
+/// Keeps `security-advisory`, `property` and optionally `coverage` on,
+/// `layer` on, and every other layer off.
+fn enable_test_layer(fixture: &Fixture, layer: &str, coverage: Coverage) {
+    edit(fixture, |doc| {
+        let layers = doc.pointer_mut("/layers").and_then(Value::as_array_mut);
+        for entry in layers.expect("layers") {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            let on = match id {
+                "security-advisory" | "property" => true,
+                "coverage" => matches!(coverage, Coverage::On),
+                _ => id == layer,
+            };
+            entry
+                .as_object_mut()
+                .expect("a layer is an object")
+                .insert("enabled".to_string(), Value::Bool(on));
+        }
+    });
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table over snapshot and compile-fail filters, credit, custom filters and NO_MATCH"
+)]
+fn snapshot_and_compile_fail_credit_the_coverage_run_with_their_own_filters() {
+    for (layer, key, default_test, custom_test, custom_filter) in [
+        (
+            "snapshot",
+            "snapshot",
+            "snapshot_frame_golden",
+            "snap_frame_golden",
+            "snap_",
+        ),
+        (
+            "compile-fail",
+            "compile_fail",
+            "compile_fail_ui",
+            "cf_ui",
+            "cf_",
+        ),
+    ] {
+        let passing = junit(&[("property_ok", true), (default_test, true)]);
+        let credited = fixture(&format!("credit-{layer}"), &[], Some(&passing));
+        enable_test_layer(&credited, layer, Coverage::On);
+        let (code, text, verdict, _) = gate(&credited, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(0), "pass"),
+            "{layer}: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "[{layer}] took the coverage run's outcome: passed"
+            )),
+            "{text}"
+        );
+
+        let custom = fixture(
+            &format!("filter-{layer}"),
+            &[],
+            Some(&junit(&[("property_ok", true), (custom_test, true)])),
+        );
+        enable_test_layer(&custom, layer, Coverage::On);
+        set_filter(&custom, key, custom_filter);
+        let (code, text, verdict, _) = gate(&custom, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(0), "pass"),
+            "{layer}: {text}"
+        );
+
+        set_filter(&credited, key, "no_such_prefix");
+        let (code, text, verdict, detail) = gate(&credited, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        assert!(detail.contains("no test matches"), "{detail}");
+        assert!(
+            detail.contains(&format!("gates.{key}.test_filter")),
+            "{detail}"
+        );
+        assert!(
+            text.contains(&format!(
+                "[{layer}] took the coverage run, but it is no credit: {detail}"
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table over snapshot and compile-fail failed, missing and stale evidence"
+)]
+fn snapshot_and_compile_fail_fail_closed_on_failed_missing_or_stale_evidence() {
+    for (layer, default_test) in [
+        ("snapshot", "snapshot_frame_golden"),
+        ("compile-fail", "compile_fail_ui"),
+    ] {
+        let failed = fixture(
+            &format!("failed-{layer}"),
+            &[],
+            Some(&junit(&[("property_ok", true), (default_test, false)])),
+        );
+        enable_test_layer(&failed, layer, Coverage::On);
+        excuse(&failed, layer, "**", "2099-01-01");
+        let (code, text, verdict, detail) = gate(&failed, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        assert!(!text.contains("exempt"), "{layer}: {text}");
+        assert!(
+            detail.contains("failed or was skipped"),
+            "{layer}: {detail}"
+        );
+
+        let missing = fixture(&format!("missing-{layer}"), &[], None);
+        enable_test_layer(&missing, layer, Coverage::On);
+        excuse(&missing, layer, "**", "2099-01-01");
+        let (code, text, verdict, detail) = gate(&missing, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        assert!(!text.contains("exempt"), "{layer}: {text}");
+        assert!(detail.contains("[profile.ci.junit]"), "{layer}: {detail}");
+
+        let stale = fixture(
+            &format!("stale-{layer}"),
+            &[],
+            Some(&junit(&[("property_ok", true), (default_test, true)])),
+        );
+        enable_test_layer(&stale, layer, Coverage::On);
+        excuse(&stale, layer, "**", "2099-01-01");
+        fs::write(stale.reports.join("stale-report"), "").expect("mark stale");
+        let (code, text, verdict, detail) = gate(&stale, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        assert!(!text.contains("exempt"), "{layer}: {text}");
+        assert!(
+            detail.contains("not written during the credited run"),
+            "{layer}: {detail}"
+        );
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table over snapshot and compile-fail own runs and presence exemptions"
+)]
+fn snapshot_and_compile_fail_run_themselves_out_of_coverage_and_honor_presence_records() {
+    for (layer, filter) in [("snapshot", "snapshot"), ("compile-fail", "compile_fail")] {
+        let fixture = fixture(&format!("own-{layer}"), &[], None);
+        enable_test_layer(&fixture, layer, Coverage::Off);
+        let exits = |code: &str| {
+            fs::write(fixture.reports.join("nextest-exit"), code).expect("write");
+        };
+        let (code, text, verdict, _) = gate(&fixture, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(0), "pass"),
+            "{layer}: {text}"
+        );
+        assert!(
+            text.contains(&format!("==> [{layer}] cargo nextest run")),
+            "{layer}: {text}"
+        );
+        assert!(
+            text.contains(&format!("test(/(^|::){filter}/)")),
+            "{layer}: {text}"
+        );
+
+        exits("4");
+        let (code, text, verdict, _) = gate(&fixture, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        excuse(&fixture, "property", "**", "2099-01-01");
+        excuse(&fixture, layer, "**", "2099-01-01");
+        let (code, text, verdict, detail) = gate(&fixture, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(0), "exempt"),
+            "{layer}: {text}"
+        );
+        assert!(
+            detail.contains(&format!(
+                "no test matches `{filter}`; excused by the {layer} exemption \
+                 (path **, owner fixture, expires 2099-01-01): no test is written yet"
+            )),
+            "{layer}: {detail}"
+        );
+        assert!(
+            text.contains(&format!("[{layer}] exempt: ")),
+            "{layer}: {text}"
+        );
+
+        exits("100");
+        let (code, text, verdict, _) = gate(&fixture, layer);
+        assert_eq!(
+            (code, verdict.as_str()),
+            (Some(1), "fail"),
+            "{layer}: {text}"
+        );
+        assert!(!text.contains("exempt"), "{layer}: {text}");
+    }
+}
+
+#[test]
+fn snapshot_and_compile_fail_presence_records_are_validated_and_expire() {
+    for (layer, default_test) in [
+        ("snapshot", "snapshot_frame_golden"),
+        ("compile-fail", "compile_fail_ui"),
+    ] {
+        let malformed = fixture(&format!("part-{layer}"), &[], None);
+        excuse(&malformed, layer, "src/**", "2099-01-01");
+        for command in ["check", "gate"] {
+            let (code, text) = run_tops(&malformed, command);
+            assert_eq!(code, Some(2), "{layer} {command}: {text}");
+            assert!(
+                text.contains(&format!(
+                    "exemptions: the {layer} record for path \"src/**\""
+                )),
+                "{layer} {command}: {text}"
+            );
+        }
+        let expired = fixture(
+            &format!("expired-{layer}"),
+            &[],
+            Some(&junit(&[("property_ok", true), (default_test, true)])),
+        );
+        enable_test_layer(&expired, layer, Coverage::On);
+        excuse(&expired, layer, "**", "2020-01-01");
+        let (code, text, _, _) = gate(&expired, layer);
+        assert_eq!(code, Some(1), "{layer}: {text}");
+        let problems = problems(&expired);
+        assert!(
+            problems.iter().any(|p| p.contains("expired on 2020-01-01")),
+            "{layer}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_2_0_0_instance_without_the_new_gates_is_valid_with_default_filters() {
+    let fixture = fixture(
+        "compat200",
+        &[],
+        Some(&junit(&[("property_ok", true), ("snapshot_golden", true)])),
+    );
+    edit(&fixture, |doc| {
+        if let Some(gates) = doc.get_mut("gates").and_then(Value::as_object_mut) {
+            gates.remove("snapshot");
+            gates.remove("compile_fail");
+        }
+        let version = doc.pointer_mut("/protocol/version").expect("a version");
+        *version = json!("2.0.0");
+    });
+    enable_test_layer(&fixture, "snapshot", Coverage::On);
+    let (code, text) = run_tops(&fixture, "check");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("matches rust-tops 2.0.0"), "{text}");
+    let (code, text, verdict, _) = gate(&fixture, "snapshot");
+    assert_eq!((code, verdict.as_str()), (Some(0), "pass"), "{text}");
 }
 
 #[test]
@@ -577,7 +864,7 @@ fn a_1_5_0_instance_is_rejected_by_the_protocol_2_0_0_loader() {
         let (code, text) = run_tops(&fixture, command);
         assert_eq!(code, Some(2), "{command}: {text}");
         assert!(
-            text.contains("rust-tops.yaml is protocol 1.5.0; cargo-tops 0.12.0 implements 2.0.0. Run cargo tops migrate --path "),
+            text.contains("rust-tops.yaml is protocol 1.5.0; cargo-tops 0.12.0 implements 2.1.0. Run cargo tops migrate --path "),
             "{command}: {text}"
         );
         assert!(!text.contains("does not match schema"), "{command}: {text}");
@@ -611,6 +898,12 @@ fn a_test_filter_outside_the_name_characters_is_refused_with_exit_2() {
         ("property", "\\"),
         ("property", ""),
         ("acceptance", "x::"),
+        ("snapshot", "snap::x"),
+        ("snapshot", "a-b"),
+        ("snapshot", ""),
+        ("compile_fail", "cf::x"),
+        ("compile_fail", "a b"),
+        ("compile_fail", ""),
     ] {
         set_filter(&fixture, layer, filter);
         for command in ["check", "gate"] {

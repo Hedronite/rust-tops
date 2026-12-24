@@ -1,9 +1,9 @@
 //! Evidence that a credited layer's tests ran: the credited run's nextest
 //! JUnit report.
 //!
-//! `property` and `acceptance` may take another layer's run (see
-//! [`crate::credit`]). That run passes for them only if its JUnit report
-//! holds a test whose name matches the layer's `test_filter` (see [`matches`])
+//! `property`, `acceptance`, `snapshot` and `compile-fail` may take another
+//! layer's run (see [`crate::credit`]). That run passes for them only if its
+//! JUnit report holds a test whose name matches the layer's `test_filter` (see [`matches`])
 //! and that test passed. This module reads that one file, from where nextest
 //! writes it: the workspace root `cargo metadata` names, nextest's
 //! `[store] dir` (default `target/nextest`), the profile, then the
@@ -201,7 +201,8 @@ pub(crate) fn credit(
     };
     Err(format!(
         "the credited run's report {shown} holds no passed test whose name has a `::` segment \
-         starting with `{filter}` {why}; add one, or set gates.{layer}.test_filter"
+         starting with `{filter}` {why}; add one, or set gates.{}.test_filter",
+        crate::config::gate_key(layer)
     ))
 }
 

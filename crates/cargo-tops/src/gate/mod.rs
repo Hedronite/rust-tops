@@ -203,6 +203,8 @@ mod tests {
                 base_ref: None,
                 property: None,
                 acceptance: None,
+                snapshot: None,
+                compile_fail: None,
             },
             density: serde_json::json!({}),
             performance: None,

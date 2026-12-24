@@ -4,9 +4,9 @@
 //! a layer and [`recorded_outcome`] after the source layer has finished.
 //! A missing or failed coverage run is not a pass. A coverage command that
 //! lacks `--workspace`, `--all-features`, or the nextest profile grants no
-//! credit, and `unit`, `integration`, `property`, and `acceptance` run
-//! themselves. `property` and `acceptance` also need evidence from the run
-//! ([`crate::evidence`]).
+//! credit, and `unit`, `integration`, `property`, `acceptance`, `snapshot`
+//! and `compile-fail` run themselves. The last four also need evidence from
+//! the run ([`crate::evidence`]).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 /// Nextest profile a coverage command must pass for credit.
@@ -69,7 +69,7 @@ fn takes_coverage(query: &Query<'_>) -> bool {
         && coverage_grants_credit(query.coverage_argv)
         && matches!(
             query.layer,
-            "unit" | "integration" | "property" | "acceptance"
+            "unit" | "integration" | "property" | "acceptance" | "snapshot" | "compile-fail"
         )
 }
 
@@ -167,15 +167,22 @@ mod tests {
     }
 
     #[test]
-    fn a_qualifying_coverage_run_is_the_outcome_of_the_three() {
+    fn a_qualifying_coverage_run_is_the_outcome_of_the_selecting_layers() {
         let coverage = qualifying();
         let unit_argv = unit();
         let property_argv = property();
-        for layer in ["unit", "integration", "property"] {
-            let integration_argv = if layer == "property" {
-                &property_argv
-            } else {
+        for layer in [
+            "unit",
+            "integration",
+            "property",
+            "acceptance",
+            "snapshot",
+            "compile-fail",
+        ] {
+            let integration_argv = if layer == "unit" || layer == "integration" {
                 &unit_argv
+            } else {
+                &property_argv
             };
             let mut q = query(layer, &coverage, InRange::Yes, &unit_argv, integration_argv);
             assert!(!runs_itself(&q), "{layer}");
@@ -214,7 +221,14 @@ mod tests {
         for flag in ["--workspace", "--all-features", "--profile"] {
             let coverage = without(&full, flag);
             assert!(!coverage_grants_credit(&coverage), "{flag}");
-            for layer in ["unit", "integration", "property"] {
+            for layer in [
+                "unit",
+                "integration",
+                "property",
+                "acceptance",
+                "snapshot",
+                "compile-fail",
+            ] {
                 let q = query(layer, &coverage, InRange::Yes, &unit_argv, &unit_argv);
                 assert!(runs_itself(&q), "{layer} missing {flag}");
                 assert_eq!(recorded_outcome(&q), None);
@@ -256,5 +270,9 @@ mod tests {
         assert!(runs_itself(&different));
         let property_q = query("property", &coverage, InRange::No, &unit_argv, &unit_argv);
         assert!(runs_itself(&property_q));
+        for layer in ["acceptance", "snapshot", "compile-fail"] {
+            let q = query(layer, &coverage, InRange::No, &unit_argv, &unit_argv);
+            assert!(runs_itself(&q), "{layer}");
+        }
     }
 }

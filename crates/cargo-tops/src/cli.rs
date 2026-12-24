@@ -267,7 +267,7 @@ A toolchain the host lacks is reported, not installed."
         after_help = "Exit codes:\n  0  baseline written or checked\n  1  refused under advisory, score rose, coverage dropped, unexcused regression, or invalid ledger\n  2  config invalid, missing gate report, or usage error"
     )]
     Baseline(BaselineArgs),
-    /// Migrate 1.x rust-tops.yaml instances to Protocol 2.0.0
+    /// Migrate 1.x rust-tops.yaml instances to Protocol 2.1.0
     #[command(
         after_help = "Exit codes:\n  0  all instances migrated or already current\n  \
 1  --plan/--dry-run: an instance cannot be migrated; --check: an instance needs migration\n  \
@@ -299,7 +299,7 @@ pub(crate) struct MigrateArgs {
     /// Print a unified diff per changed file and write nothing
     #[arg(long, conflicts_with_all = ["plan", "check"])]
     dry_run: bool,
-    /// Exit 0 only when every instance is already valid 2.0.0
+    /// Exit 0 only when every instance is already valid 2.0.0 or 2.1.0
     #[arg(long, conflicts_with_all = ["plan", "dry_run"])]
     check: bool,
 }

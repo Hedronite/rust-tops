@@ -202,6 +202,16 @@
       "reader": "crates/cargo-tops/src/config.rs",
       "via": "gate"
     },
+    "/gates/snapshot/test_filter": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
+    "/gates/compile_fail/test_filter": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
     "/gates/fuzz/engine": {
       "class": "declarative"
     },

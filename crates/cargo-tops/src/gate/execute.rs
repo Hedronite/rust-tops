@@ -833,9 +833,10 @@ impl<'p, 'a> Runner<'p, 'a> {
         }
     }
 
-    /// The run `layer` takes from `from`. `property` and `acceptance` pass
-    /// only when that run also wrote a JUnit report holding a passed test
-    /// they select by name; the report is read, never produced (HN-P3).
+    /// The run `layer` takes from `from`. `property`, `acceptance`,
+    /// `snapshot` and `compile-fail` pass only when that run also wrote a
+    /// JUnit report holding a passed test they select by name; the report is
+    /// read, never produced (HN-P3).
     fn credited(&mut self, layer: &str, from: &str) -> Run {
         let mut run = self.plan.tests.take(layer, from, &self.done.runs);
         let Some(filter) = self.plan.filters.for_layer(layer) else {

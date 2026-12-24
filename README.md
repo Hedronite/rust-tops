@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://crates.io/crates/cargo-tops"><img alt="crates.io: cargo-tops" src="https://img.shields.io/crates/v/cargo-tops?style=flat-square&label=crates.io&labelColor=1A1A1A&color=B06038" /></a>
   <a href="https://github.com/Hedronite/rust-tops/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Hedronite/rust-tops?style=flat-square&label=release&labelColor=1A1A1A&color=C9A227" /></a>
-  <a href="PROTOCOL.md"><img alt="Protocol 2.0.0" src="https://img.shields.io/badge/protocol-2.0.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
+  <a href="PROTOCOL.md"><img alt="Protocol 2.1.0" src="https://img.shields.io/badge/protocol-2.1.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="spec/README.md"><img alt="Lean 4.34.0" src="https://img.shields.io/badge/lean-4.34.0-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="#pins"><img alt="MSRV 1.99.1" src="https://img.shields.io/badge/msrv-1.99.1-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="LICENSE"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
@@ -103,7 +103,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Path | What it covers |
 | --- | --- |
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference (`init`, `adopt`, `doctor`, `baseline`, `lock`), exemptions, drop-ins, Nix overlay, and skill modes |
-| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 2.0.0 specification |
+| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 2.1.0 specification |
 | [`POLICIES.md`](POLICIES.md) | CI floor and operational rules |
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
@@ -117,14 +117,14 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 
 | Plane | Pin | Details |
 | --- | --- | --- |
-| Protocol | 2.0.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
+| Protocol | 2.1.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
 | Package | 0.12.0 | [`Cargo.toml`](Cargo.toml), [`v0.12.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.12.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
 
 <details>
-<summary>Schema enforcement map (28 of 78 keys judged — 35.9%)</summary>
+<summary>Schema enforcement map (30 of 80 keys judged — 37.5%)</summary>
 
 Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcement.json`](schema/enforcement.json) as **judged** (read by `check`/`gate`) or **declarative**, verified in CI by `xtask docs`:
 
@@ -140,6 +140,7 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `exemptions` | 6 | 4 | 2 |
 | `gates` | 1 | 1 | 0 |
 | `gates.acceptance` | 1 | 1 | 0 |
+| `gates.compile_fail` | 1 | 1 | 0 |
 | `gates.coverage` | 7 | 5 | 2 |
 | `gates.crap` | 4 | 1 | 3 |
 | `gates.formal` | 2 | 0 | 2 |
@@ -148,13 +149,14 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `gates.mutation` | 6 | 2 | 4 |
 | `gates.performance` | 4 | 0 | 4 |
 | `gates.property` | 5 | 1 | 4 |
+| `gates.snapshot` | 1 | 1 | 0 |
 | `gates.unit` | 3 | 0 | 3 |
 | `layers` | 5 | 3 | 2 |
 | `performance` | 2 | 0 | 2 |
 | `protocol` | 4 | 2 | 2 |
-| **All** | **78** | **28** | **50** |
+| **All** | **80** | **30** | **50** |
 
-28 of 78 schema keys are judged (35.9%).
+30 of 80 schema keys are judged (37.5%).
 <!-- enforcement:end -->
 
 </details>

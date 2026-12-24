@@ -7,10 +7,10 @@
 //! fails CI (§19). A coverage exemption is per file; its `symbol`, if any,
 //! is not read.
 //!
-//! In an instance that declares protocol 1.6.0 or later, a `property` or
-//! `acceptance` record is about a test that is not there, so it names the
-//! whole crate: its `path` is `.` or `**` and it has no `symbol`. See
-//! [`Excuse`] and [`presence_records`].
+//! In an instance that declares protocol 1.6.0 or later, a `property`,
+//! `acceptance`, `snapshot` or `compile-fail` record is about a test that is
+//! not there, so it names the whole crate: its `path` is `.` or `**` and it
+//! has no `symbol`. See [`Excuse`] and [`presence_records`].
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,11 +89,14 @@ pub(crate) fn for_layer(exemptions: Option<&Value>, layer: &str) -> Vec<Exemptio
 
 /// The layers that pass on a test their filter selects. A record for one
 /// excuses the absence of such a test, and nothing else.
-pub(crate) const PRESENCE_LAYERS: [&str; 2] = ["property", "acceptance"];
+pub(crate) const PRESENCE_LAYERS: [&str; 4] =
+    ["property", "acceptance", "snapshot", "compile-fail"];
 
 /// The protocols whose instances read presence records as the rules above
 /// say: the version that added them and its additive successors.
-const PRESENCE_PROTOCOLS: [&str; 6] = ["1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "2.0.0"];
+const PRESENCE_PROTOCOLS: [&str; 7] = [
+    "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "2.0.0", "2.1.0",
+];
 
 /// `exemptions` as [`excuses`] and [`presence_problems`] may read them for an
 /// instance that declares `protocol`: all of them for 1.6.0 and later
@@ -282,7 +285,9 @@ mod tests {
     #[test]
     fn only_a_1_6_0_or_later_instance_has_presence_records() {
         let records = json!([presence("property", "src/**", "2030-01-01")]);
-        for version in ["1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "2.0.0"] {
+        for version in [
+            "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "2.0.0", "2.1.0",
+        ] {
             assert_eq!(
                 presence_records(version, Some(&records)),
                 Some(&records),
@@ -302,6 +307,8 @@ mod tests {
             presence("property", "**", "2027-01-01"),
             presence("property", ".", "2029-01-01"),
             presence("acceptance", ".", "2030-01-01"),
+            presence("snapshot", ".", "2030-01-01"),
+            presence("compile-fail", "**", "2030-01-01"),
             presence("unit", "**", "2030-01-01"),
         ]);
         let found = excuses(Some(&records), "2026-12-31");
@@ -310,6 +317,8 @@ mod tests {
             [
                 "the property exemption (path **, owner o, expires 2027-01-01): no test yet",
                 "the acceptance exemption (path ., owner o, expires 2030-01-01): no test yet",
+                "the snapshot exemption (path ., owner o, expires 2030-01-01): no test yet",
+                "the compile-fail exemption (path **, owner o, expires 2030-01-01): no test yet",
             ]
         );
         // On its expiry day a record excuses nothing, and the next live one does.

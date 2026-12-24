@@ -155,11 +155,14 @@ const TOOL_LAYERS: &[(&str, &[&[&str]])] = &[
     ("formal-kani", &[&["cargo", "kani", "--workspace"]]),
 ];
 
-/// The name prefixes `property` and `acceptance` select tests by.
+/// The name prefixes `property`, `acceptance`, `snapshot` and `compile-fail`
+/// select tests by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Filters {
     pub(crate) property: String,
     pub(crate) acceptance: String,
+    pub(crate) snapshot: String,
+    pub(crate) compile_fail: String,
 }
 
 impl Default for Filters {
@@ -167,6 +170,8 @@ impl Default for Filters {
         Self {
             property: "property".to_string(),
             acceptance: "acceptance".to_string(),
+            snapshot: "snapshot".to_string(),
+            compile_fail: "compile_fail".to_string(),
         }
     }
 }
@@ -176,14 +181,18 @@ impl Filters {
         Self {
             property: gates.test_filter("property"),
             acceptance: gates.test_filter("acceptance"),
+            snapshot: gates.test_filter("snapshot"),
+            compile_fail: gates.test_filter("compile-fail"),
         }
     }
 
-    /// The prefix of `layer`, for the two layers that select by name.
+    /// The prefix of `layer`, for the layers that select tests by name.
     pub(crate) fn for_layer(&self, layer: &str) -> Option<&str> {
         match layer {
             "property" => Some(&self.property),
             "acceptance" => Some(&self.acceptance),
+            "snapshot" => Some(&self.snapshot),
+            "compile-fail" => Some(&self.compile_fail),
             _ => None,
         }
     }
@@ -248,7 +257,7 @@ fn tool_plan(
     match id {
         "coverage" => Some(Plan::Chains(vec![steps::coverage_steps(report)])),
         "static-lint" => Some(Plan::Chains(static_lint_chains(dir, cfg, report))),
-        "property" | "acceptance" => filters
+        "property" | "acceptance" | "snapshot" | "compile-fail" => filters
             .for_layer(id)
             .map(|filter| Plan::Chains(vec![selected_tests(filter)])),
         _ => TOOL_LAYERS
@@ -336,14 +345,15 @@ pub(crate) struct GatePlan<'a> {
     /// The base the mutation or patch diff starts from.
     pub(crate) base: Base,
     pub(crate) tests: TestCommands,
-    /// The name prefixes of `property` and `acceptance`.
+    /// The name prefixes of `property`, `acceptance`, `snapshot` and
+    /// `compile-fail`.
     pub(crate) filters: Filters,
     /// The pinned tools each running layer needs, asked before the layer's
     /// commands run. A layer with none is absent.
     pub(crate) pins: LayerPins,
     /// What to say about keys of the lock that nothing will check.
     pub(crate) pin_warnings: Vec<String>,
-    /// The live records that excuse `property` or `acceptance` a missing test.
+    /// The live records that excuse a selecting layer a missing test.
     pub(crate) excuses: Vec<Excuse>,
     pub(crate) units: Vec<Unit<'a>>,
 }
@@ -683,6 +693,8 @@ mod tests {
                 base_ref: None,
                 property: None,
                 acceptance: None,
+                snapshot: None,
+                compile_fail: None,
             },
             density: serde_json::json!({}),
             performance: None,
@@ -764,12 +776,14 @@ mod tests {
     #[test]
     #[expect(
         clippy::too_many_lines,
-        reason = "property and acceptance filters share one plan assertion table"
+        reason = "selecting layer filters share one plan assertion table"
     )]
     fn the_selecting_layers_run_only_tests_with_a_name_prefix() {
         let filters = Filters {
             property: "prop_".to_string(),
             acceptance: "journey_9".to_string(),
+            snapshot: "snap_".to_string(),
+            compile_fail: "cf_".to_string(),
         };
         let shared = ["cargo", "nextest", "run", "--workspace", "--all-features"]
             .into_iter()
@@ -777,6 +791,8 @@ mod tests {
         for (id, expr) in [
             ("property", "test(/(^|::)prop_/)"),
             ("acceptance", "test(/(^|::)journey_9/)"),
+            ("snapshot", "test(/(^|::)snap_/)"),
+            ("compile-fail", "test(/(^|::)cf_/)"),
         ] {
             let Some(Plan::Chains(chains)) = plan_for(
                 &layer(id),
@@ -810,6 +826,8 @@ mod tests {
                         base_ref: None,
                         property: None,
                         acceptance: None,
+                        snapshot: None,
+                        compile_fail: None,
                     },
                     density: serde_json::json!({}),
                     performance: None,
@@ -833,10 +851,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_selecting_layers_have_a_filter() {
+    fn only_the_four_selecting_layers_have_a_filter() {
         let filters = Filters::default();
         assert_eq!(filters.for_layer("property"), Some("property"));
         assert_eq!(filters.for_layer("acceptance"), Some("acceptance"));
+        assert_eq!(filters.for_layer("snapshot"), Some("snapshot"));
+        assert_eq!(filters.for_layer("compile-fail"), Some("compile_fail"));
         assert_eq!(filters.for_layer("unit"), None);
         assert_eq!(filters.for_layer("integration"), None);
     }

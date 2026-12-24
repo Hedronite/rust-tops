@@ -32,6 +32,8 @@ density:
 enforce: "ratchet"
 exemptions: []
 gates:
+  compile_fail:
+    test_filter: "compile_fail"
   coverage:
     branch_min_pct: null
     exclude_globs:
@@ -86,6 +88,8 @@ gates:
       - "parser-codec"
       - "library-core"
       - "unsafe-kernel"
+  snapshot:
+    test_filter: "snapshot"
   unit:
     allow_ignored: false
     must_pass: true
@@ -211,4 +215,4 @@ protocol:
   adopted: "2026-09-24"
   id: "rust-tops"
   spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.12.0/PROTOCOL.md"
-  version: "2.0.0"
+  version: "2.1.0"
