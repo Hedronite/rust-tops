@@ -246,7 +246,7 @@ fn migrates_kit_fixture_preserving_ratchets_and_exemptions() {
     assert_eq!(
         doc.pointer("/protocol/spec_uri"),
         Some(&json!(
-            "https://github.com/Hedronite/rust-tops/blob/v0.11.0/PROTOCOL.md"
+            "https://github.com/Hedronite/rust-tops/blob/v0.12.0/PROTOCOL.md"
         )),
         "spec_uri"
     );
@@ -763,7 +763,7 @@ fn rewrites_only_kit_blob_spec_uris_and_strips_legacy_from_two_point_zero() {
     assert_eq!(
         doc.pointer("/protocol/spec_uri"),
         Some(&json!(
-            "https://github.com/Hedronite/rust-tops/blob/v0.11.0/PROTOCOL.md"
+            "https://github.com/Hedronite/rust-tops/blob/v0.12.0/PROTOCOL.md"
         )),
         "kit blob URI rewritten to current kit tag"
     );

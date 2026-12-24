@@ -1337,7 +1337,7 @@ fn x3_1_7_instance_is_rejected_by_the_protocol_2_0_0_loader() {
     let (out, text) = run_gate(&fixture, &["--only".into(), "laws".into()]);
     assert_eq!(out.status.code(), Some(2), "{text}");
     assert!(
-        text.contains("rust-tops.yaml is protocol 1.7.0; cargo-tops 0.11.0 implements 2.0.0. Run cargo tops migrate --path "),
+        text.contains("rust-tops.yaml is protocol 1.7.0; cargo-tops 0.12.0 implements 2.0.0. Run cargo tops migrate --path "),
         "{text}"
     );
 }
