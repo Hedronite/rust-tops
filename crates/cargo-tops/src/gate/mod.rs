@@ -185,6 +185,7 @@ mod tests {
             crate_: config::Crate {
                 name: "demo".into(),
                 class: "library-core".into(),
+                hot_paths: Vec::new(),
             },
             layers: Vec::new(),
             gates: config::Gates {

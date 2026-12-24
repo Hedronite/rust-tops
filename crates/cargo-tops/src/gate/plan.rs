@@ -938,6 +938,7 @@ mod tests {
             crate_: crate::config::Crate {
                 name: "x".into(),
                 class: "library-core".into(),
+                hot_paths: Vec::new(),
             },
             layers: Vec::new(),
             gates: crate::config::Gates {
@@ -1073,6 +1074,7 @@ mod tests {
                     crate_: crate::config::Crate {
                         name: "x".into(),
                         class: "library-core".into(),
+                        hot_paths: Vec::new(),
                     },
                     layers: Vec::new(),
                     gates: crate::config::Gates {

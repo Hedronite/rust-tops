@@ -124,7 +124,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
 
 <details>
-<summary>Schema enforcement map (33 of 80 keys judged — 41.3%)</summary>
+<summary>Schema enforcement map (34 of 80 keys judged — 42.5%)</summary>
 
 Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcement.json`](schema/enforcement.json) as **judged** (read by `check`/`gate`) or **declarative**, verified in CI by `xtask docs`:
 
@@ -134,7 +134,7 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `advisory` | 2 | 2 | 0 |
 | `agent` | 5 | 0 | 5 |
 | `baseline` | 1 | 1 | 0 |
-| `crate` | 6 | 2 | 4 |
+| `crate` | 6 | 3 | 3 |
 | `density` | 5 | 0 | 5 |
 | `enforce` | 1 | 1 | 0 |
 | `exemptions` | 6 | 4 | 2 |
@@ -154,9 +154,9 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 | `layers` | 5 | 3 | 2 |
 | `performance` | 2 | 0 | 2 |
 | `protocol` | 4 | 2 | 2 |
-| **All** | **80** | **33** | **47** |
+| **All** | **80** | **34** | **46** |
 
-33 of 80 schema keys are judged (41.3%).
+34 of 80 schema keys are judged (42.5%).
 <!-- enforcement:end -->
 
 </details>
@@ -175,6 +175,7 @@ The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 30 single-cheat f
 - **Orchestrator, not a test runner:** `cargo-tops` invokes existing Cargo tools; it does not vendor them.
 - **Verdict proofs, not crate proofs:** Lean proves the verdict rules and law tables; Rust code reads repository facts (`spec/README.md`).
 - **Tier 0–1 by default:** `cargo tops gate` runs through tier 1 unless `--max-tier` raises it. Tier 3–4 runners are wired and fail closed: `miri` (`cargo +<nightly> miri test --lib --workspace --all-features` after a `cargo +<nightly> miri --version` preflight), `fuzz` (dated-nightly `cargo +<nightly> fuzz run <target> -- -max_total_time=<n>` for sorted targets, libFuzzer only), `formal-kani` (`cargo kani --workspace --unwind <n>` with a `#[kani::proof]` harness preflight), and Linux-only `bench-callgrind` (`valgrind --version` then `cargo bench --workspace --bench hot`; non-Linux/missing Valgrind exits 3, never falls back). `bench-criterion` stays tier-5 local-only; `concurrency` (loom), `sanitizer`, and `density-audit` are not yet wired. `[notes] nightly` (`^nightly-\d{4}-\d{2}-\d{2}$`) is validated whenever `miri` or `fuzz` is enabled in range.
+- **`hot_paths` resolved, not just carried:** `cargo tops check` and the `gate` preflight both resolve every `crate.hot_paths` entry against production Rust functions (file-qualified, module-qualified, `Type::method` and trait defaults); unknown, ambiguous, duplicate, test-only/`#[cfg(kani)]`, symlinked, excluded or unparseable entries exit 2 before any gate command. `hot_paths: []` passes cleanly.
 - **Deep nightly CI:** `.github/workflows/deep-nightly.yml` runs `--max-tier 4` on `examples/parser-codec` plus the class-keyword `fuzz-smoke`, `miri`, `kani`, and `callgrind-hot` jobs on Ubuntu x86_64.
 - **25 of 53 laws wired:** The other 28 laws report `not-evaluated` until source readers land.
 - **8 CLI classes:** `binary-service`, `concurrency-runtime`, and `proc-macro` exist in the schema without CLI profiles yet.
