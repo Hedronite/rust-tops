@@ -57,6 +57,22 @@ Where more than one applies, 2 wins over 3, and 3 over 1. Each finding has a fix
 
 Both commands read only the embedded metadata (`laws/H-NN.toml`), profile `required_laws` and law table; they work offline with no `rust-tops.yaml`, git repository, network or Lean installation. The metadata files own `id`, `name`, `severity`, `reader`, `rationale` and `fix`; class membership lives only in `profiles/*.yaml` `required_laws`, so `required_by` is derived at run time.
 
+#### Migrate 1.x instances
+
+`cargo tops migrate [--path DIR] [--plan | --dry-run | --check]` rewrites `1.x` `rust-tops.yaml` instances to canonical Protocol 2.0.0 YAML. At a Cargo workspace root (`cargo metadata --no-deps` succeeds and `workspace_root` is `DIR`) it migrates the root `rust-tops.yaml` and every workspace member's `rust-tops.yaml` (sorted, deduped); at any other directory it migrates only `DIR/rust-tops.yaml`. `--plan`, `--dry-run`, and `--check` are mutually exclusive and write nothing.
+
+The deterministic transforms bump `protocol.version` to `2.0.0`; rewrite `protocol.spec_uri` only when it matches `.../blob/v*/PROTOCOL.md` to the current kit tag, preserving custom or relative URIs and `protocol.adopted`; default an omitted `enforce` to `ratchet` while keeping an existing `hard`/`ratchet`/`advisory`; map legacy `gates.crap` thresholds in order `threshold_agent`, `threshold_production`, `threshold_human` (warning when it takes `threshold_human` or sees conflicting legacy values) to `gates.crap.threshold` and drop the legacy keys plus `fail_on` and `tool`; move `gates.crap.baseline` to top-level `baseline` when absent (keeping top-level with a warning on duplicate); and drop `goals`, `layers[].runner`, and generated `gates.lint.{library_only, avoid_breaking_exported_api}`. Custom floors, `patch_line_min_pct`, `hot_paths`, exemptions, `advisory`, `baseline`, layer settings, and `performance.release_profile` are preserved.
+
+Every transformed document is validated against the 2.0.0 schema before any write. An unknown key aborts the entire run naming `file: /pointer` and writes zero files. Symlinks and directory targets are refused. Changed files are written atomically with their permission bits preserved; already-current files stay byte-for-byte untouched. UTF-8 BOM and CRLF input is parsed and emitted as canonical LF YAML; a second migration is a byte-for-byte no-op.
+
+`--plan` prints planned transforms and warnings per file, `--dry-run` prints a unified diff per changed file (or `unchanged`), and `--check` exits `0` only when every discovered instance is already valid `2.0.0`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | all instances migrated or already current; `--plan`/`--dry-run`/`--check` with nothing to migrate |
+| 1 | `--plan`/`--dry-run` on an unmigratable instance (schema or unknown key); `--check` when an instance needs migration (named on stdout) |
+| 2 | usage, missing directory or instance, IO/parse error, symlink/directory target, or schema/unknown-key error under `--check` or write mode; nothing is written |
+
 #### Adopt a workspace
 
 `cargo tops adopt` takes a Cargo workspace to one `rust-tops.yaml` per member, with the shared files written once at the root. Run it at the workspace root of a git repository. It takes two steps, because the `lock_honesty` law refuses a lock that git does not track at `HEAD`, and `adopt` never commits.

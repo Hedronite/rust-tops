@@ -345,7 +345,7 @@ fn parse_yaml(raw: &str) -> Result<Value, String> {
     .map_err(|err| err.to_string())
 }
 
-fn emit_yaml(value: &Value) -> String {
+pub(crate) fn emit_yaml(value: &Value) -> String {
     let mut out = String::new();
     match value {
         Value::Object(map) => write_map(&mut out, map, 0),

@@ -24,6 +24,7 @@ mod init_meta;
 mod laws;
 mod lint_ratchet;
 mod lock;
+mod migrate;
 mod mutation;
 mod patch_coverage;
 mod profile_data;
@@ -153,6 +154,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
         ProjectCommand::Lock(args) => lock::command(&args.path, &args.action()),
         ProjectCommand::Doctor(args) => Ok(doctor::command(args.request(), args.format())),
         ProjectCommand::Baseline(args) => baseline_cmd(&args),
+        ProjectCommand::Migrate(args) => migrate::command(&args.path, args.mode()),
         ProjectCommand::CrapBaseline { path } => crap_baseline_cmd(&path),
         ProjectCommand::GateArtifacts { path } => gate_artifacts(&path),
     }

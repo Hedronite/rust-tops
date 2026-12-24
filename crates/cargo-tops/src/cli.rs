@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
-use crate::{adopt, baseline, doctor, lock};
+use crate::{adopt, baseline, doctor, lock, migrate};
 
 #[derive(Parser)]
 #[command(
@@ -267,6 +267,13 @@ A toolchain the host lacks is reported, not installed."
         after_help = "Exit codes:\n  0  baseline written or checked\n  1  refused under advisory, score rose, coverage dropped, unexcused regression, or invalid ledger\n  2  config invalid, missing gate report, or usage error"
     )]
     Baseline(BaselineArgs),
+    /// Migrate 1.x rust-tops.yaml instances to Protocol 2.0.0
+    #[command(
+        after_help = "Exit codes:\n  0  all instances migrated or already current\n  \
+1  --plan/--dry-run: an instance cannot be migrated; --check: an instance needs migration\n  \
+2  usage, IO, parse, unknown-key (--check/write), or refused target error; nothing is written"
+    )]
+    Migrate(MigrateArgs),
     /// Compatibility alias for legacy v1 CRAP baselines (use `cargo tops baseline`)
     CrapBaseline {
         #[arg(long, default_value = ".")]
@@ -278,6 +285,37 @@ A toolchain the host lacks is reported, not installed."
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
+}
+
+/// The flags of `migrate`.
+#[derive(clap::Args)]
+pub(crate) struct MigrateArgs {
+    /// Directory to migrate (default: cwd)
+    #[arg(long, default_value = ".")]
+    pub(crate) path: PathBuf,
+    /// Print the planned transforms per file and write nothing
+    #[arg(long, conflicts_with_all = ["dry_run", "check"])]
+    plan: bool,
+    /// Print a unified diff per changed file and write nothing
+    #[arg(long, conflicts_with_all = ["plan", "check"])]
+    dry_run: bool,
+    /// Exit 0 only when every instance is already valid 2.0.0
+    #[arg(long, conflicts_with_all = ["plan", "dry_run"])]
+    check: bool,
+}
+
+impl MigrateArgs {
+    pub(crate) fn mode(&self) -> migrate::Mode {
+        if self.plan {
+            migrate::Mode::Plan
+        } else if self.dry_run {
+            migrate::Mode::DryRun
+        } else if self.check {
+            migrate::Mode::Check
+        } else {
+            migrate::Mode::Write
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -344,6 +382,24 @@ mod tests {
             unreachable!("expected gate command");
         };
         assert_eq!(only, ["crap", "coverage", "unit"]);
+    }
+
+    #[test]
+    fn migrate_flags_choose_one_mode_and_conflict() {
+        let parsed = Cli::try_parse_from(["cargo-tops", "migrate", "--plan", "--path", "x"])
+            .expect("parse migrate --plan");
+        let Commands::Project(ProjectCommand::Migrate(args)) = parsed.command else {
+            unreachable!("expected migrate command");
+        };
+        assert_eq!(args.mode(), migrate::Mode::Plan);
+        assert_eq!(args.path, PathBuf::from("x"));
+        for args in [
+            ["cargo-tops", "migrate", "--plan", "--dry-run"],
+            ["cargo-tops", "migrate", "--plan", "--check"],
+            ["cargo-tops", "migrate", "--dry-run", "--check"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
