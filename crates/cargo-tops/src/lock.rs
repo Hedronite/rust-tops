@@ -652,6 +652,16 @@ enum NightlyCheck {
     Printed,
 }
 
+/// Whether the config beside `dir` needs nightly at `tier` (true when absent).
+fn nightly_configured(dir: &Path, tier: u8) -> anyhow::Result<bool> {
+    if !dir.join("rust-tops.yaml").is_file() {
+        return Ok(true);
+    }
+    let cfg = crate::load_config(dir)?;
+    let needed = layers_in_range(&cfg, tier).any(|id| matches!(id, "miri" | "fuzz"));
+    Ok(needed)
+}
+
 /// Print the `--verify` line for `[notes] nightly` when Miri or fuzz is
 /// selected, or the config error naming it.
 fn nightly_for_verify(dir: &Path, max_tier: Option<u8>) -> anyhow::Result<NightlyCheck> {
@@ -661,12 +671,8 @@ fn nightly_for_verify(dir: &Path, max_tier: Option<u8>) -> anyhow::Result<Nightl
     if tier < 3 {
         return Ok(NightlyCheck::Empty);
     }
-    if dir.join("rust-tops.yaml").is_file() {
-        let cfg = crate::load_config(dir)?;
-        let needed = layers_in_range(&cfg, tier).any(|id| matches!(id, "miri" | "fuzz"));
-        if !needed {
-            return Ok(NightlyCheck::Empty);
-        }
+    if !nightly_configured(dir, tier)? {
+        return Ok(NightlyCheck::Empty);
     }
     let path = nearest_lock(dir).unwrap_or_else(|| dir.join(crate::TOOL_LOCK));
     let text =
