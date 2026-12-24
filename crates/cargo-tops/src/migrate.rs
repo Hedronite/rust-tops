@@ -1,4 +1,5 @@
-//! `cargo tops migrate`: exact, fail-closed 1.x to 2.0.0 instance migration.
+//! `cargo tops migrate`: exact, fail-closed 1.x to 2.1.0 instance migration.
+//! Valid 2.0.0 instances stay byte-for-byte untouched.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::BTreeSet;
@@ -14,7 +15,7 @@ use serde_json::Value;
 use crate::profile_data::emit_yaml;
 use crate::{facts, profiles, schema};
 
-const TARGET_VERSION: &str = "2.0.0";
+const TARGET_VERSION: &str = "2.1.0";
 const THRESHOLD_KEYS: [&str; 3] = ["threshold_agent", "threshold_production", "threshold_human"];
 const CRAP_DROP: [&str; 2] = ["fail_on", "tool"];
 const LINT_DROP: [&str; 2] = ["library_only", "avoid_breaking_exported_api"];
@@ -77,7 +78,10 @@ fn check_mode(plans: &[Plan]) -> Result<ExitCode> {
         }
         return Ok(ExitCode::from(1));
     }
-    println!("ok: {} rust-tops instance(s) are 2.0.0", plans.len());
+    println!(
+        "ok: {} rust-tops instance(s) are up to date (2.0.0 or 2.1.0)",
+        plans.len()
+    );
     Ok(ExitCode::SUCCESS)
 }
 

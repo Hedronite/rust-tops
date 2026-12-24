@@ -399,6 +399,28 @@
           },
           "additionalProperties": false
         },
+        "snapshot": {
+          "type": "object",
+          "properties": {
+            "test_filter": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_]+$",
+              "description": "A test counts for the snapshot layer when a :: separated segment of its nextest name starts with this text: letters, digits and underscore only. Default: snapshot. A credited run must hold a passed test that matches (PROTOCOL.md section 6.7)."
+            }
+          },
+          "additionalProperties": false
+        },
+        "compile_fail": {
+          "type": "object",
+          "properties": {
+            "test_filter": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_]+$",
+              "description": "A test counts for the compile-fail layer when a :: separated segment of its nextest name starts with this text: letters, digits and underscore only. Default: compile_fail. The YAML key uses an underscore while the layer id stays compile-fail. A credited run must hold a passed test that matches (PROTOCOL.md section 6.6)."
+            }
+          },
+          "additionalProperties": false
+        },
         "fuzz": {
           "type": "object",
           "properties": {

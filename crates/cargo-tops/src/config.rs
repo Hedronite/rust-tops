@@ -140,23 +140,42 @@ pub(crate) struct Gates {
     /// The `acceptance` gate, as [`Gates::property`].
     #[serde(default, skip_serializing)]
     pub acceptance: Option<serde_json::Value>,
+    /// The `snapshot` gate, as [`Gates::property`].
+    #[serde(default, skip_serializing)]
+    pub snapshot: Option<serde_json::Value>,
+    /// The `compile_fail` gate, as [`Gates::property`]. The YAML key uses an
+    /// underscore; the layer id stays `compile-fail`.
+    #[serde(default, skip_serializing)]
+    pub compile_fail: Option<serde_json::Value>,
+}
+
+/// The `gates` YAML key of `layer`; `compile-fail` is written `compile_fail`.
+pub(crate) fn gate_key(layer: &str) -> &str {
+    if layer == "compile-fail" {
+        "compile_fail"
+    } else {
+        layer
+    }
 }
 
 impl Gates {
-    /// The `test_filter` of `layer` (`property` or `acceptance`): the name
-    /// prefix a test must start a `::` segment with to count (PROTOCOL.md
-    /// §6, §9). It defaults to the layer's id.
+    /// The `test_filter` of `layer` (`property`, `acceptance`, `snapshot` or
+    /// `compile-fail`): the name prefix a test must start a `::` segment with
+    /// to count (PROTOCOL.md §6, §6.5.1, §6.6, §6.7, §9). It defaults to the
+    /// layer's id, or `compile_fail` for the `compile-fail` layer.
     pub(crate) fn test_filter(&self, layer: &str) -> String {
         let gate = match layer {
             "property" => &self.property,
             "acceptance" => &self.acceptance,
+            "snapshot" => &self.snapshot,
+            "compile-fail" => &self.compile_fail,
             _ => &None,
         };
         gate.as_ref()
             .and_then(|gate| gate.get("test_filter"))
             .and_then(serde_json::Value::as_str)
             .filter(|filter| !filter.is_empty())
-            .unwrap_or(layer)
+            .unwrap_or(gate_key(layer))
             .to_string()
     }
 }
@@ -260,16 +279,30 @@ mod tests {
         let none = gates(&json!({}));
         assert_eq!(none.test_filter("property"), "property");
         assert_eq!(none.test_filter("acceptance"), "acceptance");
+        assert_eq!(none.test_filter("snapshot"), "snapshot");
+        assert_eq!(none.test_filter("compile-fail"), "compile_fail");
         assert_eq!(none.test_filter("unit"), "unit");
-        let set = gates(
-            &json!({"property": {"test_filter": "prop_"}, "acceptance": {"test_filter": "acc_"}}),
-        );
+        let set = gates(&json!({
+            "property": {"test_filter": "prop_"},
+            "acceptance": {"test_filter": "acc_"},
+            "snapshot": {"test_filter": "snap_"},
+            "compile_fail": {"test_filter": "cf_"}
+        }));
         assert_eq!(set.test_filter("property"), "prop_");
         assert_eq!(set.test_filter("acceptance"), "acc_");
+        assert_eq!(set.test_filter("snapshot"), "snap_");
+        assert_eq!(set.test_filter("compile-fail"), "cf_");
         let empty = gates(&json!({"property": {"test_filter": ""}}));
         assert_eq!(empty.test_filter("property"), "property");
         let absent = gates(&json!({"property": {"framework": "proptest"}}));
         assert_eq!(absent.test_filter("property"), "property");
+    }
+
+    #[test]
+    fn gate_key_names_the_yaml_key_for_a_layer() {
+        assert_eq!(super::gate_key("compile-fail"), "compile_fail");
+        assert_eq!(super::gate_key("snapshot"), "snapshot");
+        assert_eq!(super::gate_key("property"), "property");
     }
 
     #[test]

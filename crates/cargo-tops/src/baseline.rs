@@ -1725,6 +1725,8 @@ mod tests {
                 base_ref: None,
                 property: None,
                 acceptance: None,
+                snapshot: None,
+                compile_fail: None,
             },
             density: json!({}),
             performance: None,

@@ -141,9 +141,12 @@ fn counted(listed: &[String], filter: &str) -> usize {
 }
 
 /// What `member`, of `class`, needs: nothing for a layer a listed test passes.
+/// Only `property` and `acceptance` have a structure `adopt` can propose a
+/// filter from; a `snapshot` or `compile-fail` absence is left to the adopter.
 pub(super) fn fixes(member: &Member, class: &str, listed: &[String]) -> Vec<Fix> {
     PRESENCE_LAYERS
         .into_iter()
+        .filter(|layer| matches!(*layer, "property" | "acceptance"))
         .filter(|layer| counted(listed, layer) == 0)
         .map(|layer| fix(member, class, layer, listed))
         .collect()
@@ -210,8 +213,9 @@ pub(super) fn line(member: &str, fix: &Fix, terms: &Terms<'_>) -> String {
             prefix,
             counted,
         } => format!(
-            "{member}: no test matches `{layer}`; will write gates.{layer}.test_filter: {prefix} \
-             ({counted} test(s) match)"
+            "{member}: no test matches `{layer}`; will write gates.{}.test_filter: {prefix} \
+             ({counted} test(s) match)",
+            crate::config::gate_key(layer)
         ),
         Fix::Record { layer, reason } => format!(
             "{member}: no test would pass `{layer}`; will write an exemption (owner {}, expires {}): \
@@ -257,7 +261,7 @@ pub(super) fn render(yaml: &str, fixes: &[Fix], terms: &Terms<'_>) -> Result<Str
 /// `gates.<layer>.test_filter`, under the layer's key or a new one.
 fn with_filter(yaml: &str, layer: &str, prefix: &str) -> Result<String> {
     let filter = format!("    test_filter: {}\n", json!(prefix));
-    let key = format!("\n  {layer}:\n");
+    let key = format!("\n  {}:\n", crate::config::gate_key(layer));
     if yaml.contains(&key) {
         replace_once(yaml, &key, &format!("{key}{filter}"))
     } else {
