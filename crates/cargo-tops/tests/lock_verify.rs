@@ -1054,6 +1054,34 @@ fn nightly_status_names_missing_or_bare_at_tier_three() {
     );
 }
 
+#[test]
+fn nightly_is_skipped_when_fuzz_and_miri_are_disabled() {
+    let scratch = Scratch::new("nightly-off");
+    init(&scratch, "library-core");
+    let path = scratch.repo().join("rust-tops.yaml");
+    let text = fs::read_to_string(&path).expect("read config");
+    let text = text
+        .replace(
+            "    enabled: true\n    id: \"fuzz\"",
+            "    enabled: false\n    id: \"fuzz\"",
+        )
+        .replace(
+            "    enabled: true\n    id: \"miri\"",
+            "    enabled: false\n    id: \"miri\"",
+        );
+    fs::write(&path, text).expect("write config");
+    let lock = scratch.read_lock();
+    shim_all(&scratch, &pins_of(&lock));
+    let out = scratch.run(&["--verify", "--max-tier", "3"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
+    assert!(!text_of(&out).contains("nightly"), "{}", text_of(&out));
+    assert!(
+        !text_of(&out).contains("nothing pinned in [tools]"),
+        "{}",
+        text_of(&out)
+    );
+}
+
 fn text_of(out: &Output) -> String {
     text(out)
 }
