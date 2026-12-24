@@ -644,11 +644,19 @@ impl<'p, 'a> Runner<'p, 'a> {
 
     fn unit(&mut self, unit: &Unit<'a>) -> Result<(), Fault> {
         let layer = unit.layer;
+        if let Some(refusal) = &unit.refusal {
+            self.refused(layer, refusal.outcome, &refusal.note);
+            return Ok(());
+        }
         match &unit.what {
             What::Mutation(mutation) => self.mutation(layer, mutation),
             What::Chains(chains) => self.chains(layer, chains),
-            other => {
-                self.unit_note(layer, other);
+            What::Shared(from) => {
+                self.shared(layer, from);
+                Ok(())
+            }
+            What::NotRun => {
+                self.not_run(layer);
                 Ok(())
             }
         }
@@ -659,15 +667,6 @@ impl<'p, 'a> Runner<'p, 'a> {
             self.chain(layer, chain)?;
         }
         Ok(())
-    }
-
-    fn unit_note(&mut self, layer: &'a Layer, what: &What) {
-        match what {
-            What::Shared(from) => self.shared(layer, from),
-            What::NotRun => self.not_run(layer),
-            What::Refused { outcome, note } => self.refused(layer, *outcome, note),
-            What::Chains(_) | What::Mutation(_) => {}
-        }
     }
 
     /// Asks each pinned tool `layer` needs for its version, before any of the
@@ -1090,6 +1089,13 @@ pub(crate) fn finish(layer: &str, ran: &[String], outcome: Outcome) -> Run {
 /// What `cargo nextest` exits with when no test was selected.
 const NO_TESTS_RUN: i32 = 4;
 
+/// One step's outcome, exit code and failure note.
+struct StepCode {
+    outcome: Outcome,
+    code: Option<i32>,
+    note: Option<String>,
+}
+
 /// The run of `chain`, and the exit code of the last step, when it exited.
 fn run_chain_code(
     dir: &Path,
@@ -1111,17 +1117,22 @@ fn run_chain_code_with(
     sink: &mut Sink<'_>,
 ) -> Result<(Run, Option<i32>)> {
     let mut ran = Vec::new();
-    let mut last = (Outcome::Passed, None, None);
+    let mut last = StepCode {
+        outcome: Outcome::Passed,
+        code: None,
+        note: None,
+    };
     for step in chain {
         ran.push(step.display());
         last = run_step_code_with(dir, step, tmp, test_tmp, sink)?;
-        if !steps::chain_continues(last.0) {
-            break;
+        if steps::chain_continues(last.outcome) {
+            continue;
         }
+        break;
     }
-    let mut run = finish(layer, &ran, last.0);
-    run.note = last.2;
-    Ok((run, last.1))
+    let mut run = finish(layer, &ran, last.outcome);
+    run.note = last.note;
+    Ok((run, last.code))
 }
 
 fn pin_header(plan: &GatePlan<'_>, layer: &Layer) -> String {
@@ -1294,18 +1305,8 @@ pub(crate) fn run_step(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
 ) -> Result<Outcome> {
-    run_step_code(dir, step, tmp, test_tmp).map(|(outcome, _)| outcome)
-}
-
-fn run_step_code(
-    dir: &Path,
-    step: &Step,
-    tmp: Option<&Path>,
-    test_tmp: Option<&Path>,
-) -> Result<(Outcome, Option<i32>)> {
     let mut sink = Sink::Inherit;
-    run_step_code_with(dir, step, tmp, test_tmp, &mut sink)
-        .map(|(outcome, code, _)| (outcome, code))
+    run_step_code_with(dir, step, tmp, test_tmp, &mut sink).map(|end| end.outcome)
 }
 
 fn run_step_code_with(
@@ -1314,17 +1315,31 @@ fn run_step_code_with(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
     sink: &mut Sink<'_>,
-) -> Result<(Outcome, Option<i32>, Option<String>)> {
+) -> Result<StepCode> {
+    if step.hint.is_some() {
+        return probe_step(dir, step, tmp, test_tmp, sink);
+    }
     match unstarted(dir, step) {
         Some((outcome, Some(line))) => {
             say(sink, &line)?;
-            Ok((outcome, None, None))
+            Ok(StepCode {
+                outcome,
+                code: None,
+                note: None,
+            })
         }
-        Some((outcome, None)) => Ok((outcome, None, None)),
-        None if step.kind == Kind::Probe => probe_step(dir, step, tmp, test_tmp, sink),
+        Some((outcome, None)) => Ok(StepCode {
+            outcome,
+            code: None,
+            note: None,
+        }),
         None => {
             let (outcome, code) = ended_as(&spawn_with(dir, step, tmp, test_tmp, sink)?);
-            Ok((outcome, code, None))
+            Ok(StepCode {
+                outcome,
+                code,
+                note: None,
+            })
         }
     }
 }
@@ -1337,9 +1352,13 @@ fn probe_step(
     tmp: Option<&Path>,
     test_tmp: Option<&Path>,
     sink: &mut Sink<'_>,
-) -> Result<(Outcome, Option<i32>, Option<String>)> {
+) -> Result<StepCode> {
     let Some((program, args)) = step.program() else {
-        return Ok((Outcome::Failed, None, None));
+        return Ok(StepCode {
+            outcome: Outcome::Failed,
+            code: None,
+            note: None,
+        });
     };
     let mut command = Command::new(program);
     command
@@ -1351,11 +1370,13 @@ fn probe_step(
     step_env(&mut command, tmp, test_tmp);
     let output = match command.output() {
         Ok(output) => output,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let note = probe_note(step, "missing ", &format!("`{}` not found", step.display()));
-            return probe_said(sink, Outcome::ToolMissing, None, note);
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                let note = probe_note(step, "missing ", &format!("`{}` not found", step.display()));
+                return probe_said(sink, Outcome::ToolMissing, None, note);
+            }
+            return Err(err).with_context(|| format!("spawn: {}", step.display()));
         }
-        Err(err) => return Err(err).with_context(|| format!("spawn: {}", step.display())),
     };
     judge_probe(step, &output, sink)
 }
@@ -1366,7 +1387,7 @@ fn judge_probe(
     step: &Step,
     output: &std::process::Output,
     sink: &mut Sink<'_>,
-) -> Result<(Outcome, Option<i32>, Option<String>)> {
+) -> Result<StepCode> {
     let code = output.status.code();
     if !output.status.success() {
         let why = match code {
@@ -1377,12 +1398,20 @@ fn judge_probe(
         return probe_said(sink, Outcome::ToolMissing, code, note);
     }
     let Some(expect) = step.expect.as_deref() else {
-        return Ok((Outcome::Passed, code, None));
+        return Ok(StepCode {
+            outcome: Outcome::Passed,
+            code,
+            note: None,
+        });
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first = stdout.lines().next().unwrap_or_default().trim();
     if first.starts_with(expect) {
-        return Ok((Outcome::Passed, code, None));
+        return Ok(StepCode {
+            outcome: Outcome::Passed,
+            code,
+            note: None,
+        });
     }
     let why = format!(
         "`{}` printed {first:?}, expected a line starting with {expect:?}",
@@ -1398,9 +1427,13 @@ fn probe_said(
     outcome: Outcome,
     code: Option<i32>,
     note: String,
-) -> Result<(Outcome, Option<i32>, Option<String>)> {
+) -> Result<StepCode> {
     say(sink, &note)?;
-    Ok((outcome, code, Some(note)))
+    Ok(StepCode {
+        outcome,
+        code,
+        note: Some(note),
+    })
 }
 
 /// The failure note of a probe, with its install or setup hint.
@@ -1426,7 +1459,7 @@ fn unstarted(dir: &Path, step: &Step) -> Option<(Outcome, Option<String>)> {
         Kind::Tool => steps::check_tool(&step.argv)
             .err()
             .map(|missing| (Outcome::ToolMissing, Some(missing.to_string()))),
-        Kind::Command | Kind::Probe => None,
+        Kind::Command => None,
     }
 }
 
@@ -1900,7 +1933,11 @@ mod tests {
     }
 
     fn one_unit(layer: &'static Layer, what: What) -> GatePlan<'static> {
-        plan_with(vec![Unit { layer, what }])
+        plan_with(vec![Unit {
+            layer,
+            what,
+            refusal: None,
+        }])
     }
 
     #[test]

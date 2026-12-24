@@ -203,18 +203,7 @@ pub(crate) fn nightly_pin(text: &str) -> Result<Option<String>> {
 
 /// Whether `value` is a dated nightly pin: `^nightly-\d{4}-\d{2}-\d{2}$`.
 pub(crate) fn valid_nightly(value: &str) -> bool {
-    let Some(date) = value.strip_prefix("nightly-") else {
-        return false;
-    };
-    let bytes = date.as_bytes();
-    bytes.len() == 10
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            if index == 4 || index == 7 {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit()
-            }
-        })
+    regex::Regex::new(r"\Anightly-\d{4}-\d{2}-\d{2}\z").is_ok_and(|pattern| pattern.is_match(value))
 }
 
 /// The problem line for a missing or undated `[notes] nightly` in `name`.
@@ -620,7 +609,7 @@ pub(crate) fn command(dir: &Path, action: &Action) -> anyhow::Result<ExitCode> {
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let pins = pins_of_text(&path, &text)?;
     match action {
-        Action::Verify { max_tier } => verify_command(dir, &path, &text, &pins, *max_tier),
+        Action::Verify { max_tier } => verify_command(dir, &pins, *max_tier),
         Action::Write => write::write_command(dir, &path, &text, &pins),
     }
 }
@@ -657,67 +646,55 @@ fn tools_of_layers_at_or_below(tier: u8) -> Vec<&'static str> {
     tools_for(layers)
 }
 
-/// Whether a `--max-tier` selection enables Miri or fuzz (the layers that
-/// need `[notes] nightly`): their tools/layers at or below `tier`.
-fn nightly_in_range(dir: &Path, tier: u8) -> anyhow::Result<bool> {
-    if tier < 3 {
-        return Ok(false);
-    }
-    if !dir.join("rust-tops.yaml").is_file() {
-        return Ok(true);
-    }
-    let cfg = crate::load_config(dir)?;
-    let needed = layers_in_range(&cfg, tier).any(|id| matches!(id, "miri" | "fuzz"));
-    Ok(needed)
+/// Whether `--verify --max-tier` printed the nightly line.
+enum NightlyCheck {
+    Empty,
+    Printed,
 }
 
-/// The `--verify` line for `[notes] nightly`, or the config error naming it.
-fn nightly_verify(path: &Path, text: &str) -> anyhow::Result<String> {
+/// Print the `--verify` line for `[notes] nightly` when Miri or fuzz is
+/// selected, or the config error naming it.
+fn nightly_for_verify(dir: &Path, max_tier: Option<u8>) -> anyhow::Result<NightlyCheck> {
+    let Some(tier) = max_tier else {
+        return Ok(NightlyCheck::Empty);
+    };
+    if tier < 3 {
+        return Ok(NightlyCheck::Empty);
+    }
+    if dir.join("rust-tops.yaml").is_file() {
+        let cfg = crate::load_config(dir)?;
+        let needed = layers_in_range(&cfg, tier).any(|id| matches!(id, "miri" | "fuzz"));
+        if !needed {
+            return Ok(NightlyCheck::Empty);
+        }
+    }
+    let path = nearest_lock(dir).unwrap_or_else(|| dir.join(crate::TOOL_LOCK));
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let name = path.display().to_string();
-    let pinned = nightly_pin(text).map_err(|err| anyhow!("{name}: {err:#}; {}", NIGHTLY_FIX))?;
+    let pinned = nightly_pin(&text).map_err(|err| anyhow!("{name}: {err:#}; {}", NIGHTLY_FIX))?;
     match pinned.as_deref() {
         Some(value) if valid_nightly(value) => {
-            Ok(format!("ok       nightly {value} ([notes] nightly)"))
+            println!("ok       nightly {value} ([notes] nightly)");
+            Ok(NightlyCheck::Printed)
         }
         other => bail!("{}", nightly_problem(&name, other)),
     }
 }
 
-/// The nightly line `--verify --max-tier` prints when Miri or fuzz is
-/// selected, or `None` at lower tiers or when neither layer is enabled.
-fn nightly_for_verify(
-    dir: &Path,
-    path: &Path,
-    text: &str,
-    max_tier: Option<u8>,
-) -> anyhow::Result<Option<String>> {
-    let Some(tier) = max_tier.filter(|tier| *tier >= 3) else {
-        return Ok(None);
-    };
-    if !nightly_in_range(dir, tier)? {
-        return Ok(None);
-    }
-    Ok(Some(nightly_verify(path, text)?))
-}
-
 fn verify_command(
     dir: &Path,
-    path: &Path,
-    text: &str,
     pins: &BTreeMap<String, String>,
     max_tier: Option<u8>,
 ) -> anyhow::Result<ExitCode> {
     let needed = max_tier.map(|tier| tools_in_range(dir, tier)).transpose()?;
-    let nightly = nightly_for_verify(dir, path, text, max_tier)?;
     let lines = verify(pins, needed.as_deref(), &mut probe_in(dir));
-    if lines.is_empty() && nightly.is_none() {
-        println!("nothing pinned in [tools]");
-    }
     for line in &lines {
         println!("{}", line.text());
     }
-    if let Some(line) = nightly {
-        println!("{line}");
+    let nightly = nightly_for_verify(dir, max_tier)?;
+    if lines.is_empty() && matches!(nightly, NightlyCheck::Empty) {
+        println!("nothing pinned in [tools]");
     }
     let failed = lines.iter().any(|line| !line.passes());
     Ok(ExitCode::from(if failed { 3 } else { 0 }))

@@ -38,10 +38,6 @@ pub(crate) enum Kind {
     Command,
     /// `test -s`: the artifact exists and is non-empty.
     Artifact,
-    /// Run a toolchain preflight: a missing program or non-zero exit is
-    /// [`Outcome::ToolMissing`]; exit 0 whose first line lacks `expect` is
-    /// [`Outcome::ToolMismatch`].
-    Probe,
 }
 
 /// One argv invocation in a layer.
@@ -49,9 +45,9 @@ pub(crate) enum Kind {
 pub(crate) struct Step {
     pub argv: Vec<String>,
     pub kind: Kind,
-    /// For a [`Kind::Probe`]: the prefix its first output line must start with.
+    /// For a preflight probe: the prefix its first output line must start with.
     pub expect: Option<String>,
-    /// For a [`Kind::Probe`]: the install or setup hint in a failure note.
+    /// For a preflight probe: the install or setup hint in a failure note.
     pub hint: Option<String>,
 }
 
@@ -77,7 +73,7 @@ impl Step {
     ) -> Self {
         Self {
             argv: argv.into_iter().map(Into::into).collect(),
-            kind: Kind::Probe,
+            kind: Kind::Command,
             expect: expect.map(str::to_string),
             hint: Some(hint.into()),
         }
@@ -302,87 +298,6 @@ fn patch_diff_script(report_dir: &Path, diff_path: &Path, base: Option<&str>) ->
          echo 'coverage: patch diff failed; pass `--base <ref>` and use `fetch-depth: 0` in CI or a shallow clone' >&2; exit 1; }}",
         shell_quote(name)
     )
-}
-
-/// The Miri layer: a `cargo +<nightly> miri --version` preflight, then the
-/// library Miri test run over the workspace.
-#[must_use]
-pub(crate) fn miri_steps(nightly: &str) -> Vec<Step> {
-    let toolchain = format!("+{nightly}");
-    let hint = format!(
-        "install the dated nightly and Miri: `rustup toolchain install {nightly} --component miri,rust-src`"
-    );
-    vec![
-        Step::probe(
-            ["cargo", toolchain.as_str(), "miri", "--version"],
-            Some("miri "),
-            hint.as_str(),
-        ),
-        Step::command([
-            "cargo",
-            toolchain.as_str(),
-            "miri",
-            "test",
-            "--lib",
-            "--workspace",
-            "--all-features",
-        ]),
-    ]
-}
-
-/// The fuzz layer: a dated-nightly preflight, then one bounded `fuzz run`
-/// per target, in the order given.
-#[must_use]
-pub(crate) fn fuzz_steps(nightly: &str, targets: &[String], seconds: u64) -> Vec<Step> {
-    let toolchain = format!("+{nightly}");
-    let hint = format!(
-        "install the dated nightly and cargo-fuzz 0.13.2: `rustup toolchain install {nightly}` and `cargo install --locked cargo-fuzz --version 0.13.2`"
-    );
-    let budget = format!("-max_total_time={seconds}");
-    let mut steps = vec![Step::probe(
-        ["cargo", toolchain.as_str(), "fuzz", "--version"],
-        None,
-        hint.as_str(),
-    )];
-    for target in targets {
-        steps.push(Step::tool([
-            "cargo",
-            toolchain.as_str(),
-            "fuzz",
-            "run",
-            target.as_str(),
-            "--",
-            budget.as_str(),
-        ]));
-    }
-    steps
-}
-
-/// The Callgrind layer on Linux: a `valgrind --version` preflight, then the
-/// `hot` benchmark target under the runner.
-#[must_use]
-pub(crate) fn callgrind_steps() -> Vec<Step> {
-    vec![
-        Step::probe(
-            ["valgrind", "--version"],
-            None,
-            "bench-callgrind needs Linux and valgrind: `sudo apt-get install -y --no-install-recommends valgrind`",
-        ),
-        Step::tool(["cargo", "bench", "--workspace", "--bench", "hot"]),
-    ]
-}
-
-/// The Kani layer's command with the configured unwind bound.
-#[must_use]
-pub(crate) fn kani_steps(unwind: u64) -> Vec<Step> {
-    let bound = unwind.to_string();
-    vec![Step::tool([
-        "cargo",
-        "kani",
-        "--workspace",
-        "--unwind",
-        bound.as_str(),
-    ])]
 }
 
 /// Removes [`PATCH_DIFF`], [`LCOV`], [`SUMMARY`] and [`CRAP`] under `dir`,
@@ -797,7 +712,7 @@ pub(crate) struct MutationPlan {
 
 impl MutationPlan {
     #[must_use]
-    pub(crate) fn new(report_dir: &Path, base: Base) -> Self {
+    pub(crate) fn new(report_dir: &Path, base: Base) -> Box<Self> {
         let diff_path = report_dir.join(DIFF_NAME);
         let diff_arg = diff_path.display().to_string();
         let from = match &base {
@@ -819,13 +734,13 @@ impl MutationPlan {
             "--output",
             output_arg.as_str(),
         ]);
-        Self {
+        Box::new(Self {
             diff,
             diff_path,
             mutants,
             base,
             output: report_dir.to_path_buf(),
-        }
+        })
     }
 
     /// Mutants runs only when the diff passed. Failed and Vacuous stop.
