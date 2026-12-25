@@ -65,6 +65,15 @@ The workflow `init` and `adopt` write is a two-job CI floor: `msrv` plus `tops-g
 
 Full command flags, exit codes, exemptions, manual drop-in setup, and Nix overlay usage live in [`docs/CLI.md`](docs/CLI.md).
 
+**Or enter the reproducible Nix dev shell (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`):**
+
+```bash
+nix develop --no-update-lock-file --no-accept-flake-config
+cargo tops lock --verify --max-tier 1
+```
+
+All 10 `rust-tops.lock` tools are pinned at exact versions (`cargo 1.99.1`, `cargo-nextest 0.9.145`, `cargo-deny 0.18.9`, and `nushell 0.108.0` via `nix/lock-tools.nix` from official release tarballs; `rustc`/`cargo`/`clippy`/`rustfmt 1.99.1`, `cargo-llvm-cov 0.9.1`, and `cargo-mutants 27.1.0` from `nixpkgs`).
+
 ## The gate
 
 `cargo tops gate` runs enabled layers in one fixed order and writes a machine-readable report to `<target>/rust-tops/report.json`:

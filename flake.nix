@@ -30,6 +30,24 @@
           inherit system;
           overlays = [ self.overlays.default ];
         };
+
+      devShellPackages =
+        pkgs:
+        let
+          lockTools = import ./nix/lock-tools.nix { inherit lib pkgs; };
+        in
+        [
+          pkgs.cargo-tops
+          pkgs.rustc
+          lockTools.cargo
+          pkgs.clippy
+          pkgs.rustfmt
+          lockTools.cargo-nextest
+          pkgs.cargo-llvm-cov
+          pkgs.cargo-mutants
+          lockTools.cargo-deny
+          lockTools.nushell
+        ];
     in
     {
       overlays.default = import ./nix/overlay.nix;
@@ -60,13 +78,7 @@
         in
         {
           default = pkgs.mkShell {
-            packages = [
-              pkgs.cargo-tops
-              pkgs.rustc
-              pkgs.cargo
-              pkgs.clippy
-              pkgs.rustfmt
-            ];
+            packages = devShellPackages pkgs;
           };
         }
       );
@@ -76,6 +88,13 @@
           system:
           let
             pkgs = pkgsFor system;
+            lockSrc = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./rust-tops.lock
+                ./rust-tops.yaml
+              ];
+            };
           in
           {
             cargo-tops = self.packages.${system}.cargo-tops;
@@ -90,6 +109,20 @@
                   pack=${self.packages.${system}.rust-tops-laws}/share/rust-tops/laws
                   jq -r '.laws[].law' "$pack/laws.json" >names
                   diff -u "$pack/NAMES" names
+                  echo ok >"$out"
+                '';
+
+            # Verify devShell tools match rust-tops.lock inside the sandbox.
+            devshell-lock-verify =
+              pkgs.runCommand "rust-tops-devshell-lock-verify" { nativeBuildInputs = devShellPackages pkgs; }
+                ''
+                  set -eu
+                  export HOME="$TMPDIR"
+                  cargo-tops lock --verify --max-tier 1 --path ${lockSrc}
+                  test "$(cargo nextest --version | awk 'NR == 1 {print $2}')" = "0.9.145"
+                  test "$(cargo deny --version | awk 'NR == 1 {print $2}')" = "0.18.9"
+                  test "$(cargo --version | awk 'NR == 1 {print $2}')" = "1.99.1"
+                  test "$(nu --version)" = "0.108.0"
                   echo ok >"$out"
                 '';
           }
