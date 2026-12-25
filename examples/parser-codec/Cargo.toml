@@ -18,6 +18,10 @@ predicates = "3"
 name = "enc"
 path = "src/bin/enc.rs"
 
+[[bench]]
+name = "hot"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "warn"

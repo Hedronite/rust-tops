@@ -4,7 +4,6 @@ exclude_re = [
   "/pb\\.rs$",
   "tests/",
   "benches/",
-  "examples/",
 ]
 examine_re = ["src/"]
 test_tool = "nextest"

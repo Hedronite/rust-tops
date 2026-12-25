@@ -236,6 +236,13 @@ pub(crate) fn tool_binary(argv: &[String]) -> Option<String> {
 /// its run can stand for `unit`, `integration` and `property`. The run is
 /// workspace-wide even for a crate's instance, so a test in any member
 /// counts; the floors judge only that crate's files (`scope`).
+/// cargo-llvm-cov's default ignore regex drops every path under a
+/// workspace's `tests/`, `examples/` and `benches/` directories, even a
+/// workspace member that lives at `examples/<crate>`. Pass our own regex so
+/// the report keeps workspace sources; `scope` still drops test and bench
+/// files from the production floors.
+const LLVM_COV_IGNORE: &str = "/target/llvm-cov-target($|/)|/\\.cargo/(registry|git)/|/\\.rustup/toolchains($|/)|/rustc/[0-9a-f]+/";
+
 #[must_use]
 pub(crate) fn coverage_steps(dir: &Path) -> Vec<Step> {
     let dir_shown = dir.display().to_string();
@@ -251,6 +258,9 @@ pub(crate) fn coverage_steps(dir: &Path) -> Vec<Step> {
             "--all-features",
             "--profile",
             "ci",
+            "--no-default-ignore-filename-regex",
+            "--ignore-filename-regex",
+            LLVM_COV_IGNORE,
             "--lcov",
             "--output-path",
             lcov.as_str(),
@@ -262,6 +272,9 @@ pub(crate) fn coverage_steps(dir: &Path) -> Vec<Step> {
             "report",
             "--json",
             "--summary-only",
+            "--no-default-ignore-filename-regex",
+            "--ignore-filename-regex",
+            LLVM_COV_IGNORE,
             "--output-path",
             summary.as_str(),
         ]),

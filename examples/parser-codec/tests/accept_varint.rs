@@ -1,8 +1,25 @@
 //! Acceptance and property tests for the parser-codec fixture.
 
+use assert_cmd::Command;
 use parser_codec::{
     decode_frame, decode_varint, encode_frame, encode_varint, FrameError, VarIntError,
 };
+
+#[test]
+fn acceptance_enc_binary_decodes_and_reports_errors() {
+    Command::cargo_bin("enc")
+        .unwrap()
+        .write_stdin([0xac, 0x02])
+        .assert()
+        .success()
+        .stdout(&[0xac, 0x02][..]);
+    Command::cargo_bin("enc")
+        .unwrap()
+        .write_stdin([0x80])
+        .assert()
+        .success()
+        .stdout(&[0x01][..]);
+}
 
 #[test]
 fn acceptance_varint_max() {
