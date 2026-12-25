@@ -58,6 +58,12 @@ fn announce_init(
     if args.skills {
         println!("{}", crate::SKILLS_NOTE);
     }
+    if crate::profile_data::is_proposed(args.class.as_str()) {
+        eprintln!(
+            "note: profile '{}' is proposed (no exemplar crate in this kit yet)",
+            args.class
+        );
+    }
     print_notes(&args.path, cfg, plan, yaml, merge_notes);
     println!(
         "initialized rust-tops for {} ({}) in {}",

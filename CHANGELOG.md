@@ -13,6 +13,10 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+### Added
+
+- **Three proposed crate-class profiles (`binary-service`, `concurrency-runtime`, `proc-macro`).** All 11 schema classes now ship embedded profiles under `crates/cargo-tops/templates/profiles/` synced to `profiles/` (`copies.toml` 97 blocks / 133 copies, packaged payload 162 / 163 total). Each new profile carries `status: proposed` (omitted from closed `rust-tops.yaml` instances), the 10 static `required_laws`, `crap.threshold: 8`, and `mutation: diff / 85 / 0`: `binary-service` (`85/80`), `concurrency-runtime` (`90/85`, `concurrency` layer disabled until a loom runner ships), and `proc-macro` (`85`, `region_min_pct` explicitly dropped via null overlay, `compile-fail` layer enabled at tier 2). `cargo tops init` prints a proposed-profile note on stderr and records it in `RUST-TOPS.md`. All 11 init goldens, `profiles_cli`, `tiers`, and `README.md` are updated; protocol stays `2.1.0`, package stays `0.13.0`, and `Cargo.lock` is untouched.
+
 ## [0.13.0] - 2026-12-25
 
 **Protocol 2.1.0 (additive) on package 0.13.0: tier-2 `snapshot`/`compile-fail` crediting, fail-closed deep Tier 3–4 runners (`miri`, `fuzz`, `bench-callgrind`, `formal-kani` + `.github/workflows/deep-nightly.yml`), `crate.hot_paths` real-symbol resolver, `examples/parser-codec` exemplar with zero new root `Cargo.lock` crates, Kani `0.68.0` varint pilot (`--default-unwind 12`) + `cfg(kani)` scanner skips, enforcement map 34 of 80 keys judged (42.5%), and trick corpus 28 of 30 caught (93.3%).** Valid `2.0.0` instances remain valid with no forced migration; `Cargo.lock` changes strictly `cargo-tops 0.12.0 → 0.13.0`.

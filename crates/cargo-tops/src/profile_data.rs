@@ -23,6 +23,14 @@ const PROFILES: &[(&str, &str)] = &[
         include_str!("../templates/profiles/binary-cli.yaml"),
     ),
     (
+        "binary-service",
+        include_str!("../templates/profiles/binary-service.yaml"),
+    ),
+    (
+        "concurrency-runtime",
+        include_str!("../templates/profiles/concurrency-runtime.yaml"),
+    ),
+    (
         "ffi-bridge",
         include_str!("../templates/profiles/ffi-bridge.yaml"),
     ),
@@ -41,6 +49,10 @@ const PROFILES: &[(&str, &str)] = &[
     (
         "parser-codec",
         include_str!("../templates/profiles/parser-codec.yaml"),
+    ),
+    (
+        "proc-macro",
+        include_str!("../templates/profiles/proc-macro.yaml"),
     ),
     (
         "unsafe-kernel",
@@ -145,6 +157,27 @@ pub(crate) fn classes() -> Vec<&'static str> {
     PROFILES.iter().map(|(name, _)| *name).collect()
 }
 
+/// The maturity status declared in the embedded profile (`"stable"` when omitted).
+pub(crate) fn status(class: &str) -> Result<&'static str, ProfileError> {
+    let source = profile_source(class).ok_or_else(|| ProfileError::UnknownClass {
+        class: class.to_string(),
+    })?;
+    let profile = parse_yaml(source).map_err(|detail| ProfileError::Invalid {
+        class: class.to_string(),
+        detail,
+    })?;
+    match profile.get("status").and_then(Value::as_str) {
+        Some("proposed") => Ok("proposed"),
+        Some("stable") | None => Ok("stable"),
+        Some(other) => Err(invalid(class, format!("unknown profile status {other}"))),
+    }
+}
+
+/// Whether the embedded profile for `class` is marked `status: proposed`.
+pub(crate) fn is_proposed(class: &str) -> bool {
+    status(class) == Ok("proposed")
+}
+
 /// The laws `class` requires, checked against the embedded catalog: every
 /// entry must be a known law with a fact reader.
 pub(crate) fn required_laws(class: &str) -> Result<Vec<String>, ProfileError> {
@@ -216,6 +249,12 @@ fn apply_profile(
             overlay(doc, pointer, src, class)?;
         }
     }
+    if profile.get("compile_fail").and_then(Value::as_bool) == Some(true) {
+        set_layer_enabled(doc, "compile-fail", true, class)?;
+    }
+    if profile.get("concurrency").and_then(Value::as_bool) == Some(false) {
+        set_layer_enabled(doc, "concurrency", false, class)?;
+    }
     if inherits_per_package(profile) {
         drop_unset_floors(doc, profile);
     }
@@ -270,6 +309,15 @@ fn apply_settings(
 }
 
 fn enable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileError> {
+    set_layer_enabled(doc, id, true, class)
+}
+
+fn set_layer_enabled(
+    doc: &mut Value,
+    id: &str,
+    enabled: bool,
+    class: &str,
+) -> Result<(), ProfileError> {
     let layer = doc
         .pointer_mut("/layers")
         .and_then(Value::as_array_mut)
@@ -280,7 +328,7 @@ fn enable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileErr
         })
         .and_then(Value::as_object_mut)
         .ok_or_else(|| invalid(class, format!("template has no {id} layer")))?;
-    layer.insert("enabled".to_string(), Value::Bool(true));
+    layer.insert("enabled".to_string(), Value::Bool(enabled));
     Ok(())
 }
 
@@ -295,7 +343,11 @@ fn overlay(doc: &mut Value, pointer: &str, src: &Value, class: &str) -> Result<(
         return Err(invalid(class, format!("template has no {pointer}")));
     };
     for (key, value) in src_map {
-        slot.insert(key.clone(), value.clone());
+        if value.is_null() {
+            slot.remove(key);
+        } else {
+            slot.insert(key.clone(), value.clone());
+        }
     }
     Ok(())
 }
@@ -604,6 +656,7 @@ mod errors {
 mod required {
     use super::{classes, required_laws, required_laws_in, ProfileError};
     use serde_json::json;
+    use serde_json::Value;
 
     const REQUIRED: [&str; 10] = [
         "ci_matrix_matches_class",
@@ -621,11 +674,57 @@ mod required {
     #[test]
     fn every_embedded_profile_lists_the_static_ten_required_laws() {
         let classes = classes();
-        assert_eq!(classes.len(), 8, "{classes:?}");
+        assert_eq!(classes.len(), 11, "{classes:?}");
         for class in classes {
             let found = required_laws(class).expect("required laws");
             assert_eq!(found, REQUIRED, "{class}");
         }
+    }
+
+    #[test]
+    fn profile_status_marks_only_the_three_proposed_classes() {
+        let proposed = ["binary-service", "concurrency-runtime", "proc-macro"];
+        for class in classes() {
+            let expected = if proposed.contains(&class) {
+                "proposed"
+            } else {
+                "stable"
+            };
+            assert_eq!(super::status(class), Ok(expected), "{class}");
+            assert_eq!(super::is_proposed(class), expected == "proposed", "{class}");
+        }
+        assert!(matches!(
+            super::status("no-such-class"),
+            Err(ProfileError::UnknownClass { .. })
+        ));
+        assert!(!super::is_proposed("no-such-class"));
+    }
+
+    #[test]
+    fn proc_macro_omits_region_min_pct_and_enables_compile_fail() {
+        let yaml = super::merge_profile("proc-macro", "pm").expect("merge");
+        let doc = super::parse_yaml(&yaml).expect("parse");
+        assert!(doc.pointer("/gates/coverage/region_min_pct").is_none());
+        let layers = doc
+            .pointer("/layers")
+            .and_then(Value::as_array)
+            .expect("layers");
+        let cf = layers
+            .iter()
+            .find(|l| l.get("id").and_then(Value::as_str) == Some("compile-fail"))
+            .expect("compile-fail layer");
+        assert_eq!(cf.get("enabled"), Some(&Value::Bool(true)));
+        let conc_yaml = super::merge_profile("concurrency-runtime", "cr").expect("merge");
+        let conc_doc = super::parse_yaml(&conc_yaml).expect("parse");
+        let conc = conc_doc
+            .pointer("/layers")
+            .and_then(Value::as_array)
+            .expect("layers")
+            .iter()
+            .find(|l| l.get("id").and_then(Value::as_str) == Some("concurrency"))
+            .expect("concurrency layer");
+        assert_eq!(conc.get("enabled"), Some(&Value::Bool(false)));
+        assert!(conc_doc.get("status").is_none());
     }
 
     #[test]

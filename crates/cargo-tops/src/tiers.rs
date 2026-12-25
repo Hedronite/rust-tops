@@ -277,13 +277,16 @@ mod tests {
     use serde_json::{json, Value};
 
     const TODAY: &str = "2026-11-19";
-    const CLASSES: [&str; 8] = [
+    const CLASSES: [&str; 11] = [
         "binary-cli",
+        "binary-service",
+        "concurrency-runtime",
         "ffi-bridge",
         "library-core",
         "library-util",
         "no-std-embedded",
         "parser-codec",
+        "proc-macro",
         "unsafe-kernel",
         "workspace-root",
     ];
@@ -336,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_init_goldens_pass() {
+    fn all_eleven_init_goldens_pass() {
         for class in CLASSES {
             assert_eq!(
                 check("rust-tops.yaml", &golden(class), TODAY),
@@ -565,7 +568,7 @@ mod tests {
     #[test]
     fn a_class_with_no_profile_still_gets_the_tier_and_advisory_checks() {
         let mut doc = golden("library-core");
-        set(&mut doc, "/crate/class", json!("binary-service"));
+        set(&mut doc, "/crate/class", json!("not-a-class"));
         set(&mut doc, "/gates/coverage/line_min_pct", json!(1));
         assert_eq!(check("f.yaml", &doc, TODAY), Vec::<String>::new());
         let at = layer_index(&doc, "mutation");

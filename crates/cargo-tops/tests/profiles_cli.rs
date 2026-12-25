@@ -95,6 +95,77 @@ fn init_writes_each_profile_s_numbers() {
 }
 
 #[test]
+fn proposed_profiles_init_cleanly_with_notes_and_exact_floors() {
+    let root = scratch("proposed");
+    for (class, line, region, cap) in [
+        ("binary-service", 85, Some(80), 8),
+        ("concurrency-runtime", 90, Some(85), 8),
+        ("proc-macro", 85, None, 8),
+    ] {
+        let repo = root.join(class);
+        fs::create_dir_all(repo.join("src")).expect("mkdir src");
+        fs::write(repo.join("src/lib.rs"), "pub fn ok() {}\n").expect("lib");
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .expect("write manifest");
+        let (out, text) = cargo_tops(&["init", "--class", class, "--name", "fixture"], &repo);
+        assert!(out.status.success(), "init {class}: {text}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "note: profile '{class}' is proposed (no exemplar crate in this kit yet)"
+            )),
+            "{class} stderr: {stderr}"
+        );
+        let raw = fs::read_to_string(repo.join("rust-tops.yaml")).expect("yaml");
+        let doc: Value = serde_saphyr::from_str(&raw).expect("parse yaml");
+        assert!(doc.get("status").is_none(), "{class} leaked status key");
+        assert_eq!(doc.pointer("/crate/class"), Some(&json!(class)));
+        assert_eq!(
+            doc.pointer("/gates/coverage/line_min_pct"),
+            Some(&json!(line))
+        );
+        assert_eq!(
+            doc.pointer("/gates/coverage/region_min_pct").cloned(),
+            region.map(|v| json!(v))
+        );
+        assert_eq!(doc.pointer("/gates/crap/threshold"), Some(&json!(cap)));
+        assert_eq!(
+            doc.pointer("/gates/mutation/kill_rate_min_pct"),
+            Some(&json!(85))
+        );
+        let layers = doc
+            .pointer("/layers")
+            .and_then(Value::as_array)
+            .expect("layers");
+        if class == "concurrency-runtime" {
+            let conc = layers
+                .iter()
+                .find(|l| l.get("id").and_then(Value::as_str) == Some("concurrency"))
+                .expect("concurrency layer");
+            assert_eq!(conc.get("enabled"), Some(&json!(false)));
+        }
+        if class == "proc-macro" {
+            let cf = layers
+                .iter()
+                .find(|l| l.get("id").and_then(Value::as_str) == Some("compile-fail"))
+                .expect("compile-fail layer");
+            assert_eq!(cf.get("enabled"), Some(&json!(true)));
+        }
+        let record = fs::read_to_string(repo.join("RUST-TOPS.md")).expect("RUST-TOPS.md");
+        assert!(
+            record.contains(&format!("profile `{class}` is **proposed**")),
+            "{class} RUST-TOPS.md: {record}"
+        );
+        let (cout, ctext) = check(&repo);
+        assert!(cout.status.success(), "check {class}: {ctext}");
+    }
+    drop(fs::remove_dir_all(&root));
+}
+
+#[test]
 fn workspace_root_inits_without_library_core_floors() {
     let root = scratch("workspace-root");
     let doc = init("workspace-root", &root);
@@ -153,8 +224,7 @@ fn an_unknown_class_fails_init_and_writes_nothing() {
 fn check_fails_a_class_with_no_profile() {
     let root = scratch("unknown-check");
     let mut doc = init("library-core", &root);
-    // `binary-service` is in the schema's class enum but has no profile.
-    for class in ["not-a-class", "binary-service"] {
+    for class in ["not-a-class"] {
         *doc.pointer_mut("/crate/class").expect("class") = json!(class);
         write_yaml(&root, &doc);
         let (out, text) = check(&root);
