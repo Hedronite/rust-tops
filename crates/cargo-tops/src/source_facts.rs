@@ -2468,6 +2468,21 @@ impl KaniType {
         let _ = c();
     }
 }
+#[cfg(test)]
+mod tests {
+    #[kani::proof]
+    fn proof_in_test_mod() {
+        let src = std::fs::read_to_string("src/lib.rs").unwrap();
+        assert!(src.contains("real"));
+    }
+    #[cfg(kani)]
+    fn kani_in_test_mod() {
+        let src = std::fs::read_to_string("src/lib.rs").unwrap();
+        assert!(src.contains("real"));
+    }
+    #[test]
+    fn real_test() {}
+}
 pub fn real() {
     if true { }
 }
