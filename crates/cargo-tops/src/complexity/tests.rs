@@ -140,11 +140,11 @@ impl S { pub fn m() {} }
 pub trait T { fn d() {} fn req(); }
 pub mod inner { pub fn inner_fn() {} }
 #[cfg(test)]
-mod t { #[test] fn tt() {} }
+mod t { fn test_helper() {} #[test] fn tt() {} }
 #[cfg(test)]
 impl S { fn ti() {} }
 #[cfg(kani)]
-mod k { #[kani::proof] fn kp() {} }
+mod k { fn kani_helper() {} #[kani::proof] fn kp() {} }
 #[cfg(kani)]
 fn kf() {}
 #[kani::proof]
@@ -190,4 +190,13 @@ fn cli_and_renderers_cover_crate_json_and_text() {
     };
     assert_eq!(command(&json_args).expect("json cmd"), ExitCode::SUCCESS);
     assert_eq!(command(&text_args).expect("text cmd"), ExitCode::SUCCESS);
+    let bad = demo_crate(
+        "cv1-g1-1-bad",
+        "// tops:complexity bogus=O(1)\npub fn x() {}\n",
+    );
+    let bad_args = ComplexityArgs {
+        path: bad.0.clone(),
+        json: false,
+    };
+    assert!(command(&bad_args).is_err());
 }
