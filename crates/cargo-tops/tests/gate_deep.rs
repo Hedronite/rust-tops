@@ -464,7 +464,7 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
     let said = detail(&empty, "formal-kani");
     assert!(said.contains("#[kani::proof]"), "{said}");
     assert!(
-        !cargo_log(&empty).contains("kani --workspace"),
+        !cargo_log(&empty).contains("kani "),
         "{}",
         cargo_log(&empty)
     );
@@ -479,10 +479,47 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
     assert!(
         cargo_log(&custom)
             .lines()
-            .any(|line| line == "kani --workspace --unwind 12"),
+            .any(|line| line == "kani -p fixture --unwind 12"),
         "{}",
         cargo_log(&custom)
     );
+}
+
+#[test]
+fn exemplar_formal_kani_plans_parser_codec_with_unwind_12() {
+    let fixture = fixture("exemplar-kani");
+    fs::write(
+        fixture.repo.join("rust-tops.yaml"),
+        include_str!("../../../examples/parser-codec/rust-tops.yaml"),
+    )
+    .expect("exemplar config");
+    fs::create_dir_all(fixture.repo.join("src")).expect("src");
+    for (name, body) in [
+        (
+            "src/lib.rs",
+            include_str!("../../../examples/parser-codec/src/lib.rs"),
+        ),
+        (
+            "src/varint.rs",
+            include_str!("../../../examples/parser-codec/src/varint.rs"),
+        ),
+        (
+            "src/kani_proofs.rs",
+            include_str!("../../../examples/parser-codec/src/kani_proofs.rs"),
+        ),
+    ] {
+        fs::write(fixture.repo.join(name), body).expect("exemplar source");
+    }
+    let (out, text) = gate(
+        &fixture,
+        &["--max-tier", "4", "--only", "formal-kani", "--dry-run"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("cargo kani -p parser-codec --unwind 12"),
+        "{text}"
+    );
+    assert!(!text.contains("kani --workspace"), "{text}");
 }
 
 #[test]
