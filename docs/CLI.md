@@ -213,7 +213,7 @@ Copying does not do what `init` does for you:
 }
 ```
 
-`overlays.default` exposes `cargo-tops` and `rust-tops-laws`. Flake systems are `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux`, all following `nixos-unstable`. Intel macOS (`x86_64-darwin`) is not supported: nixpkgs 26.11 dropped it. `devShells.default` includes `cargo-tops`, `rustc`, `cargo`, `clippy`, and `rustfmt`.
+`overlays.default` exposes `cargo-tops` and `rust-tops-laws`. Flake systems are `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux`, all following `nixos-unstable`. Intel macOS (`x86_64-darwin`) is not supported: nixpkgs 26.11 dropped it. `devShells.default` includes all 10 `rust-tops.lock` tools at exact pinned versions: `cargo-tops`, `rustc`, `clippy`, `rustfmt` (`1.99.1`), `cargo-llvm-cov` (`0.9.1`), and `cargo-mutants` (`27.1.0`) from `nixpkgs`, plus `cargo` (`1.99.1`, official `gnu` tarball with `autoPatchelfHook` on Linux because upstream `musl` `cargo` is dynamically linked), `cargo-nextest` (`0.9.145`), `cargo-deny` (`0.18.9`), and `nushell` (`0.108.0`, static `musl` on Linux) pinned via `nix/lock-tools.nix` (real SRI hashes, zero new flake inputs). Enter it with `nix develop --no-update-lock-file --no-accept-flake-config`.
 
 `rust-tops-laws` holds `laws.json` and `NAMES`.
 
@@ -221,7 +221,7 @@ Copying does not do what `init` does for you:
 nix flake check
 ```
 
-`nix flake check` builds the host system's checks, which include both packages. One of them, `law-catalog-names`, fails when `laws.json` and `NAMES` do not name the same laws in the same order. No GitHub Actions job runs `nix flake check`. The two `nix-tops` jobs run `nixtops gate --max-tier 1` on x86_64-linux; neither is a required check.
+`nix flake check` builds the host system's checks, which include both packages, `law-catalog-names` (fails when `laws.json` and `NAMES` disagree), and `devshell-lock-verify` (runs `cargo-tops lock --verify --max-tier 1` and checks exact `cargo`/`cargo-nextest`/`cargo-deny`/`nu` versions inside the sandbox). `.github/workflows/nix-tops.yml` runs `nix flake check --no-update-lock-file --no-accept-flake-config --system x86_64-linux` alongside both `nixtops gate --max-tier 1` jobs (CppNix sandbox and Determinate Nix); none is a required check.
 
 ## Agent skills detail
 
