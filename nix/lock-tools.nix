@@ -1,7 +1,8 @@
 # Pinned official release binaries for the rust-tops.lock tools whose reported
 # versions differ from the locked nixpkgs snapshot (nixpkgs cargo-1.99.1 prints
-# `cargo 1.99.0`, so doctor needs the official 1.99.1 release). Linux builds use static musl
-# tarballs so no dynamic-linker patching is needed inside the Nix sandbox.
+# `cargo 1.99.0`, so doctor needs the official 1.99.1 release). Plugin tools use
+# static musl tarballs on Linux; upstream cargo musl is dynamically linked, so
+# Linux cargo uses the official gnu tarball patched via autoPatchelfHook.
 {
   lib,
   pkgs,
@@ -20,6 +21,7 @@ let
       sources,
       sourceRoot ? null,
       binPath ? mainProgram,
+      autoPatchelf ? false,
     }:
     let
       srcInfo = sources.${system} or (throw "${pname} ${version}: unsupported system ${system}");
@@ -31,6 +33,13 @@ let
         src = pkgs.fetchurl {
           inherit (srcInfo) url hash;
         };
+
+        nativeBuildInputs = lib.optionals (autoPatchelf && pkgs.stdenv.hostPlatform.isLinux) [
+          pkgs.autoPatchelfHook
+        ];
+        buildInputs = lib.optionals (autoPatchelf && pkgs.stdenv.hostPlatform.isLinux) [
+          pkgs.stdenv.cc.cc.lib
+        ];
 
         dontConfigure = true;
         dontBuild = true;
@@ -60,6 +69,7 @@ in
     version = "1.99.1";
     mainProgram = "cargo";
     binPath = "cargo/bin/cargo";
+    autoPatchelf = true;
     description = "Rust package manager (pinned to rust-toolchain.toml 1.99.1)";
     homepage = "https://www.rust-lang.org/";
     license = with lib.licenses; [
@@ -68,12 +78,12 @@ in
     ];
     sources = {
       x86_64-linux = {
-        url = "https://static.rust-lang.org/dist/cargo-1.99.1-x86_64-unknown-linux-musl.tar.gz";
-        hash = "sha256-fKR0rWMWXFNm7ThHxxqgzbYLpZf1U7tBXNOWySAjyKU=";
+        url = "https://static.rust-lang.org/dist/cargo-1.99.1-x86_64-unknown-linux-gnu.tar.gz";
+        hash = "sha256-R7q8AoJH4mV3+KG/OQsR9Eetm3q5P1yaDdoHiTX8FJs=";
       };
       aarch64-linux = {
-        url = "https://static.rust-lang.org/dist/cargo-1.99.1-aarch64-unknown-linux-musl.tar.gz";
-        hash = "sha256-zRTV3f6XfHafBEbvuCUTPna2EfOvLS+O4ITr/1rU8xQ=";
+        url = "https://static.rust-lang.org/dist/cargo-1.99.1-aarch64-unknown-linux-gnu.tar.gz";
+        hash = "sha256-IB2+rBeVcTuYrq4ETgFpXnCuLqPe1CaD685aihyQ+KY=";
       };
       aarch64-darwin = {
         url = "https://static.rust-lang.org/dist/cargo-1.99.1-aarch64-apple-darwin.tar.gz";
