@@ -386,7 +386,7 @@ fn is_kani_proof_attr(attr: &Attribute) -> bool {
         == "kani::proof"
 }
 
-fn skips_function(attrs: &[Attribute]) -> bool {
+pub(crate) fn skips_function(attrs: &[Attribute]) -> bool {
     is_cfg_test(attrs)
         || is_cfg_kani(attrs)
         || attrs

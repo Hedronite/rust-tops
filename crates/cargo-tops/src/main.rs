@@ -41,6 +41,8 @@ mod suppressions;
 mod tiers;
 
 #[cfg(test)]
+mod complexity;
+#[cfg(test)]
 mod parse_oracle;
 
 use cli::{BaselineArgs, Cli, Commands, InitArgs, ProjectCommand};

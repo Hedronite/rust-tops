@@ -1,0 +1,240 @@
+//! Strict pre-function `// tops:complexity time=<order> space=<order>` parser.
+//!
+//! Annotations are checked assertions, never exemptions: malformed lines fail
+//! closed naming `file:line`, and valid claims are compared against detected
+//! structural bounds by the caller.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+/// Asymptotic complexity lattice ordered from constant to exponential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Order {
+    Constant,
+    Logarithmic,
+    Linear,
+    Linearithmic,
+    Quadratic,
+    Cubic,
+    Exponential,
+    Unknown,
+}
+
+impl Order {
+    /// Canonical string representation used in reports and diagnostics.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Constant => "O(1)",
+            Self::Logarithmic => "O(log n)",
+            Self::Linear => "O(n)",
+            Self::Linearithmic => "O(n log n)",
+            Self::Quadratic => "O(n^2)",
+            Self::Cubic => "O(n^3)",
+            Self::Exponential => "O(2^n)",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a canonical complexity order token.
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "O(1)" => Some(Self::Constant),
+            "O(log n)" => Some(Self::Logarithmic),
+            "O(n)" => Some(Self::Linear),
+            "O(n log n)" => Some(Self::Linearithmic),
+            "O(n^2)" => Some(Self::Quadratic),
+            "O(n^3)" => Some(Self::Cubic),
+            "O(2^n)" => Some(Self::Exponential),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    /// Numeric lattice rank for known bounds; `None` for [`Order::Unknown`].
+    pub(crate) const fn known_rank(self) -> Option<u8> {
+        match self {
+            Self::Constant => Some(0),
+            Self::Logarithmic => Some(1),
+            Self::Linear => Some(2),
+            Self::Linearithmic => Some(3),
+            Self::Quadratic => Some(4),
+            Self::Cubic => Some(5),
+            Self::Exponential => Some(6),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Loop nesting depth to baseline structural order.
+    pub(crate) const fn for_loop_depth(depth: usize) -> Self {
+        match depth {
+            0 => Self::Constant,
+            1 => Self::Linear,
+            2 => Self::Quadratic,
+            _ => Self::Cubic,
+        }
+    }
+
+    /// Raise a known time bound by one loop factor, capped at `O(n^3)`.
+    pub(crate) const fn mul_n(self) -> Self {
+        match self {
+            Self::Constant | Self::Logarithmic => Self::Linear,
+            Self::Linear | Self::Linearithmic => Self::Quadratic,
+            Self::Quadratic | Self::Cubic => Self::Cubic,
+            Self::Exponential => Self::Exponential,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+
+    /// Return the larger of two bounds, ignoring `Unknown`.
+    pub(crate) fn max_known(self, other: Self) -> Self {
+        match (self.known_rank(), other.known_rank()) {
+            (Some(a), Some(b)) if b > a => other,
+            (None, Some(_)) => other,
+            _ => self,
+        }
+    }
+
+    /// True when `self` strictly exceeds `claimed` and both are known bounds.
+    pub(crate) fn exceeds_claim(self, claimed: Self) -> bool {
+        matches!(
+            (self.known_rank(), claimed.known_rank()),
+            (Some(detected), Some(bound)) if detected > bound
+        )
+    }
+}
+
+/// Verified complexity claim attached immediately above a production function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Annotation {
+    pub(crate) line: usize,
+    pub(crate) time: Option<Order>,
+    pub(crate) space: Option<Order>,
+}
+
+/// Scan contiguous comment lines immediately above `anchor_line` (1-indexed)
+/// for at most one `// tops:complexity ...` annotation.
+///
+/// # Errors
+/// Returns `file:line: ...` when an annotation is duplicated, malformed, or
+/// names an unknown key or order token.
+pub(crate) fn parse_preceding(
+    file: &str,
+    lines: &[&str],
+    anchor_line: usize,
+) -> Result<Option<Annotation>, String> {
+    let end = anchor_line.saturating_sub(1).min(lines.len());
+    let mut found: Option<Annotation> = None;
+    for (idx, raw) in lines.iter().take(end).enumerate().rev() {
+        let trimmed = raw.trim();
+        let Some(comment) = trimmed.strip_prefix("//") else {
+            break;
+        };
+        let Some(rest) = annotation_body(comment.trim_start()) else {
+            continue;
+        };
+        let line_no = idx.saturating_add(1);
+        if found.is_some() {
+            return Err(format!(
+                "{file}:{line_no}: duplicate // tops:complexity annotation"
+            ));
+        }
+        found = Some(parse_body(file, line_no, rest)?);
+    }
+    Ok(found)
+}
+
+fn annotation_body(comment: &str) -> Option<&str> {
+    let after = comment.strip_prefix("tops:complexity")?;
+    if after.is_empty() || after.starts_with(char::is_whitespace) {
+        Some(after.trim())
+    } else {
+        None
+    }
+}
+
+fn parse_body(file: &str, line_no: usize, body: &str) -> Result<Annotation, String> {
+    if body.is_empty() {
+        return Err(format!(
+            "{file}:{line_no}: empty // tops:complexity annotation; expected time=<O(...)> and/or space=<O(...)>"
+        ));
+    }
+    let mut time = None;
+    let mut space = None;
+    let mut rest = body;
+    while !rest.is_empty() {
+        let (key, val, next) = split_pair(file, line_no, rest)?;
+        let order = Order::parse(val).ok_or_else(|| {
+            format!("{file}:{line_no}: invalid complexity order `{val}` for `{key}`")
+        })?;
+        match key {
+            "time" => assign_once(file, line_no, "time", &mut time, order)?,
+            "space" => assign_once(file, line_no, "space", &mut space, order)?,
+            other => {
+                return Err(format!(
+                    "{file}:{line_no}: unknown key `{other}` in // tops:complexity (expected `time` or `space`)"
+                ));
+            }
+        }
+        rest = next.trim_start();
+    }
+    Ok(Annotation {
+        line: line_no,
+        time,
+        space,
+    })
+}
+
+fn assign_once(
+    file: &str,
+    line_no: usize,
+    key: &str,
+    slot: &mut Option<Order>,
+    order: Order,
+) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!(
+            "{file}:{line_no}: duplicate `{key}` in // tops:complexity annotation"
+        ));
+    }
+    *slot = Some(order);
+    Ok(())
+}
+
+fn split_pair<'a>(
+    file: &str,
+    line_no: usize,
+    input: &'a str,
+) -> Result<(&'a str, &'a str, &'a str), String> {
+    let Some(eq) = input.find('=') else {
+        return Err(format!(
+            "{file}:{line_no}: malformed // tops:complexity token `{input}`; expected key=value"
+        ));
+    };
+    let key = input.get(..eq).unwrap_or_default().trim();
+    let after_eq = input
+        .get(eq.saturating_add(1)..)
+        .unwrap_or_default()
+        .trim_start();
+    let (val, rest) = if let Some(close) = after_eq
+        .starts_with("O(")
+        .then(|| after_eq.find(')'))
+        .flatten()
+    {
+        let end = close.saturating_add(1);
+        (
+            after_eq.get(..end).unwrap_or_default(),
+            after_eq.get(end..).unwrap_or_default(),
+        )
+    } else if let Some(ws) = after_eq.find(char::is_whitespace) {
+        (
+            after_eq.get(..ws).unwrap_or_default(),
+            after_eq.get(ws..).unwrap_or_default(),
+        )
+    } else {
+        (after_eq, "")
+    };
+    if key.is_empty() || val.is_empty() {
+        return Err(format!(
+            "{file}:{line_no}: malformed // tops:complexity token `{input}`; expected key=value"
+        ));
+    }
+    Ok((key, val, rest))
+}
