@@ -22,11 +22,9 @@ let
       binPath ? mainProgram,
     }:
     let
-      srcInfo =
-        sources.${system} or (throw "${pname} ${version}: unsupported system ${system}");
+      srcInfo = sources.${system} or (throw "${pname} ${version}: unsupported system ${system}");
     in
     pkgs.stdenvNoCC.mkDerivation (
-      finalAttrs:
       {
         inherit pname version;
 
@@ -44,7 +42,12 @@ let
         '';
 
         meta = {
-          inherit description homepage license mainProgram;
+          inherit
+            description
+            homepage
+            license
+            mainProgram
+            ;
           platforms = builtins.attrNames sources;
         };
       }
