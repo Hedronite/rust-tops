@@ -105,6 +105,22 @@ fn rejects_malformed_duplicate_and_unparseable_sources() {
             .claimed_time,
         None
     );
+}
+
+#[test]
+fn malformed_tokens_and_first_error_preservation() {
+    let err_empty_key =
+        scan_source("src/lib.rs", "// tops:complexity =O(1)\nfn a() {}").expect_err("empty key");
+    assert!(err_empty_key.contains("malformed"), "{err_empty_key}");
+    let err_empty_val =
+        scan_source("src/lib.rs", "// tops:complexity time=\nfn a() {}").expect_err("empty val");
+    assert!(err_empty_val.contains("malformed"), "{err_empty_val}");
+    let first_err_kept = scan_source(
+        "src/lib.rs",
+        "// tops:complexity bogus=O(1)\nfn a() {}\n// tops:complexity time=\nfn b() {}",
+    )
+    .expect_err("first");
+    assert!(first_err_kept.contains("src/lib.rs:1:"), "{first_err_kept}");
     let non_attr_stop = "// tops:complexity time=O(1)\nconst X: u8 = 0;\nfn a() {}";
     assert_eq!(
         scan_source("src/lib.rs", non_attr_stop)
@@ -122,6 +138,7 @@ fn skips_cfg_test_kani_and_scans_impl_and_trait_defaults() {
 pub struct S;
 impl S { pub fn m() {} }
 pub trait T { fn d() {} fn req(); }
+pub mod inner { pub fn inner_fn() {} }
 #[cfg(test)]
 mod t { #[test] fn tt() {} }
 #[cfg(test)]
@@ -138,7 +155,7 @@ fn kp2() {}
         .into_iter()
         .map(|e| e.name)
         .collect();
-    assert_eq!(names, vec!["m", "d"]);
+    assert_eq!(names, vec!["m", "d", "inner_fn"]);
 }
 
 #[test]

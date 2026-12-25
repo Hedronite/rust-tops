@@ -21,7 +21,7 @@ use syn::{Attribute, ImplItemFn, ItemFn, ItemImpl, ItemMod, Signature, TraitItem
 use crate::cli::ComplexityArgs;
 use crate::config::TopsConfig;
 use crate::crap_syn::skips_function;
-use crate::hot_paths::{self, is_cfg, is_kani_proof};
+use crate::hot_paths::{self, is_cfg};
 
 /// One scanned production function with its optional verified annotation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -138,9 +138,6 @@ impl<'ast> Visit<'ast> for AnnotationVisitor<'_> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if is_cfg(&node.attrs, "kani") || node.attrs.iter().any(is_kani_proof) {
-            return;
-        }
         self.record(&node.attrs, &node.sig);
     }
 
