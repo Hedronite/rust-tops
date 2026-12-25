@@ -260,9 +260,6 @@ fn apply_layer_flags(doc: &mut Value, profile: &Value, class: &str) -> Result<()
     if profile.get("compile_fail").and_then(Value::as_bool) == Some(true) {
         enable_layer(doc, "compile-fail", class)?;
     }
-    if profile.get("concurrency").and_then(Value::as_bool) == Some(false) {
-        disable_layer(doc, "concurrency", class)?;
-    }
     Ok(())
 }
 
@@ -315,11 +312,6 @@ fn apply_settings(
 
 fn enable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileError> {
     layer_slot_mut(doc, id, class)?.insert("enabled".to_string(), Value::Bool(true));
-    Ok(())
-}
-
-fn disable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileError> {
-    layer_slot_mut(doc, id, class)?.insert("enabled".to_string(), Value::Bool(false));
     Ok(())
 }
 
