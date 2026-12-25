@@ -7,17 +7,21 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 | Plane | What | Where |
 | --- | --- | --- |
 | Protocol | rust-tops contract | `PROTOCOL.md` header (`2.1.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.13.0`, Cargo `0.13.0` |
+| Package | `cargo-tops` and git tag | `v0.14.0`, Cargo `0.14.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0. Protocol 2.0.0 first ships with package 0.12.0. Protocol 2.1.0 first ships with package 0.13.0.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-25
+
+**Package 0.14.0 (protocol stays `2.1.0`), closing Phase 4 (7/7): all 11 schema crate classes ship embedded profiles (8 stable, 3 proposed), and the Nix `devShell` pins all 10 `rust-tops.lock` tools at exact versions with `nix flake check` running in CI.** `Cargo.lock` changes strictly `cargo-tops 0.13.0 → 0.14.0`; `rust-tops.lock`, `flake.lock`, and frozen files are untouched.
+
 ### Added
 
 - **Nix `devShell` at exact `rust-tops.lock` versions and `nix flake check` in CI.** Added `nix/lock-tools.nix` pinning `cargo 1.99.1` (official `gnu` tarball with `autoPatchelfHook` on Linux because upstream `musl` `cargo` is dynamically linked), `cargo-nextest 0.9.145`, `cargo-deny 0.18.9`, and `nushell 0.108.0` (static `musl` on Linux) from official release tarballs with real SRI hashes across `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` (no `x86_64-darwin`, zero new flake inputs, `rust-tops.lock` and `flake.lock` untouched). Expanded `devShells.<system>.default` to all 10 locked tools alongside `rustc`/`clippy`/`rustfmt 1.99.1`, `cargo-llvm-cov 0.9.1`, and `cargo-mutants 27.1.0` from `nixpkgs`. Added sandboxed `checks.<system>.devshell-lock-verify` verifying `cargo-tops lock --verify --max-tier 1` and exact `cargo`/`cargo-nextest`/`cargo-deny`/`nu` versions, plus a `flake-check` job running `nix flake check --no-update-lock-file --no-accept-flake-config --system x86_64-linux` in `.github/workflows/nix-tops.yml`. Updated `README.md` and `docs/CLI.md`.
 
-- **Three proposed crate-class profiles (`binary-service`, `concurrency-runtime`, `proc-macro`).** All 11 schema classes now ship embedded profiles under `crates/cargo-tops/templates/profiles/` synced to `profiles/` (`copies.toml` 97 blocks / 133 copies, packaged payload 162 / 163 total). Each new profile carries `status: proposed` (omitted from closed `rust-tops.yaml` instances), the 10 static `required_laws`, `crap.threshold: 8`, and `mutation: diff / 85 / 0`: `binary-service` (`85/80`), `concurrency-runtime` (`90/85`, `concurrency` layer disabled until a loom runner ships), and `proc-macro` (`85`, `region_min_pct` explicitly dropped via null overlay, `compile-fail` layer enabled at tier 2). `cargo tops init` prints a proposed-profile note on stderr and records it in `RUST-TOPS.md`. All 11 init goldens, `profiles_cli`, `tiers`, and `README.md` are updated; protocol stays `2.1.0`, package stays `0.13.0`, and `Cargo.lock` is untouched.
+- **Three proposed crate-class profiles (`binary-service`, `concurrency-runtime`, `proc-macro`).** All 11 schema classes now ship embedded profiles under `crates/cargo-tops/templates/profiles/` synced to `profiles/` (`copies.toml` 97 blocks / 133 copies, packaged payload 162 / 163 total). Each new profile carries `status: proposed` (omitted from closed `rust-tops.yaml` instances), the 10 static `required_laws`, `crap.threshold: 8`, and `mutation: diff / 85 / 0`: `binary-service` (`85/80`), `concurrency-runtime` (`90/85`, `concurrency` layer disabled until a loom runner ships), and `proc-macro` (`85`, `region_min_pct` explicitly dropped via null overlay, `compile-fail` layer enabled at tier 2). `cargo tops init` prints a proposed-profile note on stderr and records it in `RUST-TOPS.md`. All 11 init goldens, `profiles_cli`, `tiers`, and `README.md` are updated.
 
 ## [0.13.0] - 2026-12-25
 
