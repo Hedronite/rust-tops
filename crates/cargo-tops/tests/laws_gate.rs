@@ -443,7 +443,7 @@ const UNIT_RUN: &str = "nextest run --workspace --all-features --profile ci";
 /// The coverage run, with its LCOV under the default artifact directory.
 fn coverage_run(fixture: &Fixture) -> String {
     format!(
-        "llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path {}",
+        "llvm-cov nextest --workspace --all-features --profile ci --no-default-ignore-filename-regex --ignore-filename-regex /target/llvm-cov-target($|/)|/\\.cargo/(registry|git)/|/\\.rustup/toolchains($|/)|/rustc/[0-9a-f]+/ --lcov --output-path {}",
         fixture.repo.join("target/rust-tops/lcov.info").display()
     )
 }
@@ -1440,7 +1440,7 @@ fn a_custom_cargo_target_dir_holds_lcov_crap_and_the_laws_report() {
     let lcov = report.join("lcov.info");
     let log = cargo_log(&fixture);
     let run = format!(
-        "llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path {}",
+        "llvm-cov nextest --workspace --all-features --profile ci --no-default-ignore-filename-regex --ignore-filename-regex /target/llvm-cov-target($|/)|/\\.cargo/(registry|git)/|/\\.rustup/toolchains($|/)|/rustc/[0-9a-f]+/ --lcov --output-path {}",
         lcov.display()
     );
     assert!(log.lines().any(|line| line == run), "{run}: {log}");

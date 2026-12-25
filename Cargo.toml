@@ -7,6 +7,10 @@ members = [
     "poire/rust",
     "xtask",
 ]
+exclude = [
+    "examples/parser-codec/fuzz",
+    "examples/parser-codec/alloc-test",
+]
 
 [workspace.package]
 edition = "2021"

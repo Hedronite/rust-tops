@@ -321,8 +321,13 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
       - run: cargo install --path crates/cargo-tops --locked
-      # Every instance in this workspace is already Protocol 2.0.0.
+      # Every instance in this workspace is already Protocol 2.x.
       - run: cargo tops migrate --check
+      - run: cargo tops check --path examples/parser-codec
+      - name: parser-codec allocation proof
+        run: cargo test --manifest-path examples/parser-codec/alloc-test/Cargo.toml
+      - name: parser-codec hot bench
+        run: cargo bench --workspace --bench hot
       # The tools just installed are the pinned ones: checked on a fresh
       # `init` of a throwaway crate (the lock an adopter gets), at the tiers
       # the gate below runs.
@@ -336,6 +341,10 @@ jobs:
         env:
           # The gate's own tests include a run of the real cargo-mutants: it
           # must run here, never skip.
+          RUST_TOPS_REQUIRE_MUTANTS: "1"
+      - name: parser-codec exemplar gate
+        run: cargo tops gate --path examples/parser-codec --max-tier 1 --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+        env:
           RUST_TOPS_REQUIRE_MUTANTS: "1"
 
   # mutants-diff: class overlay. Diff-scoped; no --baseline skip; default

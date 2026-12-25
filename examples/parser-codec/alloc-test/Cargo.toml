@@ -1,0 +1,10 @@
+[package]
+name = "parser-codec-alloc-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+parser-codec = { path = ".." }
