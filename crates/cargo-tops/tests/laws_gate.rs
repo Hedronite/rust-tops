@@ -1837,13 +1837,13 @@ fn formal_kani_in_range_runs_cargo_kani_with_unwind() {
     );
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(
-        text.contains("==> [formal-kani] cargo kani -p fixture --unwind 8"),
+        text.contains("==> [formal-kani] cargo kani -p fixture --default-unwind 8"),
         "{text}"
     );
     assert!(
         cargo_log(&fixture)
             .lines()
-            .any(|line| line == "kani -p fixture --unwind 8"),
+            .any(|line| line == "kani -p fixture --default-unwind 8"),
         "{}",
         cargo_log(&fixture)
     );
