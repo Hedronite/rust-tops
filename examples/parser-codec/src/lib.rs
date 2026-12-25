@@ -7,6 +7,9 @@
 //! - `decode` returns the payload and any remaining unparsed input.
 mod varint;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub use varint::{decode_varint, encode_varint, VarIntError};
 
 /// A frame decoding or encoding failure.

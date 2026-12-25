@@ -309,6 +309,9 @@ impl<'ast> Visit<'ast> for FunctionVisitor {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        if is_cfg_test(&node.attrs) || is_cfg_kani(&node.attrs) {
+            return;
+        }
         let previous = self.impl_type.take();
         self.impl_type = match &*node.self_ty {
             syn::Type::Path(path) => path
@@ -323,6 +326,9 @@ impl<'ast> Visit<'ast> for FunctionVisitor {
     }
 
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
+        if is_cfg_test(&node.attrs) || is_cfg_kani(&node.attrs) {
+            return;
+        }
         let previous = self.impl_type.take();
         self.impl_type = Some(node.ident.to_string());
         visit::visit_item_trait(self, node);
@@ -330,7 +336,7 @@ impl<'ast> Visit<'ast> for FunctionVisitor {
     }
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        if !is_cfg_test(&node.attrs) {
+        if !is_cfg_test(&node.attrs) && !is_cfg_kani(&node.attrs) {
             visit::visit_item_mod(self, node);
         }
     }
@@ -338,7 +344,7 @@ impl<'ast> Visit<'ast> for FunctionVisitor {
 
 impl FunctionVisitor {
     fn record(&mut self, attrs: &[Attribute], sig: &Signature, block: &Block) {
-        if attrs.iter().any(|attr| attr.path().is_ident("test")) || is_cfg_test(attrs) {
+        if skips_function(attrs) {
             return;
         }
         let function = match &self.impl_type {
@@ -362,6 +368,30 @@ fn is_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
     })
+}
+
+fn is_cfg_kani(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "kani")
+    })
+}
+
+fn is_kani_proof_attr(attr: &Attribute) -> bool {
+    attr.path()
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::")
+        == "kani::proof"
+}
+
+fn skips_function(attrs: &[Attribute]) -> bool {
+    is_cfg_test(attrs)
+        || is_cfg_kani(attrs)
+        || attrs
+            .iter()
+            .any(|attr| attr.path().is_ident("test") || is_kani_proof_attr(attr))
 }
 
 #[derive(Default)]
@@ -565,6 +595,32 @@ fn outer() {\n    fn nested() {}\n}\n";
             .find(|row| row.function == "outer")
             .expect("outer");
         assert_eq!((outer.start_line, outer.end_line), (13, 15));
+    }
+
+    #[test]
+    fn cfg_kani_modules_items_and_proofs_are_not_scored() {
+        let src = "#[cfg(kani)]\nmod kani_proofs {\n    #[kani::proof]\n    #[kani::unwind(12)]\n    fn proof() { if true {} }\n    fn helper() {}\n}\n#[kani::proof]\nfn top_proof() { while false {} }\n#[cfg(kani)]\nfn hidden() {}\n#[cfg(kani)]\nimpl S { fn hidden_method(&self) {} }\n#[cfg(kani)]\ntrait T { fn hidden_default(&self) {} }\nfn kept() {}\n";
+        let rows = scan_functions("src/kani.rs", src).expect("parse");
+        let names: Vec<&str> = rows.iter().map(|row| row.function.as_str()).collect();
+        assert_eq!(names, ["kept"]);
+
+        let (dir, lcov_path) = fixture(
+            "crap-syn-kani",
+            &[
+                ("src/lib.rs", "fn kept() {}\n"),
+                (
+                    "src/kani_proofs.rs",
+                    "#[kani::proof]\n#[kani::unwind(12)]\nfn proof() { if true {} }\n",
+                ),
+            ],
+            "SF:src/lib.rs\nDA:1,1\nend_of_record\n",
+        );
+        let entries = analyze_project(&dir, "fixture", &[], &lcov_path).expect("analyze");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.function.as_str())
+            .collect();
+        assert_eq!(names, ["kept"]);
     }
 
     #[test]

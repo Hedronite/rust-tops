@@ -147,6 +147,8 @@ fn direct() {}
 #[cfg(kani)]
 mod proofs {
     fn kani_hidden() {}
+    #[kani::proof]
+    fn nested_proof() {}
 }
 #[kani::proof]
 fn proof() {}
@@ -385,7 +387,12 @@ fn non_functions_test_only_and_kani_symbols_are_rejected() {
         ("src/lib.rs::direct", "test-only"),
         ("src/lib.rs::kani_hidden", "kani-only"),
         ("src/lib.rs::proof", "kani-only"),
+        ("src/lib.rs::proofs::kani_hidden", "kani-only"),
         ("crate::proof", "kani"),
+        ("crate::proofs::kani_hidden", "kani-only"),
+        ("proofs::kani_hidden", "kani-only"),
+        ("crate::proofs::nested_proof", "kani-only"),
+        ("src/lib.rs::proofs::nested_proof", "kani-only"),
     ];
     for &(entry, want) in cases {
         set_hot_paths(&fixture, &[entry]);

@@ -464,7 +464,7 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
     let said = detail(&empty, "formal-kani");
     assert!(said.contains("#[kani::proof]"), "{said}");
     assert!(
-        !cargo_log(&empty).contains("kani --workspace"),
+        !cargo_log(&empty).contains("kani "),
         "{}",
         cargo_log(&empty)
     );
@@ -479,10 +479,34 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
     assert!(
         cargo_log(&custom)
             .lines()
-            .any(|line| line == "kani --workspace --unwind 12"),
+            .any(|line| line == "kani -p fixture --unwind 12"),
         "{}",
         cargo_log(&custom)
     );
+}
+
+#[test]
+fn exemplar_formal_kani_plans_parser_codec_with_unwind_12() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let exemplar = root.join("examples/parser-codec");
+    let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
+        .args(["gate", "--path"])
+        .arg(&exemplar)
+        .args(["--max-tier", "4", "--only", "formal-kani", "--dry-run"])
+        .current_dir(&root)
+        .output()
+        .expect("spawn cargo-tops");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("cargo kani -p parser-codec --unwind 12"),
+        "{text}"
+    );
+    assert!(!text.contains("kani --workspace"), "{text}");
 }
 
 #[test]

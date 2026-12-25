@@ -397,7 +397,7 @@ struct PublicTypeVisitor<'a> {
 
 impl PublicTypeVisitor<'_> {
     fn note(&mut self, vis: &Visibility, ident: &Ident, attrs: &[Attribute]) {
-        if is_public(vis) && !is_cfg_test(attrs) {
+        if is_public(vis) && !is_cfg_hidden(attrs) {
             self.names.insert(ident.to_string());
         }
     }
@@ -405,7 +405,7 @@ impl PublicTypeVisitor<'_> {
 
 impl<'ast> Visit<'ast> for PublicTypeVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        if !is_cfg_test(&node.attrs) {
+        if !is_cfg_hidden(&node.attrs) {
             visit::visit_item_mod(self, node);
         }
     }
@@ -753,7 +753,7 @@ impl ProductionVisitor<'_> {
     }
 
     fn note_public_type(&mut self, vis: &Visibility, ident: &Ident, attrs: &[Attribute]) {
-        if self.has_lib && is_public(vis) && !is_cfg_test(attrs) {
+        if self.has_lib && is_public(vis) && !is_cfg_hidden(attrs) {
             record_public_type(
                 &mut self.facts.public_api_items,
                 &mut self.facts.public_types,
@@ -836,8 +836,20 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         }
     }
 
+    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+        if !is_cfg_hidden(&node.attrs) {
+            visit::visit_item_const(self, node);
+        }
+    }
+
+    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+        if !is_cfg_hidden(&node.attrs) {
+            visit::visit_item_static(self, node);
+        }
+    }
+
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        if !is_cfg_test(&node.attrs) {
+        if !is_cfg_hidden(&node.attrs) {
             visit::visit_item_mod(self, node);
         }
     }
@@ -847,7 +859,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
-        if is_cfg_test(&node.attrs) {
+        if is_cfg_hidden(&node.attrs) {
             return;
         }
         self.note_public_type(&node.vis, &node.ident, &node.attrs);
@@ -856,7 +868,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
-        if is_cfg_test(&node.attrs) {
+        if is_cfg_hidden(&node.attrs) {
             return;
         }
         self.note_public_type(&node.vis, &node.ident, &node.attrs);
@@ -864,7 +876,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if is_test_fn(&node.attrs) {
+        if is_hidden_fn(&node.attrs) {
             return;
         }
         self.note_cfg_attrs(&node.attrs);
@@ -883,7 +895,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if is_cfg_test(&node.attrs) {
+        if is_cfg_hidden(&node.attrs) {
             return;
         }
         self.impl_type = impl_type_name(&node.self_ty);
@@ -892,7 +904,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        if is_test_fn(&node.attrs) {
+        if is_hidden_fn(&node.attrs) {
             return;
         }
         self.note_cfg_attrs(&node.attrs);
@@ -903,7 +915,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
-        if is_cfg_test(&node.attrs) {
+        if is_cfg_hidden(&node.attrs) {
             return;
         }
         self.note_public_type(&node.vis, &node.ident, &node.attrs);
@@ -913,7 +925,7 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
-        if is_test_fn(&node.attrs) {
+        if is_hidden_fn(&node.attrs) {
             return;
         }
         self.note_cfg_attrs(&node.attrs);
@@ -1562,6 +1574,9 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
     }
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if is_cfg_kani(&node.attrs) {
+            return;
+        }
         if self.in_test {
             visit::visit_item_mod(self, node);
             return;
@@ -1572,6 +1587,9 @@ impl<'ast> Visit<'ast> for TestVisitor<'_> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if is_cfg_kani(&node.attrs) || is_kani_proof(&node.attrs) {
+            return;
+        }
         if self.in_test || is_test_fn(&node.attrs) {
             self.scan_fn(node);
         }
@@ -1853,8 +1871,36 @@ fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+fn is_cfg_kani(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<Ident>().is_ok_and(|arg| arg == "kani")
+    })
+}
+
+fn is_kani_proof(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect::<Vec<_>>()
+            .join("::")
+            == "kani::proof"
+    })
+}
+
+fn is_cfg_hidden(attrs: &[syn::Attribute]) -> bool {
+    is_cfg_test(attrs) || is_cfg_kani(attrs)
+}
+
 fn is_test_fn(attrs: &[syn::Attribute]) -> bool {
     is_cfg_test(attrs) || attrs.iter().any(|attr| attr.path().is_ident("test"))
+}
+
+fn is_hidden_fn(attrs: &[syn::Attribute]) -> bool {
+    is_cfg_hidden(attrs)
+        || attrs.iter().any(|attr| attr.path().is_ident("test"))
+        || is_kani_proof(attrs)
 }
 
 fn impl_type_name(ty: &syn::Type) -> Option<String> {
@@ -2402,6 +2448,75 @@ mod helper {
         );
         assert!(!facts.closures.iter().any(|c| c.function == "with_nested"));
         assert!(!facts.closures.iter().any(|c| c.function == "inner"));
+    }
+
+    const KANI_SRC: &str = r#"
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    #[kani::unwind(12)]
+    pub fn proof() {
+        let c = || { if true { } };
+        let _ = c();
+        assert!("a" == "a");
+        let _ = value.unwrap_or_default();
+    }
+    fn helper() {}
+    #[cfg(unix)]
+    fn hidden_target() {}
+}
+#[kani::proof]
+fn top_proof() {
+    let c = || { if true { } };
+    let _ = c();
+    assert!("x" == "x");
+}
+#[cfg(kani)]
+pub struct KaniType;
+#[cfg(kani)]
+impl KaniType {
+    pub fn kani_method(&self) {
+        let c = || { if true { } };
+        let _ = c();
+    }
+}
+#[cfg(kani)]
+const KANI_CONST: usize = 1;
+const REAL_CONST: usize = 1;
+#[cfg(kani)]
+static KANI_STATIC: usize = 1;
+static REAL_STATIC: usize = 1;
+pub fn real() {
+    if true { }
+}
+"#;
+
+    #[test]
+    fn cfg_kani_items_and_proofs_do_not_inflate_production_facts() {
+        let scratch = Scratch::new("sf-kani");
+        write(&scratch, "src/lib.rs", KANI_SRC);
+        write(
+            &scratch,
+            "src/kani_proofs.rs",
+            "#[kani::proof]\n#[kani::unwind(12)]\nfn proof() {\n    let c = || { if true { } };\n    let _ = c();\n    assert!(\"a\" == \"a\");\n    let _ = value.unwrap_or_default();\n}\n",
+        );
+        let facts = ready(scan(&scratch, &cfg(), &Value::Null));
+        let api: Vec<&str> = facts
+            .public_api_items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(api, ["real"], "{api:?}");
+        assert!(facts.closures.is_empty(), "{:?}", facts.closures);
+        assert!(facts.unwrap_sites.is_empty(), "{:?}", facts.unwrap_sites);
+        assert!(
+            facts.source_text_assertions.is_empty(),
+            "{:?}",
+            facts.source_text_assertions
+        );
+        assert!(facts.public_types.is_empty(), "{:?}", facts.public_types);
+        assert!(facts.structs.is_empty(), "{:?}", facts.structs);
+        assert!(facts.cfg_targets.is_empty(), "{:?}", facts.cfg_targets);
     }
 
     #[test]

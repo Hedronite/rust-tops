@@ -477,7 +477,8 @@ fn kani_plan(dir: &Path, cfg: &TopsConfig) -> Plan {
     Plan::Chains(vec![vec![Step::tool([
         "cargo",
         "kani",
-        "--workspace",
+        "-p",
+        cfg.crate_.name.as_str(),
         "--unwind",
         bound.as_str(),
     ])]])

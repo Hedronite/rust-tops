@@ -588,7 +588,7 @@ mod tests {
         };
         assert_eq!(kani.len(), 1);
         let step = tool_step(kani.first().expect("kani chain"));
-        assert_eq!(step.argv, ["cargo", "kani", "--workspace", "--unwind", "8"]);
+        assert_eq!(step.argv, ["cargo", "kani", "-p", "demo", "--unwind", "8"]);
         assert_eq!(
             steps::tool_binary(&step.argv).as_deref(),
             Some("cargo-kani")
