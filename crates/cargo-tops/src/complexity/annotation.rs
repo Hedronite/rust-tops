@@ -18,48 +18,41 @@ pub(crate) enum Order {
     Unknown,
 }
 
+const ORDER_TABLE: &[(Order, &str, Option<u8>)] = &[
+    (Order::Constant, "O(1)", Some(0)),
+    (Order::Logarithmic, "O(log n)", Some(1)),
+    (Order::Linear, "O(n)", Some(2)),
+    (Order::Linearithmic, "O(n log n)", Some(3)),
+    (Order::Quadratic, "O(n^2)", Some(4)),
+    (Order::Cubic, "O(n^3)", Some(5)),
+    (Order::Exponential, "O(2^n)", Some(6)),
+    (Order::Unknown, "unknown", None),
+];
+
 impl Order {
     /// Canonical string representation used in reports and diagnostics.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Constant => "O(1)",
-            Self::Logarithmic => "O(log n)",
-            Self::Linear => "O(n)",
-            Self::Linearithmic => "O(n log n)",
-            Self::Quadratic => "O(n^2)",
-            Self::Cubic => "O(n^3)",
-            Self::Exponential => "O(2^n)",
-            Self::Unknown => "unknown",
-        }
+    pub(crate) fn as_str(self) -> &'static str {
+        ORDER_TABLE
+            .iter()
+            .find(|(order, _, _)| *order == self)
+            .map_or("unknown", |(_, label, _)| *label)
     }
 
     /// Parse a canonical complexity order token.
     pub(crate) fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "O(1)" => Some(Self::Constant),
-            "O(log n)" => Some(Self::Logarithmic),
-            "O(n)" => Some(Self::Linear),
-            "O(n log n)" => Some(Self::Linearithmic),
-            "O(n^2)" => Some(Self::Quadratic),
-            "O(n^3)" => Some(Self::Cubic),
-            "O(2^n)" => Some(Self::Exponential),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
+        let needle = raw.trim();
+        ORDER_TABLE
+            .iter()
+            .find(|(_, label, _)| *label == needle)
+            .map(|(order, _, _)| *order)
     }
 
     /// Numeric lattice rank for known bounds; `None` for [`Order::Unknown`].
-    pub(crate) const fn known_rank(self) -> Option<u8> {
-        match self {
-            Self::Constant => Some(0),
-            Self::Logarithmic => Some(1),
-            Self::Linear => Some(2),
-            Self::Linearithmic => Some(3),
-            Self::Quadratic => Some(4),
-            Self::Cubic => Some(5),
-            Self::Exponential => Some(6),
-            Self::Unknown => None,
-        }
+    pub(crate) fn known_rank(self) -> Option<u8> {
+        ORDER_TABLE
+            .iter()
+            .find(|(order, _, _)| *order == self)
+            .and_then(|(_, _, rank)| *rank)
     }
 
     /// Loop nesting depth to baseline structural order.

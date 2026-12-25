@@ -84,9 +84,7 @@ impl FileVisitor<'_> {
         if self.error.is_some() || skips_function(attrs) {
             return;
         }
-        let anchor = attrs
-            .first()
-            .map_or_else(|| sig.fn_token.span.start().line, |a| a.span().start().line);
+        let anchor = fn_anchor(attrs, sig);
         let annotation = match annotation::parse_preceding(self.file, self.lines, anchor) {
             Ok(ann) => ann,
             Err(err) => {
@@ -95,10 +93,7 @@ impl FileVisitor<'_> {
             }
         };
         let short = sig.ident.to_string();
-        let name = match &self.owner {
-            Some(owner) => format!("{owner}::{short}"),
-            None => short.clone(),
-        };
+        let name = qualified_name(self.owner.as_deref(), &short);
         let mut body = BodyVisitor::new(self.file, &name, &short);
         body.inspect_sig(sig);
         if let Some(blk) = block {
@@ -143,6 +138,19 @@ impl<'ast> Visit<'ast> for FileVisitor<'_> {
         if let Some(default) = &node.default {
             self.record_fn(&node.attrs, &node.sig, Some(default));
         }
+    }
+}
+
+fn fn_anchor(attrs: &[Attribute], sig: &syn::Signature) -> usize {
+    attrs
+        .first()
+        .map_or_else(|| sig.fn_token.span.start().line, |a| a.span().start().line)
+}
+
+fn qualified_name(owner: Option<&str>, short: &str) -> String {
+    match owner {
+        Some(prefix) => format!("{prefix}::{short}"),
+        None => short.to_string(),
     }
 }
 
@@ -308,31 +316,31 @@ impl<'a> BodyVisitor<'a> {
             .iter()
             .map(|s| s.ident.to_string())
             .collect();
-        if segs.len() == 1 {
-            let Some(target) = segs.first() else {
-                return;
-            };
-            if target == self.short_name && self.full_name == target.as_str() {
+        match segs.as_slice() {
+            [target] => self.record_single_call(target),
+            [first, method] if first == "Self" => self.record_self_call(method),
+            _ => {
+                self.unknown_reasons.insert("cross-module-call".to_string());
+            }
+        }
+    }
+
+    fn record_single_call(&mut self, target: &str) {
+        if target == self.short_name && self.full_name == target {
+            self.self_calls = self.self_calls.saturating_add(1);
+        } else {
+            self.calls.insert(target.to_string());
+        }
+    }
+
+    fn record_self_call(&mut self, method: &str) {
+        if let Some((owner, current)) = self.full_name.rsplit_once("::") {
+            if current == method {
                 self.self_calls = self.self_calls.saturating_add(1);
             } else {
-                self.calls.insert(target.clone());
+                self.calls.insert(format!("{owner}::{method}"));
             }
-            return;
         }
-        if segs.len() == 2 && segs.first().is_some_and(|s| s == "Self") {
-            let Some(method) = segs.get(1) else {
-                return;
-            };
-            if let Some((owner, current)) = self.full_name.rsplit_once("::") {
-                if current == method.as_str() {
-                    self.self_calls = self.self_calls.saturating_add(1);
-                } else {
-                    self.calls.insert(format!("{owner}::{method}"));
-                }
-            }
-            return;
-        }
-        self.unknown_reasons.insert("cross-module-call".to_string());
     }
 
     fn record_macro(&mut self, mac: &syn::Macro) {
@@ -469,17 +477,25 @@ fn loop_bound(expr: &Expr) -> LoopBound {
     }
 }
 
+fn unwrap_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Reference(r) => expr = &r.expr,
+            Expr::Group(g) => expr = &g.expr,
+            Expr::Paren(p) => expr = &p.expr,
+            other => return other,
+        }
+    }
+}
+
 fn is_constant_iter(expr: &Expr) -> bool {
-    match expr {
+    match unwrap_expr(expr) {
         Expr::Range(ExprRange {
             start: Some(s),
             end: Some(e),
             ..
         }) => is_int_lit(s) && is_int_lit(e),
         Expr::Array(_) => true,
-        Expr::Reference(r) => is_constant_iter(&r.expr),
-        Expr::Group(g) => is_constant_iter(&g.expr),
-        Expr::Paren(p) => is_constant_iter(&p.expr),
         _ => false,
     }
 }
