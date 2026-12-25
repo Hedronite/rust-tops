@@ -566,6 +566,7 @@ mod tests {
             crate_: crate::config::Crate {
                 name: "demo".into(),
                 class: "library-core".into(),
+                hot_paths: Vec::new(),
             },
             layers: Vec::new(),
             gates: Gates {

@@ -341,10 +341,18 @@ fn workspace_instance_parses_to_pre_migration_config() {
         hot_paths,
         serde_json::json!(["crates/cargo-tops/src/gate/mod.rs::run"])
     );
-    expect_value(
-        "workspace",
-        &without_kit_drop_in(without_judged_floors(config_json(&cfg))),
+    let mut value = without_kit_drop_in(without_judged_floors(config_json(&cfg)));
+    let crate_ = value
+        .pointer_mut("/crate")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("crate object");
+    assert_eq!(
+        crate_.remove("hot_paths"),
+        Some(serde_json::json!([
+            "crates/cargo-tops/src/gate/mod.rs::run"
+        ]))
     );
+    expect_value("workspace", &value);
 }
 
 const YAML11_BOOL_WORDS: &[&str] = &["yes", "no", "on", "off", "y", "n"];

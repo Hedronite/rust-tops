@@ -19,6 +19,7 @@ mod expiry;
 mod facts;
 mod floors;
 mod gate;
+mod hot_paths;
 mod init;
 mod init_meta;
 mod laws;
@@ -199,6 +200,7 @@ fn check_lock(path: &Path) -> Result<()> {
 fn check_command(path: &Path) -> Result<ExitCode> {
     let cfg = load_config(path)?;
     check(&cfg)?;
+    hot_paths::verify(path, &cfg)?;
     let problems = facts::strict_lint_floor_problems(path, &cfg);
     if !problems.is_empty() {
         // Every missing or lowered row is named once: a table with no rust
@@ -222,7 +224,11 @@ fn check_command(path: &Path) -> Result<ExitCode> {
 /// `cargo tops gate`: a config that does not load, or fails `check`, is exit
 /// 2 with a report; anything else is the gate's own verdict.
 fn run_gate(path: &Path, opts: gate::Options<'_>, base: Option<&str>) -> ExitCode {
-    match load_config(path).and_then(|cfg| check(&cfg).map(|()| cfg)) {
+    match load_config(path).and_then(|cfg| {
+        check(&cfg)?;
+        hot_paths::verify(path, &cfg)?;
+        Ok(cfg)
+    }) {
         Ok(cfg) => gate::run(path, &cfg, opts, base),
         Err(err) => gate::config_error(path, &err, opts),
     }

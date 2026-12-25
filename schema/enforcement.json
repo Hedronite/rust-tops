@@ -57,7 +57,9 @@
       "class": "declarative"
     },
     "/crate/hot_paths": {
-      "class": "declarative"
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/hot_paths.rs",
+      "via": "check"
     },
     "/layers/*/id": {
       "class": "judged",

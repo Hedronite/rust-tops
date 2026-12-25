@@ -17,9 +17,9 @@ crate:
   msrv: "1.88"
   unsafe_policy: allow-documented
   hot_paths:
-    - src/varint.rs::encode
-    - src/varint.rs::decode
-    - src/frame.rs::parse_frame
+    - src/varint.rs::encode_varint
+    - src/varint.rs::decode_varint
+    - src/lib.rs::decode_frame
 
 layers:
   - { id: static-lint, enabled: true, tier: 0, scope: workspace }

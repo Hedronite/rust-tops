@@ -115,6 +115,9 @@ pub(crate) struct Protocol {
 pub(crate) struct Crate {
     pub name: String,
     pub class: String,
+    /// Production functions on the hot paths, resolved by `hot_paths::verify`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hot_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -287,6 +290,7 @@ mod tests {
             crate_: super::Crate {
                 name: "demo".into(),
                 class: "library-core".into(),
+                hot_paths: Vec::new(),
             },
             layers: Vec::new(),
             gates: gates(&json!({})),
