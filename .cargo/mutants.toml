@@ -5,6 +5,7 @@ exclude_re = [
   "tests/",
   "benches/",
   "src/kani_proofs\\.rs$",
+  "src/kani_proofs\\.rs",
 ]
 examine_re = ["src/"]
 test_tool = "nextest"

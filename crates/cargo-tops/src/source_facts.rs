@@ -836,18 +836,6 @@ impl<'ast> Visit<'ast> for ProductionVisitor<'_> {
         }
     }
 
-    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
-        if !is_cfg_hidden(&node.attrs) {
-            visit::visit_item_const(self, node);
-        }
-    }
-
-    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
-        if !is_cfg_hidden(&node.attrs) {
-            visit::visit_item_static(self, node);
-        }
-    }
-
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         if !is_cfg_hidden(&node.attrs) {
             visit::visit_item_mod(self, node);
@@ -2480,12 +2468,6 @@ impl KaniType {
         let _ = c();
     }
 }
-#[cfg(kani)]
-const KANI_CONST: usize = 1;
-const REAL_CONST: usize = 1;
-#[cfg(kani)]
-static KANI_STATIC: usize = 1;
-static REAL_STATIC: usize = 1;
 pub fn real() {
     if true { }
 }

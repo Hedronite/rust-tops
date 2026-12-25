@@ -487,19 +487,32 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
 
 #[test]
 fn exemplar_formal_kani_plans_parser_codec_with_unwind_12() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let exemplar = root.join("examples/parser-codec");
-    let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
-        .args(["gate", "--path"])
-        .arg(&exemplar)
-        .args(["--max-tier", "4", "--only", "formal-kani", "--dry-run"])
-        .current_dir(&root)
-        .output()
-        .expect("spawn cargo-tops");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    let fixture = fixture("exemplar-kani");
+    fs::write(
+        fixture.repo.join("rust-tops.yaml"),
+        include_str!("../../../examples/parser-codec/rust-tops.yaml"),
+    )
+    .expect("exemplar config");
+    fs::create_dir_all(fixture.repo.join("src")).expect("src");
+    for (name, body) in [
+        (
+            "src/lib.rs",
+            include_str!("../../../examples/parser-codec/src/lib.rs"),
+        ),
+        (
+            "src/varint.rs",
+            include_str!("../../../examples/parser-codec/src/varint.rs"),
+        ),
+        (
+            "src/kani_proofs.rs",
+            include_str!("../../../examples/parser-codec/src/kani_proofs.rs"),
+        ),
+    ] {
+        fs::write(fixture.repo.join(name), body).expect("exemplar source");
+    }
+    let (out, text) = gate(
+        &fixture,
+        &["--max-tier", "4", "--only", "formal-kani", "--dry-run"],
     );
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
