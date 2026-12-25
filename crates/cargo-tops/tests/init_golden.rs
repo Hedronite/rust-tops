@@ -98,8 +98,11 @@ const CLASSES: &[&str] = &[
     "no-std-embedded",
     "unsafe-kernel",
     "binary-cli",
+    "binary-service",
+    "concurrency-runtime",
     "library-util",
     "ffi-bridge",
+    "proc-macro",
     "workspace-root",
 ];
 
@@ -173,7 +176,16 @@ fn run_init(class: &str) -> (support::scratch::Scratch, String) {
         "init {class} exited {}: {stderr}",
         output.status
     );
-    assert!(stderr.is_empty(), "init {class} stderr: {stderr}");
+    if matches!(
+        class,
+        "binary-service" | "concurrency-runtime" | "proc-macro"
+    ) {
+        let want =
+            format!("note: profile '{class}' is proposed (no exemplar crate in this kit yet)\n");
+        assert_eq!(stderr, want, "init {class} stderr: {stderr}");
+    } else {
+        assert!(stderr.is_empty(), "init {class} stderr: {stderr}");
+    }
     let stdout = String::from_utf8(output.stdout).expect("init stdout is utf-8");
     let rendered = dir.display().to_string();
     let stdout = stdout.replace(&rendered, "{path}");

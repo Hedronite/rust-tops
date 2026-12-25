@@ -1,0 +1,32 @@
+# Proposed profile: concurrency-runtime (no exemplar crate in this kit yet)
+class: concurrency-runtime
+status: proposed
+required_laws:
+  - ci_matrix_matches_class
+  - fmt_is_tier0
+  - lock_honesty
+  - msrv_enforced
+  - clippy_toolchain_pinned
+  - no_pedantic_group
+  - coverage_features_match_workspace
+  - artifact_check_is_its_own_step
+  - drop_in_is_a_floor_not_a_ceiling
+  - single_deny_site
+coverage:
+  line_min_pct: 90
+  region_min_pct: 85
+crap:
+  threshold: 8
+mutation:
+  scope: diff
+  kill_rate_min_pct: 85
+  unexplained_survivors_max: 0
+property: required-ordering
+fuzz: false
+concurrency: false
+miri: required
+kani: selected
+callgrind: hot-paths
+strict:
+  library_only: true
+  avoid_breaking_exported_api: true

@@ -1,0 +1,151 @@
+# rust-tops reference workflow (v0.1.0 harvest) — FLOOR, not ceiling.
+# Copy to .github/workflows/rust-tops.yml; edit {TOKENS}; add instance
+# sysdeps. Never remove a job your class requires to look greener on a
+# headerless runner. `cargo tops init` appends the class jobs §4 requires
+# (fuzz-smoke, miri, kani, callgrind-hot).
+#
+# Toolchain: rust-toolchain.toml (written by init from crate.msrv) is the
+# pin. Each job reads its channel and hands it to dtolnay/rust-toolchain,
+# which is pinned by commit and has no default toolchain. No job installs
+# `stable` (law.clippy_toolchain_pinned).
+#
+# Harvested applying this protocol to a parser-codec + binary-cli workspace
+# with optional FFI:
+#   1. A feature that links FFI is a *build* requirement. --all-features
+#      counts. ubuntu-latest ships no C-ABI headers. Install sysdeps in
+#      every job that enables the feature (law.sysdeps_before_all_features).
+#   2. Declared MSRV must equal the locked graph's max rustc, including
+#      target-gated deps (Darwin 1.88 != Linux 1.89 is not a vote).
+#   3. -D warnings belongs on the clippy command, not job-level RUSTFLAGS.
+#   4. Record-only still fails when the artifact is empty. test -s is its
+#      own shell block, never an indented orphan.
+#   5. Job ids are load-bearing if branch protection pins them. Rename is
+#      a product change. Extra matrix keys rename GitHub checks.
+#   6. Drop-in is a floor. Instance matrices may add Darwin / mutants /
+#      fuzz / composite sysdeps actions; they may not drop sysdeps or MSRV.
+#   7. Do not put --fail-under-lines in this floor. Coverage floors live
+#      in rust-tops.yaml by class. Record the LCOV; assert it is nonempty.
+#
+# Two base jobs: `msrv` and `tops-gate`. `tops-gate` installs the
+# attested, checksummed cargo-tops release binary (no compile in adopter
+# CI) and runs the one gate that enforces lint, tests and coverage.
+name: rust-tops
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Do NOT set RUSTFLAGS=-D warnings here.
+
+jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml is crate.msrv, so this checks the declared MSRV.
+      - id: toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # 2026-10-16
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # {SYSDEPS}
+      - run: cargo check --workspace --all-features --locked
+
+  # Runs the gate rust-tops.yaml declares: every enabled layer at tier <= 1,
+  # laws included when they are on. Not a --dry-run. fetch-depth: 0 because
+  # the mutation layer diffs against the base branch, which a depth-1 checkout
+  # does not have. --base names that branch: actions/checkout may not create
+  # origin/HEAD, and a gate with no base fails under CI.
+  # The cargo-tops version is pinned to the release that built the gate; bump
+  # it when the kit publishes. The release binary is verified against both
+  # SHA256SUMS and its GitHub build-provenance attestation before it runs.
+  # Since 2.0.0 the gate enforces the coverage floors and one CRAP threshold
+  # from rust-tops.yaml with its in-process native `syn` engine. Name a
+  # top-level baseline there under ratchet (PROTOCOL.md §16).
+  tops-gate:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TOPS_VERSION: "0.13.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install cargo-tops
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          os="$(uname -s)"
+          arch="$(uname -m)"
+          case "${os}-${arch}" in
+            Linux-x86_64) target="x86_64-unknown-linux-gnu" ;;
+            Darwin-arm64) target="aarch64-apple-darwin" ;;
+            *) echo "unsupported platform: ${os}-${arch}" >&2; exit 1 ;;
+          esac
+          archive="cargo-tops-v${CARGO_TOPS_VERSION}-${target}.tar.gz"
+          base="https://github.com/Hedronite/rust-tops/releases/download/v${CARGO_TOPS_VERSION}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "${tmp}"' EXIT
+          curl --fail --silent --show-error --location --output "${tmp}/${archive}" "${base}/${archive}"
+          curl --fail --silent --show-error --location --output "${tmp}/SHA256SUMS" "${base}/SHA256SUMS"
+          line="$(grep -E "  ${archive//./\\.}\$" "${tmp}/SHA256SUMS")"
+          if [ -z "${line}" ]; then
+            echo "SHA256SUMS has no entry for ${archive}" >&2
+            exit 1
+          fi
+          if [ "${os}" = "Linux" ]; then
+            (cd "${tmp}" && printf '%s\n' "${line}" | sha256sum -c -)
+          else
+            (cd "${tmp}" && printf '%s\n' "${line}" | shasum -a 256 -c -)
+          fi
+          gh attestation verify "${tmp}/${archive}" \
+            --repo Hedronite/rust-tops \
+            --signer-workflow Hedronite/rust-tops/.github/workflows/release.yml
+          tar --extract --gzip --file "${tmp}/${archive}" --directory "${tmp}"
+          mkdir -p "${HOME}/.local/bin"
+          install -m 0755 "${tmp}/cargo-tops-v${CARGO_TOPS_VERSION}-${target}/cargo-tops" "${HOME}/.local/bin/cargo-tops"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+      - id: toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # 2026-10-16
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy, rustfmt, llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # {SYSDEPS}
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-deny@0.18.9
+          fallback: none
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-nextest@0.9.145
+          fallback: none
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # The installed tools are the pinned ones, at the tiers the gate runs.
+      - run: cargo tops lock --verify --max-tier 1
+      - run: cargo tops gate --max-tier 1 --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
+      - run: cargo tops baseline --check --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"

@@ -199,6 +199,14 @@ from = "crates/cargo-tops/templates/profiles/binary-cli.yaml"
 to = ["profiles/binary-cli.yaml"]
 
 [[copy]]
+from = "crates/cargo-tops/templates/profiles/binary-service.yaml"
+to = ["profiles/binary-service.yaml"]
+
+[[copy]]
+from = "crates/cargo-tops/templates/profiles/concurrency-runtime.yaml"
+to = ["profiles/concurrency-runtime.yaml"]
+
+[[copy]]
 from = "crates/cargo-tops/templates/profiles/ffi-bridge.yaml"
 to = ["profiles/ffi-bridge.yaml"]
 
@@ -217,6 +225,10 @@ to = ["profiles/no-std-embedded.yaml"]
 [[copy]]
 from = "crates/cargo-tops/templates/profiles/parser-codec.yaml"
 to = ["profiles/parser-codec.yaml"]
+
+[[copy]]
+from = "crates/cargo-tops/templates/profiles/proc-macro.yaml"
+to = ["profiles/proc-macro.yaml"]
 
 [[copy]]
 from = "crates/cargo-tops/templates/profiles/unsafe-kernel.yaml"

@@ -127,9 +127,19 @@ fn fill_record(
                 let value = doc.pointer(pointer).filter(|_| !pointer.is_empty());
                 text.replace(mark, &record_value(value, absent))
             });
-    text.replace("{{commands}}", commands)
+    let text = text
+        .replace("{{commands}}", commands)
         .replace("{{baseline_section}}", baseline_section)
-        .replace("{{exemptions_section}}", exemptions)
+        .replace("{{exemptions_section}}", exemptions);
+    match doc.pointer("/crate/class").and_then(serde_json::Value::as_str) {
+        Some(class) if crate::profile_data::is_proposed(class) => text.replace(
+            "## Run the gate locally",
+            &format!(
+                "> Note: profile `{class}` is **proposed** (no exemplar crate in this kit yet).\n\n## Run the gate locally"
+            ),
+        ),
+        _ => text,
+    }
 }
 
 fn record_value(value: Option<&serde_json::Value>, absent: &str) -> String {

@@ -119,7 +119,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | --- | --- | --- |
 | Protocol | 2.1.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
 | Package | 0.13.0 | [`Cargo.toml`](Cargo.toml), [`v0.13.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.13.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
-| Class floors | 8 CLI classes | Eight profile files in [`profiles/`](profiles/); the schema names eleven classes |
+| Class floors | 11 CLI classes | Eleven profile files in [`profiles/`](profiles/) (8 stable, 3 proposed); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |
 | Lean | 4.34.0 TOFU | [`spec/lean.lock`](spec/lean.lock) (CI spec check only; adopters need no Lean) |
 
@@ -178,7 +178,7 @@ The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 30 single-cheat f
 - **`hot_paths` resolved, not just carried:** `cargo tops check` and the `gate` preflight both resolve every `crate.hot_paths` entry against production Rust functions (file-qualified, module-qualified, `Type::method` and trait defaults); unknown, ambiguous, duplicate, test-only/`#[cfg(kani)]`, symlinked, excluded or unparseable entries exit 2 before any gate command. `hot_paths: []` passes cleanly.
 - **Deep nightly CI:** `.github/workflows/deep-nightly.yml` runs `--max-tier 4` on `examples/parser-codec` plus the class-keyword `fuzz-smoke`, `miri`, `kani`, and `callgrind-hot` jobs on Ubuntu x86_64.
 - **25 of 53 laws wired:** The other 28 laws report `not-evaluated` until source readers land.
-- **8 CLI classes:** `binary-service`, `concurrency-runtime`, and `proc-macro` exist in the schema without CLI profiles yet.
+- **11 CLI classes:** 8 stable profiles plus 3 proposed profiles (`binary-service`, `concurrency-runtime`, `proc-macro`; no exemplar crate in this kit yet).
 - **Nix platforms:** `aarch64-darwin`, `aarch64-linux`, and `x86_64-linux` (`x86_64-darwin` dropped with nixpkgs 26.11).
 
 </details>

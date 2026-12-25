@@ -178,7 +178,7 @@ fn every_profile_and_template_requires_the_static_ten_laws() {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "yaml"))
         .count();
-    assert_eq!(profile_count, 8);
+    assert_eq!(profile_count, 11);
 }
 
 #[test]

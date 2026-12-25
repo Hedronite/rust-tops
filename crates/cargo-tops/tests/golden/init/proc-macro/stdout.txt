@@ -1,0 +1,13 @@
+wrote {path}/rust-tops.yaml
+wrote {path}/rust-tops.lock
+wrote {path}/rust-toolchain.toml
+wrote {path}/AGENTS.md
+wrote {path}/RUST-TOPS.md
+wrote {path}/clippy.toml
+wrote {path}/.config/nextest.toml
+wrote {path}/.cargo/mutants.toml
+wrote {path}/deny.toml
+wrote {path}/.github/workflows/rust-tops.yml
+note: {path}/Cargo.toml gained 41 strict lint row(s) in [lints]
+initialized rust-tops for golden-crate (proc-macro) in {path}
+next: cargo tops check && cargo tops gate
