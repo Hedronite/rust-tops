@@ -5,7 +5,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "cargo-tops";
-  version = "0.12.0";
+  version = "0.13.0";
 
   src = lib.cleanSource ../.;
 

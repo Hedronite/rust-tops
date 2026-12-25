@@ -5,7 +5,7 @@
 
 stdenvNoCC.mkDerivation {
   pname = "rust-tops-laws";
-  version = "0.12.0";
+  version = "0.13.0";
 
   src = lib.fileset.toSource {
     root = ../.;

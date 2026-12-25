@@ -4,14 +4,14 @@
 
 ## Quick start
 
-`cargo-tops` 0.12.0 ships protocol 2.1.0, including `doctor`, `adopt` with managed skills, the laws catalog (`laws list` / `laws explain`), command-matching law readers with `X3` required-law honesty, ten source-backed law readers with `source_unparseable` reason codes, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
+`cargo-tops` 0.13.0 ships protocol 2.1.0, including `doctor`, `adopt` with managed skills, the laws catalog (`laws list` / `laws explain`), command-matching law readers with `X3` required-law honesty, ten source-backed law readers with `source_unparseable` reason codes, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
 
 ### Install the orchestrator
 
 The crate needs a license, a commit and, for `parser-codec`, a test with a `::` name segment starting with `property` (such as `property::roundtrip`), or the first `gate` also fails `static-lint`, `mutation` and `property`.
 
 ```bash
-cargo install cargo-tops --version 0.12.0 --locked
+cargo install cargo-tops --version 0.13.0 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate
 cargo tops check
 cargo tops gate             # fails: enforce is ratchet and there is no ledger yet
@@ -170,7 +170,7 @@ A record for one file, or one without a `symbol`, does not lift a row.
 
 ### Or copy the files
 
-Run these in your crate, with `kit` naming a checkout of the [`v0.12.0`](https://github.com/Hedronite/rust-tops/tree/v0.12.0) tag:
+Run these in your crate, with `kit` naming a checkout of the [`v0.13.0`](https://github.com/Hedronite/rust-tops/tree/v0.13.0) tag:
 
 ```bash
 kit=../rust-tops
