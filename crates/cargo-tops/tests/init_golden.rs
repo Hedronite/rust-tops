@@ -79,6 +79,10 @@
 //!
 //! `RUST_TOPS_BLESS` rewrites these files for a local re-record.
 //! CI does not set it.
+//!
+//! Re-recorded for package 0.13.0 (protocol 2.1.0): `RUST-TOPS.md` spec tag,
+//! `cargo-tops` install line, drop-in `CARGO_TOPS_VERSION`, `spec_uri`, and
+//! shared `AGENTS.md` links updated to `v0.13.0` / `0.13.0`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
