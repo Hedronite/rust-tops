@@ -249,14 +249,19 @@ fn apply_profile(
             overlay(doc, pointer, src, class)?;
         }
     }
-    if profile.get("compile_fail").and_then(Value::as_bool) == Some(true) {
-        set_layer_enabled(doc, "compile-fail", true, class)?;
-    }
-    if profile.get("concurrency").and_then(Value::as_bool) == Some(false) {
-        set_layer_enabled(doc, "concurrency", false, class)?;
-    }
+    apply_layer_flags(doc, profile, class)?;
     if inherits_per_package(profile) {
         drop_unset_floors(doc, profile);
+    }
+    Ok(())
+}
+
+fn apply_layer_flags(doc: &mut Value, profile: &Value, class: &str) -> Result<(), ProfileError> {
+    if profile.get("compile_fail").and_then(Value::as_bool) == Some(true) {
+        enable_layer(doc, "compile-fail", class)?;
+    }
+    if profile.get("concurrency").and_then(Value::as_bool) == Some(false) {
+        disable_layer(doc, "concurrency", class)?;
     }
     Ok(())
 }
@@ -309,17 +314,21 @@ fn apply_settings(
 }
 
 fn enable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileError> {
-    set_layer_enabled(doc, id, true, class)
+    layer_slot_mut(doc, id, class)?.insert("enabled".to_string(), Value::Bool(true));
+    Ok(())
 }
 
-fn set_layer_enabled(
-    doc: &mut Value,
+fn disable_layer(doc: &mut Value, id: &str, class: &str) -> Result<(), ProfileError> {
+    layer_slot_mut(doc, id, class)?.insert("enabled".to_string(), Value::Bool(false));
+    Ok(())
+}
+
+fn layer_slot_mut<'a>(
+    doc: &'a mut Value,
     id: &str,
-    enabled: bool,
     class: &str,
-) -> Result<(), ProfileError> {
-    let layer = doc
-        .pointer_mut("/layers")
+) -> Result<&'a mut Map<String, Value>, ProfileError> {
+    doc.pointer_mut("/layers")
         .and_then(Value::as_array_mut)
         .and_then(|layers| {
             layers
@@ -327,9 +336,7 @@ fn set_layer_enabled(
                 .find(|l| l.get("id").and_then(Value::as_str) == Some(id))
         })
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| invalid(class, format!("template has no {id} layer")))?;
-    layer.insert("enabled".to_string(), Value::Bool(enabled));
-    Ok(())
+        .ok_or_else(|| invalid(class, format!("template has no {id} layer")))
 }
 
 fn overlay(doc: &mut Value, pointer: &str, src: &Value, class: &str) -> Result<(), ProfileError> {

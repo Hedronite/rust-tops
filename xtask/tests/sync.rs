@@ -767,7 +767,7 @@ fn the_list_names_the_hand_copies_and_nothing_else() {
             "{name}"
         );
     }
-    assert_eq!(pairs.len(), 130);
+    assert_eq!(pairs.len(), 133);
 }
 
 #[test]
