@@ -1,0 +1,146 @@
+# Rust-TOPS 2.1.0 instance for the parser-codec exemplar.
+# Validate against schema/rust-tops.schema.json
+
+protocol:
+  id: rust-tops
+  version: "2.1.0"
+  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.12.0/PROTOCOL.md"
+  adopted: "2026-12-24"
+
+enforce: hard
+
+crate:
+  name: parser-codec
+  class: parser-codec
+  edition: "2021"
+  msrv: "1.99.1"
+  unsafe_policy: forbid
+  hot_paths:
+    - src/varint.rs::encode_varint
+    - src/varint.rs::decode_varint
+    - src/lib.rs::decode_frame
+
+layers:
+  - { id: static-lint, enabled: true, tier: 0, scope: workspace }
+  - { id: unit, enabled: true, tier: 0, scope: lib }
+  - { id: doc, enabled: true, tier: 0, scope: lib }
+  - { id: integration, enabled: true, tier: 1, scope: tests }
+  - { id: acceptance, enabled: false, tier: 1, scope: tests }
+  - { id: snapshot, enabled: false, tier: 2, scope: tests }
+  - { id: compile-fail, enabled: false, tier: 2, scope: tests }
+  - { id: coverage, enabled: true, tier: 0, scope: lib }
+  - { id: crap, enabled: true, tier: 0, scope: lib }
+  - { id: mutation, enabled: true, tier: 1, scope: diff }
+  - { id: property, enabled: true, tier: 1, scope: lib }
+  - { id: fuzz, enabled: true, tier: 3, scope: lib }
+  - { id: concurrency, enabled: false, tier: 3, scope: lib }
+  - { id: miri, enabled: false, tier: 3, scope: unsafe }
+  - { id: sanitizer, enabled: false, tier: 3, scope: unsafe }
+  - { id: formal-kani, enabled: true, tier: 4, scope: hot-paths }
+  - { id: bench-criterion, enabled: false, tier: 5, scope: hot-paths }
+  - { id: bench-callgrind, enabled: true, tier: 4, scope: hot-paths }
+  - { id: security-advisory, enabled: true, tier: 0, scope: workspace }
+  - { id: density-audit, enabled: true, tier: 5, scope: workspace }
+  - { id: laws, enabled: false, tier: 0, scope: workspace }
+
+gates:
+  lint:
+    clippy_deny:
+      - warnings
+      - clippy::correctness
+      - clippy::suspicious
+      - clippy::perf
+      - clippy::complexity
+      - clippy::dbg_macro
+    fmt_check: true
+    cognitive_complexity_max: 12
+    too_many_lines_max: 40
+    too_many_arguments_max: 6
+  unit:
+    must_pass: true
+    allow_ignored: false
+    nextest_profile: ci
+  coverage:
+    tool: cargo-llvm-cov
+    line_min_pct: 95
+    region_min_pct: 90
+    branch_min_pct: null
+    per_file_line_min_pct: 90
+    exclude_globs:
+      - tests/**
+      - benches/**
+      - examples/**
+      - alloc-test/**
+      - fuzz/**
+      - src/generated/**
+  crap:
+    formula: "CC^2 * (1 - cov)^3 + CC"
+    threshold: 6
+    classic_crappy: 30
+    scar_guard: true
+  mutation:
+    tool: cargo-mutants
+    scope: diff
+    kill_rate_min_pct: 95
+    unexplained_survivors_max: 0
+    timeout_multiplier: 2
+  property:
+    framework: proptest
+    cases_ci: 256
+    cases_nightly: 2048
+    required_on_classes:
+      - parser-codec
+      - library-core
+      - unsafe-kernel
+  fuzz:
+    engine: libfuzzer
+    pr_smoke_seconds: 30
+    nightly_seconds: 7200
+  formal:
+    kani_required_on_unsafe_kernels: true
+    unwind_bound_default: 12
+  performance:
+    ci_tool: gungraun
+    local_tool: criterion
+    instruction_regression_max_pct: 2
+    estimated_cycles_regression_max_pct: 5
+
+density:
+  production_sloc_policy: minimum necessary lines that preserve named invariants, performance, and reviewability
+  max_fn_sloc: 40
+  max_fn_cc: 8
+  allow_long_table_functions: true
+  rules:
+    - one function, one named job
+    - enum+match over boolean modes
+    - no clone on hot_paths without a why-comment
+    - no trait or builder with a single impl
+    - unwrap only for programmer-invariant bugs
+    - tests may be table-driven; production may not be copy-pasted
+
+performance:
+  hot_path_requirements:
+    - decode allocates nothing on the success path
+    - encode writes into impl Write; callers supply the buffer
+    - Callgrind Ir regression on listed symbols ≤ 2%
+  release_profile:
+    opt-level: 3
+    lto: thin
+    codegen-units: 1
+    debug: 0
+    panic: abort
+
+agent:
+  guidelines_file: AGENTS.md
+  may_run_tools: true
+  must_not_write_tests_from_impl: true
+  must_not_split_for_crap_alone: true
+  required_before_pr:
+    - fmt
+    - clippy
+    - nextest
+    - llvm-cov
+    - crap
+    - mutants-diff
+
+exemptions: []

@@ -90,4 +90,27 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn frame_boundaries_zero_one_and_max() {
+        assert_eq!(encode_frame(&mut Vec::new(), &[]), Err(FrameError::Empty));
+        let mut one = Vec::new();
+        encode_frame(&mut one, b"x").unwrap();
+        assert_eq!(decode_frame(&one).unwrap(), (&b"x"[..], &[][..]));
+        let payload = vec![0xab; 255];
+        let mut max = Vec::new();
+        encode_frame(&mut max, &payload).unwrap();
+        assert_eq!(decode_frame(&max).unwrap(), (payload.as_slice(), &[][..]));
+        assert_eq!(
+            decode_frame(&[255, 0xab]),
+            Err(FrameError::Truncated {
+                expected: 255,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            encode_frame(&mut Vec::new(), &vec![0u8; 256]),
+            Err(FrameError::Empty)
+        );
+    }
 }

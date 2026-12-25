@@ -284,9 +284,9 @@ mod tests {
             coverage,
             [
                 "mkdir -p /r",
-                "cargo llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path /r/lcov.info",
+                "cargo llvm-cov nextest --workspace --all-features --profile ci --no-default-ignore-filename-regex --ignore-filename-regex /target/llvm-cov-target($|/)|/\\.cargo/(registry|git)/|/\\.rustup/toolchains($|/)|/rustc/[0-9a-f]+/ --lcov --output-path /r/lcov.info",
                 "test -s /r/lcov.info",
-                "cargo llvm-cov report --json --summary-only --output-path /r/coverage.json",
+                "cargo llvm-cov report --json --summary-only --no-default-ignore-filename-regex --ignore-filename-regex /target/llvm-cov-target($|/)|/\\.cargo/(registry|git)/|/\\.rustup/toolchains($|/)|/rustc/[0-9a-f]+/ --output-path /r/coverage.json",
                 "test -s /r/coverage.json",
             ]
         );
