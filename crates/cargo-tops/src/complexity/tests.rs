@@ -237,6 +237,7 @@ fn order_lattice_covers_all_tokens() {
     assert_eq!(Order::Linear.mul_n(), Order::Quadratic);
     assert_eq!(Order::Cubic.mul_n(), Order::Cubic);
     assert_eq!(Order::Exponential.mul_n(), Order::Exponential);
+    assert_eq!(Order::Unknown.mul_n(), Order::Unknown);
 }
 
 #[test]

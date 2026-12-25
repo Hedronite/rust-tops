@@ -80,27 +80,34 @@ struct FileVisitor<'a> {
 }
 
 impl FileVisitor<'_> {
-    fn record_fn(&mut self, attrs: &[Attribute], sig: &syn::Signature, block: Option<&syn::Block>) {
+    fn record_fn(&mut self, attrs: &[Attribute], sig: &syn::Signature, block: &syn::Block) {
         if self.error.is_some() || skips_function(attrs) {
             return;
         }
-        let anchor = fn_anchor(attrs, sig);
-        let annotation = match annotation::parse_preceding(self.file, self.lines, anchor) {
-            Ok(ann) => ann,
-            Err(err) => {
-                self.error = Some(err);
-                return;
-            }
+        let Some(annotation) = self.read_annotation(attrs, sig) else {
+            return;
         };
         let short = sig.ident.to_string();
         let name = qualified_name(self.owner.as_deref(), &short);
         let mut body = BodyVisitor::new(self.file, &name, &short);
         body.inspect_sig(sig);
-        if let Some(blk) = block {
-            body.visit_block(blk);
-        }
+        body.visit_block(block);
         self.out
             .push(body.into_raw(&self.module, sig.fn_token.span.start().line, annotation));
+    }
+
+    fn read_annotation(
+        &mut self,
+        attrs: &[Attribute],
+        sig: &syn::Signature,
+    ) -> Option<Option<Annotation>> {
+        match annotation::parse_preceding(self.file, self.lines, fn_anchor(attrs, sig)) {
+            Ok(ann) => Some(ann),
+            Err(err) => {
+                self.error = Some(err);
+                None
+            }
+        }
     }
 }
 
@@ -127,16 +134,16 @@ impl<'ast> Visit<'ast> for FileVisitor<'_> {
         if is_cfg(&node.attrs, "kani") || node.attrs.iter().any(is_kani_proof) {
             return;
         }
-        self.record_fn(&node.attrs, &node.sig, Some(&node.block));
+        self.record_fn(&node.attrs, &node.sig, &node.block);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.record_fn(&node.attrs, &node.sig, Some(&node.block));
+        self.record_fn(&node.attrs, &node.sig, &node.block);
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
         if let Some(default) = &node.default {
-            self.record_fn(&node.attrs, &node.sig, Some(default));
+            self.record_fn(&node.attrs, &node.sig, default);
         }
     }
 }
@@ -478,14 +485,16 @@ fn loop_bound(expr: &Expr) -> LoopBound {
 }
 
 fn unwrap_expr(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Reference(r) => expr = &r.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Paren(p) => expr = &p.expr,
-            other => return other,
-        }
+    while let Expr::Reference(r) = expr {
+        expr = &r.expr;
     }
+    if let Expr::Paren(p) = expr {
+        return unwrap_expr(&p.expr);
+    }
+    if let Expr::Group(g) = expr {
+        return unwrap_expr(&g.expr);
+    }
+    expr
 }
 
 fn is_constant_iter(expr: &Expr) -> bool {

@@ -66,14 +66,20 @@ impl Order {
     }
 
     /// Raise a known time bound by one loop factor, capped at `O(n^3)`.
-    pub(crate) const fn mul_n(self) -> Self {
-        match self {
-            Self::Constant | Self::Logarithmic => Self::Linear,
-            Self::Linear | Self::Linearithmic => Self::Quadratic,
-            Self::Quadratic | Self::Cubic => Self::Cubic,
-            Self::Exponential => Self::Exponential,
-            Self::Unknown => Self::Unknown,
-        }
+    pub(crate) fn mul_n(self) -> Self {
+        const NEXT: &[(Order, Order)] = &[
+            (Order::Constant, Order::Linear),
+            (Order::Logarithmic, Order::Linear),
+            (Order::Linear, Order::Quadratic),
+            (Order::Linearithmic, Order::Quadratic),
+            (Order::Quadratic, Order::Cubic),
+            (Order::Cubic, Order::Cubic),
+            (Order::Exponential, Order::Exponential),
+            (Order::Unknown, Order::Unknown),
+        ];
+        NEXT.iter()
+            .find(|(from, _)| *from == self)
+            .map_or(self, |(_, to)| *to)
     }
 
     /// Return the larger of two bounds, ignoring `Unknown`.

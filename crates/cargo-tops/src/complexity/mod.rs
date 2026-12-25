@@ -110,7 +110,7 @@ pub(crate) fn analyze_sources(
     Ok(CrateReport { functions })
 }
 
-fn mutual_recursion_set(raws: &[RawFn]) -> BTreeSet<(Vec<String>, String)> {
+fn build_call_edges(raws: &[RawFn]) -> BTreeMap<(Vec<String>, String), BTreeSet<String>> {
     let mut by_mod: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
     for raw in raws {
         by_mod
@@ -118,30 +118,34 @@ fn mutual_recursion_set(raws: &[RawFn]) -> BTreeSet<(Vec<String>, String)> {
             .or_default()
             .insert(raw.name.clone());
     }
-    let mut edges: BTreeMap<(Vec<String>, String), BTreeSet<String>> = BTreeMap::new();
-    for raw in raws {
-        let Some(names) = by_mod.get(&raw.module) else {
-            continue;
-        };
-        let key = (raw.module.clone(), raw.name.clone());
-        let targets = raw
-            .calls
-            .iter()
-            .filter(|c| names.contains(*c))
-            .cloned()
-            .collect();
-        edges.insert(key, targets);
-    }
-    let mut mutual = BTreeSet::new();
-    for ((module, name), targets) in &edges {
-        let hits_cycle = targets
-            .iter()
-            .any(|next| next != name && reaches(&edges, module, next, name));
-        if hits_cycle {
-            mutual.insert((module.clone(), name.clone()));
-        }
-    }
-    mutual
+    raws.iter()
+        .map(|raw| {
+            let targets = by_mod
+                .get(&raw.module)
+                .map(|names| {
+                    raw.calls
+                        .iter()
+                        .filter(|c| names.contains(*c))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            ((raw.module.clone(), raw.name.clone()), targets)
+        })
+        .collect()
+}
+
+fn mutual_recursion_set(raws: &[RawFn]) -> BTreeSet<(Vec<String>, String)> {
+    let edges = build_call_edges(raws);
+    edges
+        .iter()
+        .filter(|((module, name), targets)| {
+            targets
+                .iter()
+                .any(|next| next != name && reaches(&edges, module, next, name))
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn reaches(
