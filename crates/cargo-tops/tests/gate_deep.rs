@@ -211,12 +211,20 @@ fn path(fixture: &Fixture) -> std::ffi::OsString {
 }
 
 fn gate(fixture: &Fixture, args: &[&str]) -> (Output, String) {
+    gate_with_path(fixture, args, &path(fixture))
+}
+
+fn gate_with_path(
+    fixture: &Fixture,
+    args: &[&str],
+    path_env: &std::ffi::OsStr,
+) -> (Output, String) {
     lints::write_strict_table(&fixture.repo);
     let out = Command::new(env!("CARGO_BIN_EXE_cargo-tops"))
         .args(["gate", "--path"])
         .arg(&fixture.repo)
         .args(args)
-        .env("PATH", path(fixture))
+        .env("PATH", path_env)
         .env("HOME", &fixture.home)
         .env("CARGO_STUB_LOG", fixture.root.join("cargo.log"))
         .env("MARKERS", &fixture.markers)
@@ -479,7 +487,7 @@ fn formal_kani_requires_a_proof_harness_and_passes_the_unwind_bound() {
     assert!(
         cargo_log(&custom)
             .lines()
-            .any(|line| line == "kani -p fixture --unwind 12"),
+            .any(|line| line == "kani -p fixture --default-unwind 12"),
         "{}",
         cargo_log(&custom)
     );
@@ -516,7 +524,7 @@ fn exemplar_formal_kani_plans_parser_codec_with_unwind_12() {
     );
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(
-        text.contains("cargo kani -p parser-codec --unwind 12"),
+        text.contains("cargo kani -p parser-codec --default-unwind 12"),
         "{text}"
     );
     assert!(!text.contains("kani --workspace"), "{text}");
@@ -554,11 +562,29 @@ fn bench_callgrind_is_a_missing_tool_on_non_linux() {
 }
 
 #[cfg(target_os = "linux")]
+fn path_without_valgrind(fixture: &Fixture) -> std::ffi::OsString {
+    for tool in ["sh", "git", "dirname", "env"] {
+        if let Some(real) = ["/usr/bin", "/bin"]
+            .into_iter()
+            .map(|dir| Path::new(dir).join(tool))
+            .find(|p| p.is_file())
+        {
+            let link = fixture.bin.join(tool);
+            if !link.exists() {
+                std::os::unix::fs::symlink(real, link).expect("symlink system tool");
+            }
+        }
+    }
+    fixture.bin.clone().into_os_string()
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn bench_callgrind_needs_valgrind_on_linux_and_runs_the_hot_bench() {
     let missing = fixture("callgrind-missing");
     enable_only(&missing, &["bench-callgrind"]);
-    let (out, text) = gate(&missing, &["--max-tier", "4"]);
+    let isolated = path_without_valgrind(&missing);
+    let (out, text) = gate_with_path(&missing, &["--max-tier", "4"], &isolated);
     assert_eq!(out.status.code(), Some(3), "{text}");
     assert_eq!(verdict(&missing, "bench-callgrind"), "tool-missing");
     assert!(text.contains("valgrind"), "{text}");

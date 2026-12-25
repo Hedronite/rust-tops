@@ -479,7 +479,7 @@ fn kani_plan(dir: &Path, cfg: &TopsConfig) -> Plan {
         "kani",
         "-p",
         cfg.crate_.name.as_str(),
-        "--unwind",
+        "--default-unwind",
         bound.as_str(),
     ])]])
 }
