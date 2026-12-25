@@ -864,7 +864,7 @@ fn a_1_5_0_instance_is_rejected_by_the_protocol_2_0_0_loader() {
         let (code, text) = run_tops(&fixture, command);
         assert_eq!(code, Some(2), "{command}: {text}");
         assert!(
-            text.contains("rust-tops.yaml is protocol 1.5.0; cargo-tops 0.13.0 implements 2.1.0. Run cargo tops migrate --path "),
+            text.contains("rust-tops.yaml is protocol 1.5.0; cargo-tops 0.14.0 implements 2.1.0. Run cargo tops migrate --path "),
             "{command}: {text}"
         );
         assert!(!text.contains("does not match schema"), "{command}: {text}");

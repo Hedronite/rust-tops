@@ -83,6 +83,9 @@
 //! Re-recorded for package 0.13.0 (protocol 2.1.0): `RUST-TOPS.md` spec tag,
 //! `cargo-tops` install line, drop-in `CARGO_TOPS_VERSION`, `spec_uri`, and
 //! shared `AGENTS.md` links updated to `v0.13.0` / `0.13.0`.
+//!
+//! Re-recorded for package 0.14.0 (protocol 2.1.0): release bump across all
+//! 11 class goldens and shared `AGENTS.md` links (`v0.14.0` / `0.14.0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
