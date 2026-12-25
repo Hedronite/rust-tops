@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod adopt;
 mod baseline;
 mod cli;
+mod complexity;
 mod config;
 mod coverage_floor;
 mod crap_ratchet;
@@ -158,6 +159,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
         ProjectCommand::Migrate(args) => migrate::command(&args.path, args.mode()),
         ProjectCommand::CrapBaseline { path } => crap_baseline_cmd(&path),
         ProjectCommand::GateArtifacts { path } => gate_artifacts(&path),
+        ProjectCommand::Complexity(args) => complexity::command(&args),
     }
 }
 
