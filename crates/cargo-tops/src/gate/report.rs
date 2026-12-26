@@ -169,6 +169,9 @@ fn core_exit_kind(cfg: &TopsConfig, done: &Executed<'_>, judged: &Judgement) -> 
     if crate::tops_core::layer_verdict(&names, floor) == "tool-mismatch" {
         codes.push(2);
     }
+    if !judged.failed.is_empty() {
+        codes.push(1);
+    }
     if judged.environment {
         codes.push(3);
     }
