@@ -1,8 +1,9 @@
 //! Native `syn` static asymptotic complexity analyzer (`complexity-v1`).
 //!
-//! Slice 2 adds the AST loop/sort/shift/allocation/heuristic/unknown scanner
-//! alongside the [`annotation::Order`] lattice, `// tops:complexity` parser,
-//! and standalone `cargo tops complexity` CLI over `Scope::production`.
+//! Combines the [`annotation::Order`] lattice and strict `// tops:complexity`
+//! parser with loop/sort/shift/allocation/heuristic/unknown scanning, direct
+//! and same-module mutual recursion detection, anti-rubber-stamp under-claim
+//! checking, and optional `--base` diff scoping over `Scope::production`.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub(crate) mod annotation;
@@ -10,9 +11,10 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use anyhow::{anyhow, Result};
 use serde::Serialize;
@@ -23,12 +25,13 @@ use crate::cli::ComplexityArgs;
 use crate::config::TopsConfig;
 use crate::crap_syn::skips_function;
 use crate::hot_paths::{self, is_cfg};
+use crate::patch_coverage::{parse_diff, DiffLines};
 
 /// Confidence tier of a complexity finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Confidence {
     /// High-confidence AST structure (`nested-loop`, `sort-in-loop`,
-    /// `shift-in-loop`, `alloc-in-loop`).
+    /// `shift-in-loop`, `alloc-in-loop`, recursion, under-claim).
     Structural,
     /// Advisory heuristic lacking type info (e.g., `.contains()` in loop).
     UntypedHeuristic,
@@ -80,14 +83,37 @@ pub(crate) struct FunctionEntry {
     pub(crate) unknown_reasons: Vec<String>,
 }
 
+struct ScannedFn {
+    file: String,
+    name: String,
+    module: String,
+    call_key: String,
+    line: usize,
+    end_line: usize,
+    ann_line: usize,
+    time: annotation::Order,
+    space: annotation::Order,
+    claimed_time: Option<annotation::Order>,
+    claimed_space: Option<annotation::Order>,
+    self_calls: usize,
+    calls: BTreeSet<String>,
+    findings: Vec<Finding>,
+    unknown_reasons: BTreeSet<String>,
+}
+
 /// Run the standalone `cargo tops complexity` command.
 ///
 /// # Errors
-/// Returns an error on invalid config, unreadable/unparseable source, or a
-/// malformed `// tops:complexity` annotation.
+/// Returns an error on invalid config, unreadable/unparseable source, a
+/// malformed `// tops:complexity` annotation, or a failed git diff.
 pub(crate) fn command(args: &ComplexityArgs) -> Result<ExitCode> {
     let cfg = crate::load_config(&args.path)?;
-    let entries = scan_crate(&args.path, &cfg).map_err(|err| anyhow!(err))?;
+    let mut items = scan_crate_raw(&args.path, &cfg).map_err(|err| anyhow!(err))?;
+    if let Some(base) = &args.base {
+        let diff = git_diff_lines(&args.path, base).map_err(|err| anyhow!(err))?;
+        items.retain(|item| fn_touched(item, &diff));
+    }
+    let entries = finalize_entries(items);
     let output = if args.json {
         render_json(&entries).map_err(|err| anyhow!(err))?
     } else {
@@ -103,28 +129,48 @@ pub(crate) fn command(args: &ComplexityArgs) -> Result<ExitCode> {
 /// # Errors
 /// Returns `path:line: ...` on unreadable, non-UTF-8, unparseable source, or
 /// malformed annotations.
+#[cfg(test)]
 pub(crate) fn scan_crate(dir: &Path, cfg: &TopsConfig) -> Result<Vec<FunctionEntry>, String> {
+    Ok(finalize_entries(scan_crate_raw(dir, cfg)?))
+}
+
+fn scan_crate_raw(dir: &Path, cfg: &TopsConfig) -> Result<Vec<ScannedFn>, String> {
     let files = hot_paths::walk_production(dir, cfg)?;
-    let mut entries = Vec::new();
+    let mut items = Vec::new();
     for file in files {
         let text = fs::read_to_string(&file.abs)
             .map_err(|err| format!("{}:1: cannot read source: {err}", file.display))?;
-        entries.extend(scan_source(&file.display, &text)?);
+        let mut parsed = scan_raw(&file.display, &text)?;
+        apply_recursion(&mut parsed);
+        for item in &mut parsed {
+            check_underclaims(item);
+        }
+        items.extend(parsed);
     }
-    entries.sort_by(|a, b| {
+    items.sort_by(|a, b| {
         a.file
             .cmp(&b.file)
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(entries)
+    Ok(items)
 }
 
 /// Parse one production Rust source file and collect its analyzed entries.
 ///
 /// # Errors
 /// Returns `file:line: ...` on parse errors or malformed annotations.
+#[cfg(test)]
 pub(crate) fn scan_source(file: &str, source: &str) -> Result<Vec<FunctionEntry>, String> {
+    let mut items = scan_raw(file, source)?;
+    apply_recursion(&mut items);
+    for item in &mut items {
+        check_underclaims(item);
+    }
+    Ok(finalize_entries(items))
+}
+
+fn scan_raw(file: &str, source: &str) -> Result<Vec<ScannedFn>, String> {
     let syntax = syn::parse_file(source).map_err(|err| {
         let line = err.span().start().line;
         format!("{file}:{line}: parse error: {err}")
@@ -133,6 +179,8 @@ pub(crate) fn scan_source(file: &str, source: &str) -> Result<Vec<FunctionEntry>
     let mut visitor = AnnotationVisitor {
         file,
         lines: &lines,
+        module: Vec::new(),
+        owner: None,
         out: Vec::new(),
         error: None,
     };
@@ -143,10 +191,199 @@ pub(crate) fn scan_source(file: &str, source: &str) -> Result<Vec<FunctionEntry>
     Ok(visitor.out)
 }
 
+fn finalize_entries(items: Vec<ScannedFn>) -> Vec<FunctionEntry> {
+    items
+        .into_iter()
+        .map(|mut item| {
+            item.findings.sort_by(|a, b| {
+                a.line
+                    .cmp(&b.line)
+                    .then_with(|| a.kind.cmp(&b.kind))
+                    .then_with(|| a.confidence.cmp(&b.confidence))
+            });
+            FunctionEntry {
+                file: item.file,
+                name: item.name,
+                line: item.line,
+                time: item.time.as_str(),
+                space: item.space.as_str(),
+                claimed_time: item.claimed_time.map(annotation::Order::as_str),
+                claimed_space: item.claimed_space.map(annotation::Order::as_str),
+                findings: item.findings.into_iter().map(to_json_finding).collect(),
+                unknown_reasons: item.unknown_reasons.into_iter().collect(),
+            }
+        })
+        .collect()
+}
+
+fn apply_recursion(items: &mut [ScannedFn]) {
+    let edges = build_edges(items);
+    let mutual: Vec<bool> = (0..items.len())
+        .map(|idx| has_mutual_cycle(&edges, idx))
+        .collect();
+    for (item, is_mutual) in items.iter_mut().zip(mutual) {
+        apply_direct(item);
+        if is_mutual {
+            apply_mutual(item);
+        }
+    }
+}
+
+fn build_edges(items: &[ScannedFn]) -> Vec<BTreeSet<usize>> {
+    let index: BTreeMap<(&str, &str), usize> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| ((item.module.as_str(), item.call_key.as_str()), idx))
+        .collect();
+    items
+        .iter()
+        .map(|item| {
+            item.calls
+                .iter()
+                .filter_map(|callee| index.get(&(item.module.as_str(), callee.as_str())).copied())
+                .collect()
+        })
+        .collect()
+}
+
+fn has_mutual_cycle(edges: &[BTreeSet<usize>], start: usize) -> bool {
+    edges.get(start).is_some_and(|nexts| {
+        nexts
+            .iter()
+            .copied()
+            .any(|next| next != start && reaches(edges, next, start))
+    })
+}
+
+fn reaches(edges: &[BTreeSet<usize>], start: usize, target: usize) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![start];
+    while let Some(node) = stack.pop() {
+        if node == target {
+            return true;
+        }
+        if seen.insert(node) {
+            if let Some(nexts) = edges.get(node) {
+                stack.extend(nexts.iter().copied());
+            }
+        }
+    }
+    false
+}
+
+fn apply_direct(item: &mut ScannedFn) {
+    use annotation::Order;
+    if item.self_calls >= 2 {
+        item.time = item.time.max_known(Order::Exponential);
+        item.findings.push(Finding {
+            kind: "exponential-recursion".to_string(),
+            confidence: Confidence::Structural,
+            line: item.line,
+            order: Order::Exponential,
+            message: format!("{} makes {} direct self-calls", item.name, item.self_calls),
+            hint: "memoize subproblems or convert to iterative dynamic programming".to_string(),
+        });
+    } else if item.self_calls == 1 {
+        item.time = item.time.max_known(Order::Linear);
+        item.findings.push(Finding {
+            kind: "recursion".to_string(),
+            confidence: Confidence::Structural,
+            line: item.line,
+            order: Order::Linear,
+            message: format!("{} calls itself directly", item.name),
+            hint: "convert tail recursion to a loop or bound recursion depth explicitly"
+                .to_string(),
+        });
+    }
+}
+
+fn apply_mutual(item: &mut ScannedFn) {
+    use annotation::Order;
+    item.time = item.time.max_known(Order::Linear);
+    item.findings.push(Finding {
+        kind: "mutual-recursion".to_string(),
+        confidence: Confidence::Structural,
+        line: item.line,
+        order: Order::Linear,
+        message: format!("{} participates in same-module mutual recursion", item.name),
+        hint: "break the cycle with an explicit worklist or state machine".to_string(),
+    });
+}
+
+fn check_underclaims(item: &mut ScannedFn) {
+    check_axis(item, "time", item.time, item.claimed_time);
+    check_axis(item, "space", item.space, item.claimed_space);
+}
+
+fn check_axis(
+    item: &mut ScannedFn,
+    axis: &str,
+    detected: annotation::Order,
+    claimed: Option<annotation::Order>,
+) {
+    if let Some(claim) = claimed.filter(|c| detected.exceeds_claim(*c)) {
+        item.findings.push(Finding {
+            kind: "complexity-underclaim".to_string(),
+            confidence: Confidence::Structural,
+            line: item.ann_line,
+            order: detected,
+            message: format!(
+                "claimed {axis} {} is below detected structural {}",
+                claim.as_str(),
+                detected.as_str()
+            ),
+            hint:
+                "update // tops:complexity to match the structural bound or simplify the function"
+                    .to_string(),
+        });
+    }
+}
+
+fn git_diff_lines(dir: &Path, base: &str) -> Result<DiffLines, String> {
+    if base.trim().is_empty() || base.starts_with('-') {
+        return Err(format!("invalid --base ref `{base}`"));
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--relative",
+            "--find-renames",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            base,
+            "--",
+        ])
+        .output()
+        .map_err(|err| format!("cannot run git diff against `{base}`: {err}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "git diff against `{base}` failed: {}",
+            stderr.trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_diff(&stdout)
+}
+
+fn fn_touched(item: &ScannedFn, diff: &DiffLines) -> bool {
+    let start = item.ann_line.min(item.line) as u64;
+    let end = item.end_line.max(item.line) as u64;
+    diff.get(&item.file)
+        .is_some_and(|lines| lines.range(start..=end).next().is_some())
+}
+
 struct AnnotationVisitor<'a> {
     file: &'a str,
     lines: &'a [&'a str],
-    out: Vec<FunctionEntry>,
+    module: Vec<String>,
+    owner: Option<String>,
+    out: Vec<ScannedFn>,
     error: Option<String>,
 }
 
@@ -157,22 +394,49 @@ impl AnnotationVisitor<'_> {
         }
         let line = sig.fn_token.span.start().line;
         match annotation::parse_preceding(self.file, self.lines, line) {
-            Ok(ann) => {
-                let scanned = scan::scan_fn(sig, block);
-                self.out.push(FunctionEntry {
-                    file: self.file.to_string(),
-                    name: sig.ident.to_string(),
-                    line,
-                    time: scanned.time.as_str(),
-                    space: scanned.space.as_str(),
-                    claimed_time: ann.and_then(|a| a.time.map(annotation::Order::as_str)),
-                    claimed_space: ann.and_then(|a| a.space.map(annotation::Order::as_str)),
-                    findings: scanned.findings.into_iter().map(to_json_finding).collect(),
-                    unknown_reasons: scanned.unknown_reasons.into_iter().collect(),
-                });
-            }
+            Ok(ann) => self.out.push(self.build_entry(sig, block, line, ann)),
             Err(err) => self.error = Some(err),
         }
+    }
+
+    fn build_entry(
+        &self,
+        sig: &Signature,
+        block: &Block,
+        line: usize,
+        ann: Option<annotation::Annotation>,
+    ) -> ScannedFn {
+        let end_line = block.brace_token.span.close().end().line.max(line);
+        let name = sig.ident.to_string();
+        let call_key = self
+            .owner
+            .as_deref()
+            .map_or_else(|| name.clone(), |owner| format!("{owner}::{name}"));
+        let scanned = scan::scan_fn(sig, block, &call_key, self.owner.as_deref());
+        ScannedFn {
+            file: self.file.to_string(),
+            name,
+            module: self.module.join("::"),
+            call_key,
+            line,
+            end_line,
+            ann_line: ann.map_or(line, |a| a.line),
+            time: scanned.time,
+            space: scanned.space,
+            claimed_time: ann.and_then(|a| a.time),
+            claimed_space: ann.and_then(|a| a.space),
+            self_calls: scanned.self_calls,
+            calls: scanned.calls,
+            findings: scanned.findings,
+            unknown_reasons: scanned.unknown_reasons,
+        }
+    }
+}
+
+fn impl_type_name(ty: &syn::Type) -> Option<String> {
+    match ty {
+        syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
     }
 }
 
@@ -192,14 +456,18 @@ impl<'ast> Visit<'ast> for AnnotationVisitor<'_> {
         if is_cfg(&node.attrs, "test") || is_cfg(&node.attrs, "kani") {
             return;
         }
+        self.module.push(node.ident.to_string());
         visit::visit_item_mod(self, node);
+        self.module.pop();
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if is_cfg(&node.attrs, "test") || is_cfg(&node.attrs, "kani") {
             return;
         }
+        let prev = std::mem::replace(&mut self.owner, impl_type_name(&node.self_ty));
         visit::visit_item_impl(self, node);
+        self.owner = prev;
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {

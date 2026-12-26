@@ -68,6 +68,11 @@ fn order_lattice_parses_renders_ranks_and_combines() {
     assert_eq!(Order::Linear.max_known(Order::Unknown), Order::Linear);
     assert_eq!(Order::Linear.max_known(Order::Quadratic), Order::Quadratic);
     assert_eq!(Order::Quadratic.max_known(Order::Linear), Order::Quadratic);
+    assert!(Order::Quadratic.exceeds_claim(Order::Linear));
+    assert!(!Order::Linear.exceeds_claim(Order::Linear));
+    assert!(!Order::Linear.exceeds_claim(Order::Quadratic));
+    assert!(!Order::Unknown.exceeds_claim(Order::Constant));
+    assert!(!Order::Quadratic.exceeds_claim(Order::Unknown));
 }
 
 #[test]
@@ -306,6 +311,7 @@ fn cli_scans_crate_and_rejects_malformed() {
     assert_eq!(
         command(&ComplexityArgs {
             path: tmp.0.clone(),
+            base: None,
             json: true
         })
         .expect("json"),
@@ -314,6 +320,7 @@ fn cli_scans_crate_and_rejects_malformed() {
     assert_eq!(
         command(&ComplexityArgs {
             path: tmp.0.clone(),
+            base: None,
             json: false
         })
         .expect("text"),
@@ -325,6 +332,7 @@ fn cli_scans_crate_and_rejects_malformed() {
     );
     assert!(command(&ComplexityArgs {
         path: bad.0.clone(),
+        base: None,
         json: false
     })
     .is_err());
@@ -356,4 +364,201 @@ fn non_zero_shift_dynamic_bounds_and_isolated_unknowns() {
     assert_eq!(async_blk.unknown_reasons, vec!["async-state-machine"]);
     let await_only = one("fn aw(x: usize) { let _ = x.await; }");
     assert_eq!(await_only.unknown_reasons, vec!["async-state-machine"]);
+}
+
+#[test]
+fn direct_exponential_and_mutual_recursion_detection() {
+    let lin = one("fn down(n: usize) { if n > 0 { down(n - 1); } }");
+    assert_eq!(lin.time, "O(n)");
+    assert_eq!(kinds(&lin), vec!["recursion"]);
+    assert_eq!(lin.findings.first().expect("r").confidence, "structural");
+
+    let exp = one("fn fib(n: usize) -> usize { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }");
+    assert_eq!(exp.time, "O(2^n)");
+    assert_eq!(kinds(&exp), vec!["exponential-recursion"]);
+    assert!(exp
+        .findings
+        .first()
+        .expect("e")
+        .message
+        .contains("2 direct self-calls"));
+
+    let mut_free = scan_source(
+        "src/lib.rs",
+        "fn a(n: usize) { if n > 0 { b(n - 1); } }
+         fn b(n: usize) { if n > 0 { c(n - 1); } }
+         fn c(n: usize) { if n > 0 { a(n - 1); } }
+         fn leaf() {}",
+    )
+    .expect("mutual free");
+    for idx in 0..3 {
+        let entry = mut_free.get(idx).expect("cycle member");
+        assert_eq!(entry.time, "O(n)");
+        assert_eq!(kinds(entry), vec!["mutual-recursion"]);
+    }
+    assert!(mut_free.get(3).expect("leaf").findings.is_empty());
+}
+
+#[test]
+fn self_and_associated_method_recursion_detection() {
+    let self_impl = scan_source(
+        "src/lib.rs",
+        "struct S;
+         impl S {
+             fn walk(&self, n: usize) { if n > 0 { self.walk(n - 1); } }
+             fn even(n: usize) -> bool { if n == 0 { true } else { Self::odd(n - 1) } }
+             fn odd(n: usize) -> bool { if n == 0 { false } else { Self::even(n - 1) } }
+         }",
+    )
+    .expect("self impl");
+    let walk = self_impl.first().expect("walk");
+    assert_eq!(kinds(walk), vec!["recursion"]);
+    assert!(walk.unknown_reasons.is_empty());
+    let even = self_impl.get(1).expect("even");
+    let odd = self_impl.get(2).expect("odd");
+    assert_eq!(kinds(even), vec!["mutual-recursion"]);
+    assert_eq!(kinds(odd), vec!["mutual-recursion"]);
+    assert!(even.unknown_reasons.is_empty());
+}
+
+#[test]
+fn module_scoping_trait_self_and_non_path_impl_behave_conservatively() {
+    let split_mods = scan_source(
+        "src/lib.rs",
+        "mod m1 { pub fn a() { b(); } pub fn b() {} }
+         mod m2 { pub fn b() { a(); } pub fn a() {} }
+         trait T { fn req(); fn def() { Self::req(); } }
+         impl (u8, u8) { fn tuple_m() {} }",
+    )
+    .expect("mods");
+    for entry in &split_mods {
+        assert!(
+            !kinds(entry).contains(&"mutual-recursion"),
+            "false mutual-recursion on {}: {:?}",
+            entry.name,
+            entry.findings
+        );
+    }
+    let def_fn = split_mods.iter().find(|e| e.name == "def").expect("def");
+    assert_eq!(def_fn.unknown_reasons, vec!["cross-module-call"]);
+}
+
+#[test]
+fn underclaim_checks_structural_bounds_and_ignores_unknown_and_heuristics() {
+    let bad = scan_source(
+        "src/lib.rs",
+        "// tops:complexity time=O(n) space=O(1)
+         pub fn quad(xs: &[String]) {
+             for a in xs { for _ in xs { let _ = a.clone(); } }
+         }",
+    )
+    .expect("underclaim");
+    let q = bad.first().expect("quad");
+    let under: Vec<_> = q
+        .findings
+        .iter()
+        .filter(|f| f.kind == "complexity-underclaim")
+        .collect();
+    assert_eq!(under.len(), 2);
+    assert_eq!(under.first().expect("t").line, 1);
+    assert_eq!(under.first().expect("t").confidence, "structural");
+    assert!(under
+        .iter()
+        .any(|f| f.message.contains("time O(n)") && f.message.contains("O(n^2)")));
+    assert!(under
+        .iter()
+        .any(|f| f.message.contains("space O(1)") && f.message.contains("O(n^2)")));
+
+    let ok = scan_source(
+        "src/lib.rs",
+        "// tops:complexity time=O(n) space=O(1)
+         pub fn has(xs: &[u8], set: &[u8]) { for x in xs { let _ = set.contains(x); } }
+         // tops:complexity time=unknown space=unknown
+         pub fn unk(xs: &[u8]) { for _ in xs { for _ in xs {} } }",
+    )
+    .expect("non-underclaim");
+    assert!(!kinds(ok.first().expect("has")).contains(&"complexity-underclaim"));
+    assert!(!kinds(ok.get(1).expect("unk")).contains(&"complexity-underclaim"));
+}
+
+fn init_git(tmp: &Scratch) {
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "t@example.invalid"][..],
+        &["config", "user.name", "T"][..],
+        &["add", "."][..],
+        &["commit", "-m", "init"][..],
+    ] {
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tmp.0)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(st.status.success(), "git {args:?}");
+    }
+}
+
+#[test]
+fn git_diff_base_validation_and_empty_diff_filtering() {
+    let tmp = demo_crate(
+        "cv1-g1-3-base",
+        "pub fn alpha() { let _ = 1; }
+pub fn beta() { let _ = 2; }
+",
+    );
+    for bad in ["--stat", " "] {
+        let err = super::git_diff_lines(&tmp, bad).expect_err("invalid ref");
+        assert!(err.contains("invalid --base ref"), "{bad}: {err}");
+    }
+    init_git(&tmp);
+    let clean_diff = super::git_diff_lines(&tmp, "HEAD").expect("clean diff");
+    assert!(clean_diff.is_empty());
+    assert_eq!(
+        command(&ComplexityArgs {
+            path: tmp.0.clone(),
+            base: Some("HEAD".to_string()),
+            json: true,
+        })
+        .expect("clean base"),
+        ExitCode::SUCCESS
+    );
+}
+
+#[test]
+fn graph_distinguishes_owners_non_self_paths_receivers_and_diamonds() {
+    let entries = scan_source(
+        "src/lib.rs",
+        "struct A;
+         struct B;
+         impl A {
+             fn run(&self) { Self::step(); }
+             fn step(&self) { other::step(); }
+             fn recv(&self, o: &A) { o.back(); }
+             fn back(&self) { self.recv(self); }
+         }
+         impl B {
+             fn only_b() { Self::only_a(); }
+         }
+         impl A {
+             fn only_a() { Self::only_b(); }
+         }
+         fn d1() { d2(); d3(); }
+         fn d2() { d3(); }
+         fn d3() {}",
+    )
+    .expect("distinct owners");
+    for entry in &entries {
+        assert!(
+            !kinds(entry).contains(&"mutual-recursion"),
+            "false mutual-recursion on {}: {:?}",
+            entry.name,
+            entry.findings
+        );
+    }
+    let a_step = entries
+        .iter()
+        .find(|e| e.name == "step" && e.line == 5)
+        .expect("A::step");
+    assert_eq!(a_step.unknown_reasons, vec!["cross-module-call"]);
 }

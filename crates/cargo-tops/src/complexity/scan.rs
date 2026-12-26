@@ -31,13 +31,25 @@ const HEURISTIC_METHODS: &[&str] = &["contains", "position", "rposition", "find"
 pub(crate) struct ScanResult {
     pub(crate) time: Order,
     pub(crate) space: Order,
+    pub(crate) self_calls: usize,
+    pub(crate) calls: BTreeSet<String>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) unknown_reasons: BTreeSet<String>,
 }
 
-/// Analyze one production function's signature and optional body block.
-pub(crate) fn scan_fn(sig: &syn::Signature, block: &syn::Block) -> ScanResult {
-    let mut visitor = BodyVisitor::default();
+/// Analyze one production function's signature and body block.
+pub(crate) fn scan_fn(
+    sig: &syn::Signature,
+    block: &syn::Block,
+    call_key: &str,
+    owner: Option<&str>,
+) -> ScanResult {
+    let mut visitor = BodyVisitor {
+        loop_depth: 0,
+        call_key,
+        owner,
+        result: ScanResult::default(),
+    };
     if sig.asyncness.is_some() {
         visitor
             .result
@@ -55,13 +67,42 @@ pub(crate) fn scan_fn(sig: &syn::Signature, block: &syn::Block) -> ScanResult {
     visitor.result
 }
 
-#[derive(Default)]
-struct BodyVisitor {
+struct BodyVisitor<'a> {
     loop_depth: usize,
+    call_key: &'a str,
+    owner: Option<&'a str>,
     result: ScanResult,
 }
 
-impl BodyVisitor {
+impl BodyVisitor<'_> {
+    fn record_callee(&mut self, callee: String) {
+        if callee == self.call_key {
+            self.result.self_calls = self.result.self_calls.saturating_add(1);
+        } else {
+            self.result.calls.insert(callee);
+        }
+    }
+
+    fn record_path_call(&mut self, path: &syn::Path) {
+        let mut segs = path.segments.iter();
+        match (segs.next(), segs.next(), segs.next()) {
+            (Some(only), None, None) => self.record_callee(only.ident.to_string()),
+            (Some(first), Some(second), None) if first.ident == "Self" => {
+                if let Some(owner) = self.owner {
+                    self.record_callee(format!("{owner}::{}", second.ident));
+                } else {
+                    self.mark_cross_module();
+                }
+            }
+            _ => self.mark_cross_module(),
+        }
+    }
+
+    fn mark_cross_module(&mut self) {
+        self.result
+            .unknown_reasons
+            .insert("cross-module-call".to_string());
+    }
     fn enter_loop(&mut self, line: usize, bound: LoopBound, body: impl FnOnce(&mut Self)) {
         if bound == LoopBound::Constant {
             body(self);
@@ -188,7 +229,7 @@ impl BodyVisitor {
     }
 }
 
-impl<'ast> Visit<'ast> for BodyVisitor {
+impl<'ast> Visit<'ast> for BodyVisitor<'_> {
     fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
         let bound = loop_bound(&node.expr);
         self.visit_expr(&node.expr);
@@ -220,17 +261,22 @@ impl<'ast> Visit<'ast> for BodyVisitor {
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
         self.record_method(node);
+        if is_self_receiver(&node.receiver) {
+            if let Some(owner) = self.owner {
+                self.record_callee(format!("{owner}::{}", node.method));
+            }
+        }
         visit::visit_expr_method_call(self, node);
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        let reason = match &*node.func {
-            Expr::Path(p) if p.path.segments.len() >= 2 => Some("cross-module-call"),
-            Expr::Path(_) => None,
-            _ => Some("indirect-call"),
-        };
-        if let Some(tag) = reason {
-            self.result.unknown_reasons.insert(tag.to_string());
+        match &*node.func {
+            Expr::Path(p) => self.record_path_call(&p.path),
+            _ => {
+                self.result
+                    .unknown_reasons
+                    .insert("indirect-call".to_string());
+            }
         }
         visit::visit_expr_call(self, node);
     }
@@ -327,4 +373,8 @@ fn has_loop_keyword(tokens: &str) -> bool {
     tokens
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .any(|tok| matches!(tok, "for" | "while" | "loop"))
+}
+
+fn is_self_receiver(expr: &Expr) -> bool {
+    matches!(unwrap_expr(expr), Expr::Path(p) if p.path.is_ident("self"))
 }
