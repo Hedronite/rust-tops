@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://crates.io/crates/cargo-tops"><img alt="crates.io: cargo-tops" src="https://img.shields.io/crates/v/cargo-tops?style=flat-square&label=crates.io&labelColor=1A1A1A&color=B06038" /></a>
   <a href="https://github.com/Hedronite/rust-tops/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Hedronite/rust-tops?style=flat-square&label=release&labelColor=1A1A1A&color=C9A227" /></a>
-  <a href="PROTOCOL.md"><img alt="Protocol 2.2.0" src="https://img.shields.io/badge/protocol-2.2.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
+  <a href="PROTOCOL.md"><img alt="Protocol 2.3.0" src="https://img.shields.io/badge/protocol-2.3.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="spec/README.md"><img alt="Lean 4.34.0" src="https://img.shields.io/badge/lean-4.34.0-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="#pins"><img alt="MSRV 1.99.1" src="https://img.shields.io/badge/msrv-1.99.1-B06038?style=flat-square&labelColor=1A1A1A" /></a>
   <a href="LICENSE"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-C9A227?style=flat-square&labelColor=1A1A1A" /></a>
@@ -112,7 +112,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | Path | What it covers |
 | --- | --- |
 | [`docs/CLI.md`](docs/CLI.md) | Full CLI reference (`init`, `adopt`, `doctor`, `baseline`, `lock`), exemptions, drop-ins, Nix overlay, and skill modes |
-| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 2.2.0 specification |
+| [`PROTOCOL.md`](PROTOCOL.md) | Normative Rust-TOPS 2.3.0 specification |
 | [`POLICIES.md`](POLICIES.md) | CI floor and operational rules |
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
@@ -127,7 +127,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 
 | Plane | Pin | Details |
 | --- | --- | --- |
-| Protocol | 2.2.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
+| Protocol | 2.3.0 | [`PROTOCOL.md`](PROTOCOL.md), [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json) |
 | Package | 0.15.0 | [`Cargo.toml`](Cargo.toml), [`v0.15.0`](https://github.com/Hedronite/rust-tops/releases/tag/v0.15.0), [crates.io](https://crates.io/crates/cargo-tops) (MSRV 1.99.1) |
 | Class floors | 11 CLI classes | Eleven profile files in [`profiles/`](profiles/) (8 stable, 3 proposed); the schema names eleven classes |
 | Tool lock | rustc 1.99.1, cargo-nextest 0.9.145, cargo-deny 0.18.9, nushell 0.108.0 | [`rust-tops.lock`](rust-tops.lock) |

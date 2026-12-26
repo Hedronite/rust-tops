@@ -13,6 +13,8 @@ Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. 
 
 ## [Unreleased]
 
+- **Protocol 2.3.0 (additive): `tops_core` report envelope and opt-in `--core-exit-codes`.** Bumps `PROTOCOL_VERSION` and `migrate` target to `2.3.0` (`2.0.0`, `2.1.0`, and `2.2.0` instances remain valid with no forced migration). Embeds the canonical `tops_core` summary object in `report.json` matching vendored `tops-core/schema/report-envelope.schema.json` (single `today_utc` capture, `exit_code_compat: "legacy" | "v1-core"`, `laws.ratchet_held: 0`, `only: array | null`, deduplicated `problems_count`, `members_summary: null`), adds `"ci-policy-refusal"`, exit code `4`, and optional `"tops_core"` to `schema/gate-report.schema.json`, and validates emitted `report.json` `tops_core` offline in CI. Re-records all 11 init goldens; package stays `0.15.0`.
+
 ## [0.15.0] - 2026-12-26
 
 **Package 0.15.0, Protocol `2.2.0` (additive): ships Static Asymptotic Complexity v1 — native `syn 3.0.6` complexity analyzer, verified `// tops:complexity` anti-rubber-stamp annotations, opt-in tier-0 `complexity` gate layer (`38/84 = 45.2%` judged, `trick_corpus` `30/32 = 93.8%`), agent skills integration (`133` synced copies), and the empirical 5-adopter study (`docs/COMPLEXITY-STUDY.md`).** `Cargo.lock` changes strictly `cargo-tops 0.14.0 → 0.15.0`; `rust-tops.lock`, `flake.lock`, and frozen files are untouched.

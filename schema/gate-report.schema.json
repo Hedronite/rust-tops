@@ -32,6 +32,10 @@
       "type": "string"
     },
     "max_tier": { "type": "integer", "minimum": 0 },
+    "tops_core": {
+      "description": "Canonical tops-core v1.0.0 report envelope (Protocol 2.3.0), validated offline against tops-core/schema/report-envelope.schema.json.",
+      "type": "object"
+    },
     "only": {
       "description": "The layers selected by `cargo tops gate --only`, in rust-tops.yaml order; absent when every enabled layer in range was selected.",
       "type": "array",
@@ -48,12 +52,12 @@
     "kind": {
       "description": "What decided the exit code. Where more than one applies, config-invalid wins over environment, and environment over fail.",
       "type": "string",
-      "enum": ["pass", "fail", "config-invalid", "environment"]
+      "enum": ["pass", "fail", "config-invalid", "environment", "ci-policy-refusal"]
     },
     "exit_code": {
       "description": "The code the process exits with; under a live advisory, 0 for any run that started (PROTOCOL.md section 2.3). 0 pass; 1 the gate ran and failed (a dry run included; an expired exemption or an expired advisory is a failure, not a config error); 2 the config is invalid, or the request cannot be gated: rust-tops.yaml missing, unreadable or failing check, no enabled layer at or below --max-tier, or rust-tops.lock unreadable when a layer in range needs a pinned tool (every pinned tool a running layer needs reads the lock); a command-line usage error is 2 too and writes no report; 3 the environment (a required tool or cargo metadata is missing, a pinned tool prints another version than its pin in rust-tops.lock, or report.json cannot be written).",
       "type": "integer",
-      "enum": [0, 1, 2, 3]
+      "enum": [0, 1, 2, 3, 4]
     },
     "ok": {
       "description": "True only when exit_code is 0. Under a live advisory, a run with problems is false although exit_code is 0 (PROTOCOL.md section 2.3).",
