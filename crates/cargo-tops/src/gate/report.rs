@@ -565,6 +565,8 @@ fn enabled_row(parts: &Parts<'_>, layer: &Layer, tier: u8) -> Map<String, Value>
         above_range_row(parts, &layer.id, tier)
     } else if unselected(parts, &layer.id) {
         unselected_row(&layer.id, tier)
+    } else if layer.id == "complexity" {
+        complexity_row(parts, tier)
     } else if layer.id == "laws" {
         laws_row(parts, tier)
     } else {
@@ -621,6 +623,31 @@ fn judged_numbers(parts: &Parts<'_>, id: &str) -> Option<Value> {
             .map(|found| found.ledger.to_json(found.max)),
         _ => None,
     }
+}
+
+fn complexity_row(parts: &Parts<'_>, tier: u8) -> Map<String, Value> {
+    let Some(outcome) = parts.judged.and_then(|j| j.complexity.as_ref()) else {
+        return row(
+            "complexity",
+            tier,
+            judge::unreached_verdict(),
+            &[],
+            0.0,
+            None,
+        );
+    };
+    let verdict = if outcome.failed { "fail" } else { "pass" };
+    let version = format!("cargo-tops {}", env!("CARGO_PKG_VERSION"));
+    let mut entry = row(
+        "complexity",
+        tier,
+        verdict,
+        &[],
+        outcome.seconds,
+        Some(&version),
+    );
+    entry.insert("judged".into(), json!({ "complexity": outcome.json }));
+    entry
 }
 
 fn unit_row(parts: &Parts<'_>, id: &str, tier: u8) -> Map<String, Value> {
@@ -799,6 +826,7 @@ mod tests {
             environment: false,
             law_total: 0,
             survivors: None,
+            complexity: None,
         }
     }
 

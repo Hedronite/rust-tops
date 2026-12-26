@@ -39,6 +39,8 @@ pub(crate) struct Judgement {
     /// The survivors `cargo mutants` left, sorted by the records that cover
     /// them, when it finished.
     pub(crate) survivors: Option<Survivors>,
+    /// Result of the in-process tier-0 `complexity` layer, when enabled.
+    pub(crate) complexity: Option<crate::complexity::GateOutcome>,
 }
 
 impl Judgement {
@@ -47,6 +49,7 @@ impl Judgement {
         match id {
             "coverage" => self.measured.coverage_problems > 0,
             "crap" => self.measured.crap_problems > 0,
+            "complexity" => self.complexity.as_ref().is_some_and(|c| c.failed),
             "static-lint" => self.measured.static_lint_problems > 0,
             "mutation" => self
                 .survivors
@@ -76,6 +79,7 @@ struct Inputs<'p, 'a> {
 pub(crate) struct InProcess {
     pub(crate) laws: bool,
     pub(crate) crap: bool,
+    pub(crate) complexity: bool,
 }
 
 /// What the laws layer did.
@@ -84,6 +88,7 @@ struct LawsOutcome {
     judged: bool,
     failed: bool,
     seconds: f64,
+    total: usize,
 }
 
 /// Judge `done`. A dry run judges nothing: it is never a pass.
@@ -116,8 +121,11 @@ pub(crate) fn judge(
     if let Some(problem) = cfg.expired_advisory(&exemptions::today()) {
         failed.push(problem);
     }
+    let complexity = judge_complexity(&inputs, &mut failed);
     let laws = judge_laws(&inputs, total, &mut failed)?;
-    Ok(finish(&inputs, failed, measured, laws, total, survivors))
+    Ok(finish(
+        &inputs, failed, measured, laws, survivors, complexity,
+    ))
 }
 
 /// One problem for every exemption record that has expired, or whose date
@@ -225,6 +233,7 @@ fn dry_judgement(
         environment: false,
         law_total: total,
         survivors: None,
+        complexity: None,
     }
 }
 
@@ -267,8 +276,8 @@ fn finish(
     mut failed: Vec<String>,
     measured: floors::Judged,
     laws: LawsOutcome,
-    law_total: usize,
     survivors: Option<Survivors>,
+    complexity: Option<crate::complexity::GateOutcome>,
 ) -> Judgement {
     let (plan, done) = (inputs.plan, inputs.done);
     let commands = ran_commands(&done.runs, &done.shared);
@@ -276,6 +285,7 @@ fn finish(
     let in_process = InProcess {
         laws: laws.judged,
         crap: done.runs.iter().any(|run| run.layer == "crap"),
+        complexity: complexity.is_some(),
     };
     let (count, short) = command_count(
         commands,
@@ -300,8 +310,9 @@ fn finish(
         judged: laws.judged,
         laws_failed: laws.failed,
         environment: done.runs.iter().any(|run| run.outcome.lacks_tool()),
-        law_total,
+        law_total: laws.total,
         survivors,
+        complexity,
     }
 }
 
@@ -417,6 +428,22 @@ fn laws_ctx<'i>(inputs: &Inputs<'i, '_>) -> facts::Ctx<'i> {
 
 /// The laws layer: the cases chosen from the reports the other layers wrote,
 /// judged in this process.
+fn judge_complexity(
+    inputs: &Inputs<'_, '_>,
+    failed: &mut Vec<String>,
+) -> Option<crate::complexity::GateOutcome> {
+    if !inputs.plan.complexity_on {
+        return None;
+    }
+    let base = match &inputs.plan.base {
+        steps::Base::Found { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
+    let outcome = crate::complexity::judge_gate(inputs.dir, inputs.cfg, base);
+    failed.extend(outcome.problems.iter().cloned());
+    Some(outcome)
+}
+
 fn judge_laws(
     inputs: &Inputs<'_, '_>,
     total: usize,
@@ -428,6 +455,7 @@ fn judge_laws(
             judged: false,
             failed: false,
             seconds: 0.0,
+            total,
         });
     }
     let cases = inputs.plan.report.join("cases.json");
@@ -446,6 +474,7 @@ fn judge_laws(
         judged: true,
         failed: outcome_failed,
         seconds,
+        total,
     })
 }
 
@@ -490,6 +519,27 @@ fn took_clauses(shared: &[(&str, &str)]) -> String {
 /// to one enabled layer, so fewer commands than layers is always short. A
 /// short count fails the gate. The judged laws layer is covered without a
 /// command, and the line says so.
+fn layer_unrun(id: &str, runs: &[Run], in_process: InProcess) -> bool {
+    match id {
+        "laws" => !in_process.laws,
+        "crap" => !in_process.crap,
+        "complexity" => !in_process.complexity,
+        _ => layer_without_command(id, runs),
+    }
+}
+
+fn append_in_process(line: &mut String, in_process: InProcess) {
+    for (on, name) in [
+        (in_process.crap, "crap"),
+        (in_process.complexity, "complexity"),
+        (in_process.laws, "laws"),
+    ] {
+        if on {
+            line.push_str(&format!("; {name} judged in-process, no command"));
+        }
+    }
+}
+
 pub(crate) fn command_count(
     ran: usize,
     enabled: &[&config::Layer],
@@ -501,15 +551,7 @@ pub(crate) fn command_count(
     let none: Vec<&str> = enabled
         .iter()
         .map(|layer| layer.id.as_str())
-        .filter(|id| {
-            if *id == "laws" {
-                !in_process.laws
-            } else if *id == "crap" {
-                !in_process.crap
-            } else {
-                layer_without_command(id, runs)
-            }
-        })
+        .filter(|id| layer_unrun(id, runs, in_process))
         .collect();
     let mut line = format!(
         "count: {ran} command(s) ran; {} of {} enabled layer(s) at tier <= {max_tier} ran one",
@@ -517,12 +559,7 @@ pub(crate) fn command_count(
         enabled.len()
     );
     line.push_str(&took_clauses(shared));
-    if in_process.crap {
-        line.push_str("; crap judged in-process, no command");
-    }
-    if in_process.laws {
-        line.push_str("; laws judged in-process, no command");
-    }
+    append_in_process(&mut line, in_process);
     if none.is_empty() {
         (line, false)
     } else {
@@ -634,6 +671,7 @@ mod tests {
             environment: false,
             law_total: 0,
             survivors: None,
+            complexity: None,
         }
     }
 
@@ -655,7 +693,7 @@ mod tests {
                 .expect("layer");
         let selected = [&laws];
         assert_eq!(
-            super::command_count(0, &selected, &[], super::InProcess { laws: true, crap: false }, 1, &[]),
+            super::command_count(0, &selected, &[], super::InProcess { laws: true, crap: false, complexity: false }, 1, &[]),
             (
                 "count: 0 command(s) ran; 1 of 1 enabled layer(s) at tier <= 1 ran one; laws judged in-process, no command".to_string(),
                 false
@@ -856,5 +894,25 @@ mod tests {
             3_335,
             "unaccounted corpus cases"
         );
+    }
+
+    #[test]
+    fn missed_and_layer_unrun_cover_complexity_and_crap() {
+        let mut failed = quiet();
+        assert!(!failed.missed("complexity"));
+        failed.complexity = Some(crate::complexity::GateOutcome {
+            json: serde_json::json!({}),
+            problems: vec!["bad".into()],
+            failed: true,
+            seconds: 0.0,
+        });
+        assert!(failed.missed("complexity"));
+        let crap_only = super::InProcess {
+            laws: false,
+            crap: true,
+            complexity: false,
+        };
+        assert!(!super::layer_unrun("crap", &[], crap_only));
+        assert!(super::layer_unrun("complexity", &[], crap_only));
     }
 }

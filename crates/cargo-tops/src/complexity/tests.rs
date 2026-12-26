@@ -562,3 +562,107 @@ fn graph_distinguishes_owners_non_self_paths_receivers_and_diamonds() {
         .expect("A::step");
     assert_eq!(a_step.unknown_reasons, vec!["cross-module-call"]);
 }
+
+fn complexity_cfg(mode: &str, max: &str) -> TopsConfig {
+    let mut cfg: TopsConfig =
+        serde_saphyr::from_str(include_str!("../../templates/rust-tops.example.yaml"))
+            .expect("cfg");
+    cfg.gates.complexity = Some(crate::config::ComplexityGate {
+        mode: mode.into(),
+        hot_path_max: max.into(),
+        diff_max: max.into(),
+        fail_on_underclaim: true,
+    });
+    cfg
+}
+
+#[test]
+fn judge_gate_advisory_and_underclaim_modes() {
+    let lib = "pub mod inner {
+        pub fn hot(xs: &[u8]) { for _ in xs { for _ in xs {} } }
+        }
+        // tops:complexity time=O(1)
+        pub fn li(xs: &[u8]) { for _ in xs { for _ in xs {} } }
+        pub fn heur(xs: &[u8], set: &[u8]) { for x in xs { let _ = set.contains(x); } }
+";
+    let tmp = demo_crate("cv1-g2-2-adv", lib);
+    let mut cfg = complexity_cfg("advisory", "O(n)");
+    cfg.crate_.hot_paths = vec!["src/lib.rs::inner::hot".into(), "src/lib.rs::heur".into()];
+    let adv = super::judge_gate(&tmp, &cfg, None);
+    assert!(
+        adv.failed
+            && adv
+                .problems
+                .iter()
+                .any(|p| p.contains("complexity-underclaim"))
+    );
+    assert!(!adv.problems.iter().any(|p| p.contains("exceeds")));
+    assert_eq!(adv.json.get("annotations"), Some(&serde_json::json!(1)));
+    assert_eq!(adv.json.get("underclaims"), Some(&serde_json::json!(1)));
+    assert_eq!(adv.json.get("over_floor"), Some(&serde_json::json!(1)));
+    if let Some(c) = cfg.gates.complexity.as_mut() {
+        c.fail_on_underclaim = false;
+    }
+    assert!(!super::judge_gate(&tmp, &cfg, None).failed);
+}
+
+#[test]
+fn judge_gate_enforce_hot_paths_and_live_exemption() {
+    let lib = "pub mod inner {
+        pub fn hot(xs: &[u8]) { for _ in xs { for _ in xs {} } }
+        }
+        pub fn heur(xs: &[u8], set: &[u8]) { for x in xs { let _ = set.contains(x); } }
+";
+    let tmp = demo_crate("cv1-g2-2-enf", lib);
+    let mut cfg = complexity_cfg("enforce", "O(n)");
+    cfg.crate_.hot_paths = vec!["src/lib.rs::inner::hot".into(), "src/lib.rs::heur".into()];
+    let enf = super::judge_gate(&tmp, &cfg, None);
+    assert!(enf.failed && enf.problems.len() == 1, "{:?}", enf.problems);
+    let first = enf.problems.first().expect("p");
+    assert!(
+        first.contains("hot_path bound O(n^2) exceeds hot_path_max O(n)"),
+        "{first}"
+    );
+    cfg.exemptions = Some(serde_json::json!([{
+        "path": "src/lib.rs", "symbol": "hot", "layer": "complexity",
+        "reason": "legacy", "owner": "dev", "expires": "2099-12-31"
+    }]));
+    let waived = super::judge_gate(&tmp, &cfg, None);
+    assert!(!waived.failed, "{:?}", waived.problems);
+    assert_eq!(waived.json.get("exempted"), Some(&serde_json::json!(1)));
+    assert_eq!(waived.json.get("over_floor"), Some(&serde_json::json!(0)));
+}
+
+#[test]
+fn judge_gate_diff_enforcement_and_error_paths() {
+    let tmp = demo_crate(
+        "cv1-g2-2-diff",
+        "pub fn a(xs: &[u8]) { for _ in xs {} }
+",
+    );
+    init_git(&tmp);
+    fs::write(
+        tmp.join("src/lib.rs"),
+        "pub fn a(xs: &[u8]) { for _ in xs { for _ in xs {} } }
+",
+    )
+    .expect("edit");
+    let mut cfg = complexity_cfg("enforce", "O(n)");
+    cfg.crate_.hot_paths = Vec::new();
+    let over = super::judge_gate(&tmp, &cfg, Some("HEAD"));
+    assert!(over
+        .problems
+        .iter()
+        .any(|p| p.contains("diff bound O(n^2) exceeds diff_max O(n)")));
+    assert!(super::judge_gate(&tmp, &cfg, Some("--bad")).failed);
+    cfg.crate_.hot_paths = vec!["src/lib.rs::missing".into()];
+    assert!(super::judge_gate(&tmp, &cfg, None).failed);
+    fs::write(
+        tmp.join("src/lib.rs"),
+        "// tops:complexity bogus=O(1)
+pub fn x() {}
+",
+    )
+    .expect("b");
+    assert!(super::judge_gate(&tmp, &cfg, None).failed);
+}

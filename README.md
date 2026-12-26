@@ -174,10 +174,10 @@ Every key in `schema/rust-tops.schema.json` is classified in [`schema/enforcemen
 ### Adversarial trick corpus
 
 <!-- trick-corpus:start -->
-Trick corpus: **28 of 30 caught (93.3%)** — 2 known gaps: `Result::unwrap_or_default()`, production `Box::leak`.
+Trick corpus: **30 of 32 caught (93.8%)** — 2 known gaps: `Result::unwrap_or_default()`, production `Box::leak`.
 <!-- trick-corpus:end -->
 
-The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 30 single-cheat fixtures. `xtask docs` locks this published rate to `manifest.toml`.
+The corpus at `crates/cargo-tops/tests/fixtures/tricks/` holds 32 single-cheat fixtures. `xtask docs` locks this published rate to `manifest.toml`.
 
 <details>
 <summary>Scope & current limits</summary>

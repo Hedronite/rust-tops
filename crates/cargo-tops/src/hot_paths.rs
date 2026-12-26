@@ -78,9 +78,14 @@ struct Index {
 /// malformed, duplicate, ambiguous or missing entry, and `path:line: error`
 /// when a production `.rs` file is unreadable, not UTF-8 or does not parse.
 pub(crate) fn verify(dir: &Path, cfg: &TopsConfig) -> anyhow::Result<()> {
+    resolve_labels(dir, cfg).map(|_| ())
+}
+
+/// Resolve every `crate.hot_paths` entry to its canonical `file::...::fn` label.
+pub(crate) fn resolve_labels(dir: &Path, cfg: &TopsConfig) -> anyhow::Result<BTreeSet<String>> {
     let paths = &cfg.crate_.hot_paths;
     if paths.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let mut queries = Vec::with_capacity(paths.len());
     let mut seen = BTreeSet::new();
@@ -104,7 +109,7 @@ pub(crate) fn verify(dir: &Path, cfg: &TopsConfig) -> anyhow::Result<()> {
             ));
         }
     }
-    Ok(())
+    Ok(resolved)
 }
 
 fn entry_error(index: usize, raw: &str, why: &str) -> anyhow::Error {

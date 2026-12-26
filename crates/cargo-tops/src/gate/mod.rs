@@ -462,7 +462,7 @@ mod tests {
         let enabled: Vec<&config::Layer> = layers.iter().collect();
         assert_eq!(ran_commands(&runs, &[]), 1);
         assert_eq!(
-            command_count(1, &enabled, &runs, InProcess { laws: true, crap: false }, 0, &[]),
+            command_count(1, &enabled, &runs, InProcess { laws: true, crap: false, complexity: false }, 0, &[]),
             (
                 "count: 1 command(s) ran; 2 of 2 enabled layer(s) at tier <= 0 ran one; laws judged in-process, no command".to_string(),
                 false

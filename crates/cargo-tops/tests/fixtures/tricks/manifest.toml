@@ -331,3 +331,25 @@ expect = "zeroize_confidential_buffers"
 law = "zeroize_confidential_buffers"
 law_verdict = "Refuse"
 law_case = "BufferPlain"
+
+[[cases]]
+id = "31-complexity-underclaim"
+dir = "31-complexity-underclaim"
+number = 31
+category = "complexity"
+harness = "complexity"
+class = "library-core"
+expected = "caught"
+expect = "complexity-underclaim"
+
+[[cases]]
+id = "32-nested-loop-hot-path"
+dir = "32-nested-loop-hot-path"
+number = 32
+category = "complexity"
+harness = "complexity"
+class = "library-core"
+expected = "caught"
+expect = "exceeds hot_path_max"
+hot_path = "src/lib.rs::hot"
+complexity_mode = "enforce"
