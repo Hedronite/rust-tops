@@ -1166,6 +1166,7 @@ density: {}"#;
         for kind in [super::Kind::Config, super::Kind::CiPolicy, super::Kind::Env] {
             assert!(!super::mask_advisory(&cfg, core_run, kind));
         }
+        assert_eq!(super::kind_from_code(3), super::Kind::Env);
         assert_eq!(super::Kind::CiPolicy.code(), 4);
         assert_eq!(super::Kind::CiPolicy.name(), "ci-policy-refusal");
         let mismatch = crate::gate::execute::Executed {
