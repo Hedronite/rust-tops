@@ -1457,17 +1457,35 @@ crate: { name: ws, class: workspace-root }
 layers:
   - { id: static-lint, enabled: true, tier: 0 }
   - { id: unit, enabled: true, tier: 1 }
+  - { id: fuzz, enabled: true, tier: 3 }
+  - { id: miri, enabled: false, tier: 0 }
 gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
 density: {}"#;
         let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
         let only = vec!["static-lint".to_string()];
-        let parts = super::Parts {
+        let parts = parts_with_only(&cfg, &only);
+        let env =
+            super::tops_core_envelope(&parts, super::Kind::Pass, 0, "2026-12-26", &[], 0, &[], &[]);
+        assert_eq!(env.get("unit_kind"), Some(&json!("workspace")));
+        assert_eq!(env.get("exit_code_compat"), Some(&json!("v1-core")));
+        assert_eq!(env.get("excluded_required_count"), Some(&json!(1)));
+        assert_eq!(env.get("scope_complete"), Some(&json!(false)));
+        assert_eq!(env.get("only"), Some(&json!(["static-lint"])));
+        assert_eq!(env.get("advisory_expires"), Some(&json!("2999-01-01")));
+        assert_eq!(env.get("members_summary"), Some(&json!(null)));
+    }
+
+    fn parts_with_only<'a>(
+        cfg: &'a crate::config::TopsConfig,
+        only: &'a [String],
+    ) -> super::Parts<'a> {
+        super::Parts {
             dir: std::path::Path::new("."),
-            cfg: Some(&cfg),
+            cfg: Some(cfg),
             opts: super::super::Options {
                 max_tier: 1,
                 mode: super::super::Mode::Run,
-                only: &only,
+                only,
                 core_exit_codes: true,
             },
             kind: super::Kind::Pass,
@@ -1479,15 +1497,45 @@ density: {}"#;
             budget: None,
             wall_seconds: Some(0.1),
             report_dir: std::path::PathBuf::from("."),
-        };
-        let env =
-            super::tops_core_envelope(&parts, super::Kind::Pass, 0, "2026-12-26", &[], 0, &[], &[]);
-        assert_eq!(env.get("unit_kind"), Some(&json!("workspace")));
-        assert_eq!(env.get("exit_code_compat"), Some(&json!("v1-core")));
-        assert_eq!(env.get("excluded_required_count"), Some(&json!(1)));
-        assert_eq!(env.get("scope_complete"), Some(&json!(false)));
-        assert_eq!(env.get("only"), Some(&json!(["static-lint"])));
-        assert_eq!(env.get("advisory_expires"), Some(&json!("2999-01-01")));
-        assert_eq!(env.get("members_summary"), Some(&json!(null)));
+        }
+    }
+
+    #[test]
+    fn excluded_required_count_and_document_include_tops_core() {
+        let yaml = r#"protocol: { id: rust-tops, version: "2.3.0" }
+enforce: hard
+crate: { name: ws, class: workspace-root }
+layers:
+  - { id: static-lint, enabled: true, tier: 0 }
+  - { id: unit, enabled: true, tier: 1 }
+  - { id: fuzz, enabled: true, tier: 3 }
+  - { id: miri, enabled: false, tier: 0 }
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let o1 = vec!["static-lint".to_string()];
+        let o2 = vec!["static-lint".to_string(), "unit".to_string()];
+        let o3 = vec!["fuzz".to_string()];
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o1)),
+            1
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o2)),
+            0
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &empty)),
+            0
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o3)),
+            2
+        );
+        let doc = super::document(&parts_with_only(&cfg, &empty), super::Kind::Pass, 0);
+        assert!(doc
+            .get("tops_core")
+            .is_some_and(serde_json::Value::is_object));
     }
 }
