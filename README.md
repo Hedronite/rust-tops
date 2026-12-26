@@ -117,6 +117,7 @@ Nushell 0.108.0 is required by the skill scripts for deterministic JSON/TOML/dif
 | [`docs/ADOPT-gates.md`](docs/ADOPT-gates.md) | Multi-crate workspace CI adoption pattern |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | Fresh-agent code review gate |
 | [`docs/TIMING-BASELINE.md`](docs/TIMING-BASELINE.md) | Gate timing baseline for two-lane concurrency |
+| [`docs/COMPLEXITY-STUDY.md`](docs/COMPLEXITY-STUDY.md) | Empirical complexity study across kit and 5 public adopters (10,389 fns) |
 | [`spec/`](spec/) & [`laws/`](laws/) | Lean 4 specification, proofs, and `H-01`–`H-53` law catalog |
 | [`profiles/`](profiles/) & [`schema/`](schema/) | Per-class floor profiles and JSON Schemas (draft 2020-12) |
 | [`config/`](config/) & [`examples/`](examples/) | Drop-in configs, GitHub Actions floor, and fixture crates |
