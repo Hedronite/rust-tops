@@ -242,15 +242,15 @@ fn check_tricks(root: &Path, readme: &str) -> Result<Vec<String>> {
         .ok_or_else(|| anyhow!("trick manifest has no `cases` array"))?;
     let (want, caught) = trick_block(cases);
     let mut problems = Vec::new();
-    if cases.len() != 30 {
+    if cases.len() != 32 {
         problems.push(format!(
-            "trick manifest has {} cases, wants 30",
+            "trick manifest has {} cases, wants 32",
             cases.len()
         ));
     }
-    if caught < 28 {
+    if caught < 30 {
         problems.push(format!(
-            "trick manifest catches {caught} of {} cases, wants at least 28",
+            "trick manifest catches {caught} of {} cases, wants at least 30",
             cases.len()
         ));
     }

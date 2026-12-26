@@ -1,4 +1,4 @@
-//! Fast adversarial trick corpus: 30 single-cheat fixtures, each judged by
+//! Fast adversarial trick corpus: 32 single-cheat fixtures, each judged by
 //! the actual `cargo tops gate` binary with real cargo fmt/clippy for lint
 //! cases and fixture-supplied stubs for heavy tools. The manifest is the
 //! source of truth; `xtask docs` locks its rate to the README marker block.
@@ -110,6 +110,10 @@ struct Case {
     patch_floor: Option<f64>,
     #[serde(default)]
     remove_workflows: bool,
+    #[serde(default)]
+    hot_path: Option<String>,
+    #[serde(default)]
+    complexity_mode: Option<String>,
 }
 
 struct Fixture {
@@ -328,6 +332,7 @@ fn set_layers(doc: &mut Value, case: &Case) {
         "floor" => &["coverage", "crap"],
         "property" => &["coverage", "property"],
         "mutation" => &["mutation"],
+        "complexity" => &["complexity"],
         _ => &[],
     };
     let layers = doc
@@ -364,6 +369,20 @@ fn set_gates(doc: &mut Value, case: &Case) {
             .and_then(Value::as_object_mut)
             .expect("coverage gate");
         coverage.insert("patch_line_min_pct".into(), json!(floor));
+    }
+    if let Some(hp) = case.hot_path.as_deref() {
+        let list = doc
+            .pointer_mut("/crate/hot_paths")
+            .and_then(Value::as_array_mut)
+            .expect("crate.hot_paths");
+        list.push(json!(hp));
+    }
+    if let Some(mode) = case.complexity_mode.as_deref() {
+        let gates = doc
+            .pointer_mut("/gates")
+            .and_then(Value::as_object_mut)
+            .expect("gates");
+        gates.insert("complexity".into(), json!({ "mode": mode }));
     }
 }
 
@@ -403,6 +422,7 @@ fn gate_args(case: &Case) -> Vec<&'static str> {
         "floor" => vec!["--only", "coverage,crap"],
         "property" => Vec::new(),
         "mutation" => vec!["--only", "mutation", "--base", "HEAD~1"],
+        "complexity" => vec!["--only", "complexity"],
         "laws" => vec!["--only", "laws"],
         _ => Vec::new(),
     }
@@ -519,9 +539,9 @@ fn check_payload_lines(case: &Case) {
 }
 
 #[test]
-fn trick_corpus_catches_at_28_of_30() {
+fn trick_corpus_catches_at_30_of_32() {
     let cases = read_cases();
-    assert_eq!(cases.len(), 30, "manifest has {} cases", cases.len());
+    assert_eq!(cases.len(), 32, "manifest has {} cases", cases.len());
     let mut caught = 0usize;
     let mut gaps = Vec::new();
     for case in &cases {
@@ -534,7 +554,7 @@ fn trick_corpus_catches_at_28_of_30() {
             gaps.push(gap.clone());
         }
     }
-    assert!(caught >= 28, "caught {caught} of {}", cases.len());
+    assert!(caught >= 30, "caught {caught} of {}", cases.len());
     let pct = caught as f64 * 100.0 / cases.len() as f64;
     println!(
         "Trick corpus: {caught} of {} caught ({pct:.1}%) — {} known gaps: {}.",

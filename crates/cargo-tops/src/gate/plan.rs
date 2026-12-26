@@ -591,6 +591,8 @@ pub(crate) struct GatePlan<'a> {
     pub(crate) laws_on: bool,
     /// The `crap` layer is enabled and runs in-process.
     pub(crate) crap_on: bool,
+    /// The `complexity` layer is enabled and runs in-process.
+    pub(crate) complexity_on: bool,
     /// The coverage LCOV, CRAP report, mutation diff, laws report and
     /// `report.json` live here, as an absolute path.
     pub(crate) report: PathBuf,
@@ -783,7 +785,9 @@ fn base_for(
     cfg: &TopsConfig,
 ) -> Base {
     if cfg.gates.coverage.patch_line_min_pct.is_some()
-        || enabled.iter().any(|layer| layer.id == "mutation")
+        || enabled
+            .iter()
+            .any(|layer| layer.id == "mutation" || layer.id == "complexity")
     {
         steps::resolve_base(dir, flag, key)
     } else {
@@ -808,7 +812,7 @@ fn units_of<'a>(
     enabled
         .iter()
         .copied()
-        .filter(|layer| layer.id != "laws" && layer.id != "crap")
+        .filter(|layer| layer.id != "laws" && layer.id != "crap" && layer.id != "complexity")
         .map(|layer| {
             let plan = plan_for(layer, dir, cfg, report, base, filters);
             let (plan, refusal) = match plan {
@@ -888,6 +892,7 @@ pub(crate) fn build<'a>(
         max_tier,
         laws_on: enabled.iter().any(|l| l.id == "laws"),
         crap_on: enabled.iter().any(|l| l.id == "crap"),
+        complexity_on: enabled.iter().any(|l| l.id == "complexity"),
         // Enabled layers above the range are not judged, so they cannot
         // fail the gate. The run names them.
         above: ids(cfg, |l| l.enabled && crate::tiers::tier_for(l) > max_tier),
@@ -1218,6 +1223,7 @@ density: {}
             only: Vec::new(),
             laws_on: false,
             crap_on: false,
+            complexity_on: false,
             report: PathBuf::new(),
             base: Base::unused(),
             tests: TestCommands {

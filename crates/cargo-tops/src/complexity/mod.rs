@@ -24,6 +24,7 @@ use syn::{Attribute, Block, ImplItemFn, ItemFn, ItemImpl, ItemMod, Signature, Tr
 use crate::cli::ComplexityArgs;
 use crate::config::TopsConfig;
 use crate::crap_syn::skips_function;
+use crate::exemptions;
 use crate::hot_paths::{self, is_cfg};
 use crate::patch_coverage::{parse_diff, DiffLines};
 
@@ -503,6 +504,191 @@ fn render_json(entries: &[FunctionEntry]) -> Result<String, String> {
     .map_err(|err| err.to_string())?;
     text.push('\n');
     Ok(text)
+}
+
+/// Result of judging the tier-0 `complexity` layer in-process.
+pub(crate) struct GateOutcome {
+    pub(crate) json: serde_json::Value,
+    pub(crate) problems: Vec<String>,
+    pub(crate) failed: bool,
+    pub(crate) seconds: f64,
+}
+
+#[derive(Default)]
+struct GateCounts {
+    underclaims: usize,
+    over_floor: usize,
+    exempted: usize,
+}
+
+struct GatePolicy<'a> {
+    cfg: &'a crate::config::ComplexityGate,
+    hot_max: annotation::Order,
+    diff_max: annotation::Order,
+    hot: BTreeSet<String>,
+    diff: Option<DiffLines>,
+    live: Vec<exemptions::Exemption>,
+}
+
+/// Evaluate the tier-0 `complexity` layer against `gates.complexity`,
+/// `crate.hot_paths`, optional `base` diff, and live dated exemptions.
+pub(crate) fn judge_gate(dir: &Path, cfg: &TopsConfig, base: Option<&str>) -> GateOutcome {
+    let clock = std::time::Instant::now();
+    let policy_cfg = cfg.gates.complexity.clone().unwrap_or_default();
+    match run_gate_inner(dir, cfg, &policy_cfg, base) {
+        Ok((items, counts, problems)) => GateOutcome {
+            json: gate_json(&items, &policy_cfg, &counts),
+            failed: !problems.is_empty(),
+            problems,
+            seconds: clock.elapsed().as_secs_f64(),
+        },
+        Err(err) => GateOutcome {
+            json: gate_json(&[], &policy_cfg, &GateCounts::default()),
+            problems: vec![format!("complexity: {err}")],
+            failed: true,
+            seconds: clock.elapsed().as_secs_f64(),
+        },
+    }
+}
+
+fn run_gate_inner(
+    dir: &Path,
+    cfg: &TopsConfig,
+    policy_cfg: &crate::config::ComplexityGate,
+    base: Option<&str>,
+) -> Result<(Vec<ScannedFn>, GateCounts, Vec<String>), String> {
+    let items = scan_crate_raw(dir, cfg)?;
+    let hot = hot_paths::resolve_labels(dir, cfg).map_err(|err| err.to_string())?;
+    let diff = base.map(|r| git_diff_lines(dir, r)).transpose()?;
+    let today = exemptions::today();
+    let live = exemptions::for_layer(cfg.exemptions.as_ref(), "complexity")
+        .into_iter()
+        .filter(|record| record.live(&today))
+        .collect();
+    let policy = GatePolicy {
+        cfg: policy_cfg,
+        hot_max: annotation::Order::parse(&policy_cfg.hot_path_max)
+            .unwrap_or(annotation::Order::Linearithmic),
+        diff_max: annotation::Order::parse(&policy_cfg.diff_max)
+            .unwrap_or(annotation::Order::Quadratic),
+        hot,
+        diff,
+        live,
+    };
+    let mut counts = GateCounts::default();
+    let mut problems = Vec::new();
+    for item in &items {
+        eval_item(item, &policy, &mut counts, &mut problems);
+    }
+    Ok((items, counts, problems))
+}
+
+fn eval_item(
+    item: &ScannedFn,
+    policy: &GatePolicy<'_>,
+    counts: &mut GateCounts,
+    problems: &mut Vec<String>,
+) {
+    for f in item
+        .findings
+        .iter()
+        .filter(|f| f.kind == "complexity-underclaim")
+    {
+        counts.underclaims = counts.underclaims.saturating_add(1);
+        if policy.cfg.fail_on_underclaim {
+            problems.push(format!(
+                "complexity: {}:{} {} [complexity-underclaim] {}",
+                item.file, f.line, item.name, f.message
+            ));
+        }
+    }
+    let label = symbol_label(item);
+    if policy.hot.contains(&label) {
+        check_floor(item, "hot_path", policy.hot_max, policy, counts, problems);
+    }
+    if policy.diff.as_ref().is_some_and(|d| fn_touched(item, d)) {
+        check_floor(item, "diff", policy.diff_max, policy, counts, problems);
+    }
+}
+
+fn check_floor(
+    item: &ScannedFn,
+    scope: &str,
+    cap: annotation::Order,
+    policy: &GatePolicy<'_>,
+    counts: &mut GateCounts,
+    problems: &mut Vec<String>,
+) {
+    if !item.time.exceeds_claim(cap) {
+        return;
+    }
+    if policy
+        .live
+        .iter()
+        .any(|ex| ex.covers(&item.file, Some(&item.name)))
+    {
+        counts.exempted = counts.exempted.saturating_add(1);
+        return;
+    }
+    counts.over_floor = counts.over_floor.saturating_add(1);
+    if policy.cfg.mode == "enforce" {
+        problems.push(format!(
+            "complexity: {}:{} {} {scope} bound {} exceeds {scope}_max {}",
+            item.file,
+            item.line,
+            item.name,
+            item.time.as_str(),
+            cap.as_str()
+        ));
+    }
+}
+
+fn symbol_label(item: &ScannedFn) -> String {
+    if item.module.is_empty() {
+        format!("{}::{}", item.file, item.call_key)
+    } else {
+        format!("{}::{}::{}", item.file, item.module, item.call_key)
+    }
+}
+
+fn gate_json(
+    items: &[ScannedFn],
+    policy: &crate::config::ComplexityGate,
+    counts: &GateCounts,
+) -> serde_json::Value {
+    let annotations = items
+        .iter()
+        .filter(|e| e.claimed_time.is_some() || e.claimed_space.is_some())
+        .count();
+    let findings: Vec<serde_json::Value> = items
+        .iter()
+        .flat_map(|item| {
+            item.findings.iter().map(|f| {
+                serde_json::json!({
+                    "file": item.file,
+                    "name": item.name,
+                    "line": f.line,
+                    "kind": f.kind,
+                    "confidence": f.confidence.as_str(),
+                    "order": f.order.as_str(),
+                    "message": f.message,
+                    "hint": f.hint,
+                })
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "mode": policy.mode,
+        "hot_path_max": policy.hot_path_max,
+        "diff_max": policy.diff_max,
+        "fail_on_underclaim": policy.fail_on_underclaim,
+        "functions": items.len(),
+        "annotations": annotations,
+        "underclaims": counts.underclaims,
+        "over_floor": counts.over_floor,
+        "exempted": counts.exempted,
+        "findings": findings,
+    })
 }
 
 fn render_text(entries: &[FunctionEntry]) -> String {

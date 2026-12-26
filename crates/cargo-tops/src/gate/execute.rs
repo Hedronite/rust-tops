@@ -1916,6 +1916,7 @@ mod tests {
             only: Vec::new(),
             laws_on: false,
             crap_on: false,
+            complexity_on: false,
             report: PathBuf::from("/tmp/rust-tops"),
             base: crate::steps::Base::unused(),
             tests: TestCommands {
