@@ -571,7 +571,7 @@ fn publish_hygiene_excludes_tests_and_tricks() {
         .lines()
         .filter(|file| *file != ".cargo_vcs_info.json")
         .collect();
-    assert_eq!(files.len(), 165, "packaged files: {}", files.len());
+    assert_eq!(files.len(), 166, "packaged files: {}", files.len());
     assert!(
         files
             .iter()

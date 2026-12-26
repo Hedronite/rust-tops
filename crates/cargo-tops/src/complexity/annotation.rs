@@ -6,8 +6,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 /// Asymptotic complexity lattice ordered from constant to exponential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Order {
+    #[default]
     Constant,
     Logarithmic,
     Linear,
@@ -45,6 +46,34 @@ impl Order {
             .iter()
             .find(|(_, label)| *label == needle)
             .map(|(order, _)| *order)
+    }
+
+    /// Baseline structural order for loop nesting depth `depth`.
+    pub(crate) const fn for_loop_depth(depth: usize) -> Self {
+        match depth {
+            0 => Self::Constant,
+            1 => Self::Linear,
+            2 => Self::Quadratic,
+            _ => Self::Cubic,
+        }
+    }
+
+    /// Raise a known time bound by one loop factor, capped at `O(n^3)`.
+    pub(crate) fn mul_n(self) -> Self {
+        match self {
+            Self::Constant | Self::Logarithmic => Self::Linear,
+            Self::Linear | Self::Linearithmic => Self::Quadratic,
+            Self::Quadratic | Self::Cubic => Self::Cubic,
+            other => other,
+        }
+    }
+
+    /// Return the larger of two known bounds, keeping the known one on `Unknown`.
+    pub(crate) fn max_known(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, known) | (known, Self::Unknown) => known,
+            (a, b) => a.max(b),
+        }
     }
 }
 
