@@ -1,7 +1,7 @@
 # Rust Testing and Optimization Protocol Suite (Rust-TOPS)
 
 **Protocol ID:** `rust-tops`  
-**Version:** 2.1.0
+**Version:** 2.2.0
 **Status:** Adopted specification  
 **Machine schema:** [`schema/rust-tops.schema.json`](schema/rust-tops.schema.json)  
 **Example instance:** [`config/rust-tops.example.yaml`](config/rust-tops.example.yaml)  
@@ -1431,6 +1431,8 @@ This spec is `2.1.0`. Additive layers bump minor. Changing a default threshold o
 2.1.0 adds tier-2 `snapshot` and `compile-fail` gate execution and crediting (§6.6, §6.7, §9.5): both take a qualifying coverage run only on a matching passed test in a fresh JUnit report, or run their own filter-selected nextest command with `--no-tests=fail`, and both join the dated whole-crate presence exemptions (§19). The schema adds the optional `gates.snapshot.test_filter` (default `snapshot`) and `gates.compile_fail.test_filter` (default `compile_fail`; the YAML key is underscored, the layer id stays `compile-fail`). `init` emits `2.1.0`; `migrate` upgrades 1.x to `2.1.0`, while valid `2.0.0` instances remain valid and `migrate --check` leaves them as clean no-ops. No default threshold and no part of the CRAP formula changed.
 
 2.1.0 also resolves `crate.hot_paths` in `cargo tops check` and the `gate` preflight with the native `syn` engine (§4): every entry must name one production function; malformed, duplicate, ambiguous, non-function, test-only/Kani-only, excluded or unparseable entries exit 2 before any gate command. The example/template hot paths name real `examples/parser-codec` symbols, and enforcement rises to **34 / 80 = 42.5%** with `/crate/hot_paths` judged. No schema key is added and no default threshold or CRAP formula changes.
+
+2.2.0 adds the opt-in tier-0 `complexity` layer (`TIERS` 21 → 22) and optional `gates.complexity` (`additionalProperties: false`, 4 judged keys: `mode`, `hot_path_max`, `diff_max`, `fail_on_underclaim`, rising enforcement to **38 / 84 = 45.2%**), plus the optional `judged.complexity` summary object in `schema/gate-report.schema.json`. Valid `2.0.0` and `2.1.0` instances remain valid with no forced migration; `init` emits `2.2.0` with `complexity` disabled by default (matching `laws`), and `migrate` upgrades `1.x` to `2.2.0`.
 
 ---
 

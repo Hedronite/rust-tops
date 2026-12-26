@@ -251,7 +251,7 @@ fn multi_member_floor(members: &[&str]) -> String {
 pub(crate) fn with_every_tier_0_and_1_on(yaml: &str) -> String {
     crate::tiers::TIERS
         .iter()
-        .filter(|(_, tier)| *tier <= 1)
+        .filter(|(id, tier)| *tier <= 1 && *id != "complexity")
         .fold(yaml.to_string(), |text, (id, _)| {
             text.replace(
                 &format!("enabled: false\n    id: \"{id}\""),
@@ -744,7 +744,7 @@ mod tests {
         let core = super::adoption_record(&super::profile_yaml("library-core", "demo").unwrap());
         assert!(!core.contains("{{"), "{core}");
         for want in [
-            "| Protocol version | `2.1.0` |",
+            "| Protocol version | `2.2.0` |",
             "| `demo` | `library-core` | `rust-tops.yaml` | 95 | 90 | 90 | 6 |",
             concat!(
                 "cargo install cargo-tops --version ",

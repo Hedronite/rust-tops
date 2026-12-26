@@ -235,6 +235,26 @@
       "reader": "crates/cargo-tops/src/config.rs",
       "via": "gate"
     },
+    "/gates/complexity/mode": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
+    "/gates/complexity/hot_path_max": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
+    "/gates/complexity/diff_max": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
+    "/gates/complexity/fail_on_underclaim": {
+      "class": "judged",
+      "reader": "crates/cargo-tops/src/config.rs",
+      "via": "gate"
+    },
     "/gates/performance/ci_tool": {
       "class": "declarative"
     },

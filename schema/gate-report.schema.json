@@ -168,6 +168,35 @@
                   "base_source": { "type": ["string", "null"] },
                   "status": { "type": "string", "enum": ["judged", "empty", "not-evaluated"] }
                 }
+              },
+              "complexity": {
+                "description": "Static asymptotic complexity summary and findings (Protocol 2.2.0).",
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode",
+                  "hot_path_max",
+                  "diff_max",
+                  "fail_on_underclaim",
+                  "functions",
+                  "annotations",
+                  "underclaims",
+                  "over_floor",
+                  "exempted",
+                  "findings"
+                ],
+                "properties": {
+                  "mode": { "type": "string", "enum": ["advisory", "enforce"] },
+                  "hot_path_max": { "type": "string" },
+                  "diff_max": { "type": "string" },
+                  "fail_on_underclaim": { "type": "boolean" },
+                  "functions": { "type": "integer", "minimum": 0 },
+                  "annotations": { "type": "integer", "minimum": 0 },
+                  "underclaims": { "type": "integer", "minimum": 0 },
+                  "over_floor": { "type": "integer", "minimum": 0 },
+                  "exempted": { "type": "integer", "minimum": 0 },
+                  "findings": { "type": "array", "items": { "type": "object" } }
+                }
               }
             }
           }

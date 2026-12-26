@@ -156,6 +156,9 @@ pub(crate) struct Gates {
     /// The `formal` gate. Only `unwind_bound_default` is read here.
     #[serde(default, skip_serializing)]
     pub formal: Option<serde_json::Value>,
+    /// Optional `complexity` gate policy (Protocol 2.2.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complexity: Option<ComplexityGate>,
 }
 
 /// The `gates` YAML key of `layer`; `compile-fail` is written `compile_fail`.
@@ -240,6 +243,50 @@ impl CrapGate {
     }
 }
 
+/// Optional `gates.complexity` settings (Protocol 2.2.0).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct ComplexityGate {
+    /// `"advisory"` (default) or `"enforce"`.
+    #[serde(default = "default_complexity_mode")]
+    pub mode: String,
+    /// Maximum structural bound allowed on `crate.hot_paths` functions.
+    #[serde(default = "default_hot_path_max")]
+    pub hot_path_max: String,
+    /// Maximum structural bound allowed on diff-touched production functions.
+    #[serde(default = "default_diff_max")]
+    pub diff_max: String,
+    /// Whether `complexity-underclaim` findings fail even in advisory mode.
+    #[serde(default = "default_fail_on_underclaim")]
+    pub fail_on_underclaim: bool,
+}
+
+impl Default for ComplexityGate {
+    fn default() -> Self {
+        Self {
+            mode: default_complexity_mode(),
+            hot_path_max: default_hot_path_max(),
+            diff_max: default_diff_max(),
+            fail_on_underclaim: default_fail_on_underclaim(),
+        }
+    }
+}
+
+fn default_complexity_mode() -> String {
+    "advisory".to_string()
+}
+
+fn default_hot_path_max() -> String {
+    "O(n log n)".to_string()
+}
+
+fn default_diff_max() -> String {
+    "O(n^2)".to_string()
+}
+
+const fn default_fail_on_underclaim() -> bool {
+    true
+}
+
 /// The default per-PR mutation wall-time budget, in seconds (PROTOCOL.md §8.7).
 pub(crate) const DEFAULT_PR_BUDGET_SECONDS: u64 = 600;
 /// The default fuzz smoke budget in seconds (`gates.fuzz.pr_smoke_seconds`).
@@ -261,6 +308,26 @@ impl MutationGate {
     /// `pr_budget_seconds`, or 600 when the instance omits it.
     pub(crate) fn pr_budget_seconds(&self) -> u64 {
         self.pr_budget_seconds.unwrap_or(DEFAULT_PR_BUDGET_SECONDS)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn empty_gates(coverage: CoverageGate, crap: CrapGate) -> Gates {
+    Gates {
+        coverage,
+        crap,
+        mutation: MutationGate {
+            unexplained_survivors_max: 0,
+            pr_budget_seconds: None,
+        },
+        base_ref: None,
+        property: None,
+        acceptance: None,
+        snapshot: None,
+        compile_fail: None,
+        fuzz: None,
+        formal: None,
+        complexity: None,
     }
 }
 
@@ -424,5 +491,16 @@ mod tests {
             reason: "legacy onboarding window".into(),
         });
         assert!(adv_cfg.check_warnings("2026-11-25").is_empty());
+    }
+
+    #[test]
+    fn complexity_gate_defaults_match_protocol_2_2() {
+        let gate: super::ComplexityGate =
+            serde_json::from_str("{}").expect("empty complexity gate");
+        assert_eq!(gate, super::ComplexityGate::default());
+        assert_eq!(gate.mode, "advisory");
+        assert_eq!(gate.hot_path_max, "O(n log n)");
+        assert_eq!(gate.diff_max, "O(n^2)");
+        assert!(gate.fail_on_underclaim);
     }
 }

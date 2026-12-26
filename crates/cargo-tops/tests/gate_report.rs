@@ -1295,7 +1295,7 @@ fn a_legacy_1_6_0_config_is_rejected_before_schema_errors() {
     );
     assert!(
         text.contains(
-            "rust-tops.yaml is protocol 1.6.0; cargo-tops 0.14.0 implements 2.1.0. Run cargo tops migrate --path "
+            "rust-tops.yaml is protocol 1.6.0; cargo-tops 0.14.0 implements 2.2.0. Run cargo tops migrate --path "
         ),
         "{text}"
     );

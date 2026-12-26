@@ -48,7 +48,7 @@ use cli::{BaselineArgs, Cli, Commands, InitArgs, ProjectCommand};
 use config::TopsConfig;
 
 /// The protocol version this build implements.
-const PROTOCOL_VERSION: &str = "2.1.0";
+const PROTOCOL_VERSION: &str = "2.2.0";
 
 /// What `init --skills` says about the Nushell runtime it depends on.
 const SKILLS_NOTE: &str =
@@ -266,7 +266,7 @@ fn load_config(path: &Path) -> Result<TopsConfig> {
     Ok(cfg)
 }
 
-/// Protocol 2.x is the accepted major, so 2.0.0 and 2.1.0 instances both load;
+/// Protocol 2.x is the accepted major, so 2.0.0, 2.1.0, and 2.2.0 instances all load;
 /// an older instance names the migration command before any schema error.
 fn check_protocol_version(dir: &Path, version: &str) -> Result<()> {
     if version.split('.').next() == Some("2") {
@@ -391,13 +391,13 @@ mod tests {
         let pkg = env!("CARGO_PKG_VERSION");
         assert_eq!(
             version_text(None),
-            format!("cargo-tops {pkg}\nprotocol 2.1.0\ntool pins: none (no ./rust-tops.lock)\n")
+            format!("cargo-tops {pkg}\nprotocol 2.2.0\ntool pins: none (no ./rust-tops.lock)\n")
         );
         let lock = "[tools]\nrustc = \"1.99.1\"\n[notes]\nx = \"y\"\n";
         assert_eq!(
             version_text(Some(lock)),
             format!(
-                "cargo-tops {pkg}\nprotocol 2.1.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
+                "cargo-tops {pkg}\nprotocol 2.2.0\ntool pins (./rust-tops.lock):\n  rustc = 1.99.1\n"
             )
         );
         assert!(version_text(Some("[tools\n")).contains("is not valid TOML"));

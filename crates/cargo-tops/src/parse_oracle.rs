@@ -73,7 +73,7 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .pointer("/protocol/version")
         .cloned()
         .expect("protocol.version");
-    assert_eq!(version, "2.1.0");
+    assert_eq!(version, "2.2.0");
     *value
         .pointer_mut("/protocol/version")
         .expect("protocol.version") = serde_json::Value::from("1.0.0");
@@ -81,21 +81,26 @@ fn without_protocol_1_1(mut value: serde_json::Value) -> serde_json::Value {
         .get_mut("layers")
         .and_then(serde_json::Value::as_array_mut)
         .expect("layers array");
-    let laws: Vec<serde_json::Value> = layers
-        .iter()
-        .filter(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some("laws"))
-        .cloned()
-        .collect();
-    assert_eq!(
-        laws,
-        [serde_json::json!({"enabled": false, "id": "laws", "tier": 0})],
-        "template must carry one disabled tier-0 laws layer"
-    );
-    layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some("laws"));
+    strip_disabled_layer(layers, "laws");
+    strip_disabled_layer(layers, "complexity");
     if let Some(map) = value.as_object_mut() {
         assert_eq!(map.remove("enforce"), Some(serde_json::json!("ratchet")));
     }
     value
+}
+
+fn strip_disabled_layer(layers: &mut Vec<serde_json::Value>, id: &str) {
+    let found: Vec<serde_json::Value> = layers
+        .iter()
+        .filter(|layer| layer.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        .cloned()
+        .collect();
+    assert_eq!(
+        found,
+        [serde_json::json!({"enabled": false, "id": id, "tier": 0})],
+        "template must carry one disabled tier-0 {id} layer"
+    );
+    layers.retain(|layer| layer.get("id").and_then(serde_json::Value::as_str) != Some(id));
 }
 
 /// The floors pack types the keys the gate now judges. The oracle typed

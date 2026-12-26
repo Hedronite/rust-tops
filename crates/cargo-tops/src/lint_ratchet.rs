@@ -370,10 +370,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "count predicate test changes enforce on one typed config fixture"
-    )]
     fn the_counting_predicate_follows_enforce_and_the_ledger() {
         let mut cfg = TopsConfig {
             protocol: Protocol {
@@ -389,27 +385,16 @@ mod tests {
                 hot_paths: Vec::new(),
             },
             layers: Vec::new(),
-            gates: Gates {
-                coverage: CoverageGate {
+            gates: crate::config::empty_gates(
+                CoverageGate {
                     line_min_pct: None,
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate { threshold: None },
-                mutation: MutationGate {
-                    unexplained_survivors_max: 0,
-                    pr_budget_seconds: None,
-                },
-                base_ref: None,
-                property: None,
-                acceptance: None,
-                snapshot: None,
-                compile_fail: None,
-                fuzz: None,
-                formal: None,
-            },
+                CrapGate { threshold: None },
+            ),
             density: serde_json::json!({}),
             performance: None,
             agent: None,
@@ -1058,27 +1043,16 @@ mod tests {
                 hot_paths: Vec::new(),
             },
             layers: Vec::new(),
-            gates: Gates {
-                coverage: CoverageGate {
+            gates: crate::config::empty_gates(
+                CoverageGate {
                     line_min_pct: None,
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate { threshold: None },
-                mutation: MutationGate {
-                    unexplained_survivors_max: 0,
-                    pr_budget_seconds: None,
-                },
-                base_ref: None,
-                property: None,
-                acceptance: None,
-                snapshot: None,
-                compile_fail: None,
-                fuzz: None,
-                formal: None,
-            },
+                CrapGate { threshold: None },
+            ),
             density: serde_json::json!({}),
             performance: None,
             agent: None,
@@ -1126,6 +1100,7 @@ mod tests {
                 compile_fail: None,
                 fuzz: None,
                 formal: None,
+                complexity: None,
             },
             density: serde_json::json!({}),
             performance: None,
@@ -1190,6 +1165,7 @@ mod tests {
                 compile_fail: None,
                 fuzz: None,
                 formal: None,
+                complexity: None,
             },
             density: serde_json::json!({}),
             performance: None,

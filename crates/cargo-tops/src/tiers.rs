@@ -20,12 +20,13 @@ pub(crate) fn tier_for(layer: &crate::config::Layer) -> u8 {
 
 /// Each layer id and its tier: the §3 table. `security-advisory` is tier 0
 /// so a default `--max-tier 1` gate runs the advisory check (VD-P2).
-pub(crate) const TIERS: [(&str, u8); 21] = [
+pub(crate) const TIERS: [(&str, u8); 22] = [
     ("static-lint", 0),
     ("unit", 0),
     ("doc", 0),
     ("coverage", 0),
     ("crap", 0),
+    ("complexity", 0),
     ("laws", 0),
     ("security-advisory", 0),
     ("integration", 1),
@@ -328,7 +329,7 @@ mod tests {
 
     #[test]
     fn the_table_is_section_three_with_advisories_at_tier_zero() {
-        assert_eq!(TIERS.len(), 21);
+        assert_eq!(TIERS.len(), 22);
         assert_eq!(tier_of("security-advisory"), Some(0));
         assert_eq!(tier_of("mutation"), Some(1));
         assert_eq!(tier_of("snapshot"), Some(2));

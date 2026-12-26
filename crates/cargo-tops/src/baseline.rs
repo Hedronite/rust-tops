@@ -1734,6 +1734,7 @@ mod tests {
                 compile_fail: None,
                 fuzz: None,
                 formal: None,
+                complexity: None,
             },
             density: json!({}),
             performance: None,
