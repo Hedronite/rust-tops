@@ -1,10 +1,10 @@
-# Agent standing orders (Rust-TOPS 2.1.0)
+# Agent standing orders (Rust-TOPS 2.2.0)
 
 Goal: correct, dense, fast Rust.
 Production: fewest necessary lines that preserve named invariants and measured performance.
 Tests: as many as the contract needs. Never write tests by reading the implementation.
 
-Protocol 2.1.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
+Protocol 2.2.0. The text is [`PROTOCOL.md`](PROTOCOL.md). This file is the harness. [`RUST-TOPS.md`](RUST-TOPS.md) records what this repo adopted.
 The `laws` layer is optional. An instance with no `laws` layer still validates, and `gate` judges no law for it.
 
 ## Do this

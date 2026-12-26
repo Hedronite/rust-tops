@@ -188,27 +188,16 @@ mod tests {
                 hot_paths: Vec::new(),
             },
             layers: Vec::new(),
-            gates: config::Gates {
-                coverage: config::CoverageGate {
+            gates: config::empty_gates(
+                config::CoverageGate {
                     line_min_pct: None,
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: config::CrapGate { threshold: None },
-                mutation: config::MutationGate {
-                    unexplained_survivors_max: 0,
-                    pr_budget_seconds: None,
-                },
-                base_ref: None,
-                property: None,
-                acceptance: None,
-                snapshot: None,
-                compile_fail: None,
-                fuzz: None,
-                formal: None,
-            },
+                config::CrapGate { threshold: None },
+            ),
             density: serde_json::json!({}),
             performance: None,
             agent: None,

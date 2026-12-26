@@ -1,4 +1,4 @@
-//! `cargo tops migrate`: 1.x to Protocol 2.1.0 migration matrix (2.0.0 stays valid).
+//! `cargo tops migrate`: 1.x to Protocol 2.2.0 migration matrix (2.0.0 stays valid).
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::fs;
@@ -88,7 +88,7 @@ fn temp_files(dir: &Path) -> Vec<String> {
 }
 
 fn assert_clean_current(doc: &Value) {
-    assert_clean_at(doc, "2.1.0");
+    assert_clean_at(doc, "2.2.0");
 }
 
 fn assert_clean_at(doc: &Value, version: &str) {
@@ -333,7 +333,7 @@ fn migrates_example_fixture_preserving_floors_and_release_profile() {
     assert_clean_current(&doc);
     assert_eq!(
         doc.pointer("/protocol/version"),
-        Some(&json!("2.1.0")),
+        Some(&json!("2.2.0")),
         "version"
     );
     assert_eq!(doc.pointer("/enforce"), Some(&json!("ratchet")), "enforce");
@@ -514,7 +514,7 @@ fn migrates_legacy_adopter_with_defaults_baseline_and_custom_preservation() {
         plan.stdout
     );
     assert!(
-        plan.stdout.contains("protocol.version 1.2.0 -> 2.1.0"),
+        plan.stdout.contains("protocol.version 1.2.0 -> 2.2.0"),
         "{}",
         plan.stdout
     );
@@ -800,7 +800,7 @@ fn rewrites_only_kit_blob_spec_uris_and_strips_legacy_from_two_point_zero() {
 
 #[test]
 fn migrate_check_treats_a_valid_2_0_0_instance_as_a_clean_noop() {
-    let source = golden("library-core").replace("version: \"2.1.0\"", "version: \"2.0.0\"");
+    let source = golden("library-core").replace("version: \"2.2.0\"", "version: \"2.0.0\"");
     assert!(source.contains("version: \"2.0.0\""));
     let dir = project("migrate-valid-2-0-0", &source);
     let path = yaml_path(&dir);
@@ -901,7 +901,7 @@ fn workspace_discovery_rollback_modes_and_sorted_output() {
     let plan = run(&dir, &["--plan"]);
     assert_eq!(plan.code, 0, "plan: {}", plan.stderr);
     assert!(
-        plan.stdout.contains("protocol.version 1.10.0 -> 2.1.0"),
+        plan.stdout.contains("protocol.version 1.10.0 -> 2.2.0"),
         "{}",
         plan.stdout
     );
@@ -938,7 +938,7 @@ fn workspace_discovery_rollback_modes_and_sorted_output() {
     }
     for path in [&paths[0], &paths[1], &paths[2]] {
         let raw = fs::read_to_string(path).expect("read migrated");
-        assert!(raw.contains("version: \"2.1.0\""), "{}", path.display());
+        assert!(raw.contains("version: \"2.2.0\""), "{}", path.display());
     }
     assert_eq!(
         fs::read_to_string(&paths[3]).expect("read outside"),
@@ -981,7 +981,7 @@ fn member_path_migrates_only_that_member() {
     );
     assert!(fs::read_to_string(dir.join("a/rust-tops.yaml"))
         .expect("read a")
-        .contains("version: \"2.1.0\""));
+        .contains("version: \"2.2.0\""));
     assert_eq!(
         fs::read_to_string(yaml_path(&dir)).expect("read root"),
         root_yaml,
@@ -1013,7 +1013,7 @@ fn crlf_and_bom_input_migrates_to_canonical_lf() {
     assert_emitted(&bytes);
     let doc = read_doc(&dir);
     assert_clean_current(&doc);
-    assert_eq!(doc.pointer("/protocol/version"), Some(&json!("2.1.0")));
+    assert_eq!(doc.pointer("/protocol/version"), Some(&json!("2.2.0")));
     let check = run(&dir, &["--check"]);
     assert_eq!(check.code, 0, "{}", check.stderr);
     let second = run(&dir, &[]);
@@ -1206,8 +1206,8 @@ fn migrated_fixture_round_trips_through_cargo_tops_check() {
     assert_eq!(init.code, 0, "init: {}", init.stderr);
     let fresh = fs::read_to_string(yaml_path(&dir)).expect("read fresh init");
     assert!(
-        fresh.contains("version: \"2.1.0\""),
-        "init emits protocol 2.1.0: {fresh}"
+        fresh.contains("version: \"2.2.0\""),
+        "init emits protocol 2.2.0: {fresh}"
     );
     let fresh_check = run(&dir, &["--check"]);
     assert_eq!(fresh_check.code, 0, "fresh init: {}", fresh_check.stderr);
@@ -1219,7 +1219,7 @@ fn migrated_fixture_round_trips_through_cargo_tops_check() {
     assert!(
         check
             .stdout
-            .contains("ok: golden-crate (library-core) matches rust-tops 2.1.0"),
+            .contains("ok: golden-crate (library-core) matches rust-tops 2.2.0"),
         "{}",
         check.stdout
     );

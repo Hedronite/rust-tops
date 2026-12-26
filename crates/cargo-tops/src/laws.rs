@@ -659,7 +659,9 @@ mod tests {
 
     #[test]
     fn protocol_at_least_1_8_compares_numbers_not_strings() {
-        for version in ["1.8.0", "1.8.1", "1.9.0", "1.10.0", "2.0.0", "2.1.0"] {
+        for version in [
+            "1.8.0", "1.8.1", "1.9.0", "1.10.0", "2.0.0", "2.1.0", "2.2.0",
+        ] {
             assert!(protocol_at_least_1_8(version), "{version}");
         }
         for version in ["1.7.9", "1.7.0", "0.9.9", "1.8", "1.8.0.1", "next"] {

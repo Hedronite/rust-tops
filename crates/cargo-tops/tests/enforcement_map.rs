@@ -118,10 +118,10 @@ fn the_shipped_map_matches_the_shipped_schema() {
 
 #[test]
 fn the_map_covers_every_leaf_the_schema_has() {
-    // Protocol 2.1.0: closed gate objects, one CRAP cap, no goals or runner,
+    // Protocol 2.2.0: closed gate objects, one CRAP cap, no goals or runner,
     // plus the snapshot and compile_fail test_filter gates.
     let leaves = schema_leaves(&schema());
-    assert_eq!(leaves.len(), 80);
+    assert_eq!(leaves.len(), 84);
     let map = map();
     let keys = map
         .get("keys")
@@ -136,7 +136,7 @@ fn the_map_covers_every_leaf_the_schema_has() {
                 == Some("judged")
         })
         .count();
-    assert_eq!(judged, 34, "34 of 80 schema keys are judged");
+    assert_eq!(judged, 38, "38 of 84 schema keys are judged");
 }
 
 #[test]

@@ -6,12 +6,14 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.1.0`) and `schema/` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.2.0`) and `schema/` |
 | Package | `cargo-tops` and git tag | `v0.14.0`, Cargo `0.14.0` |
 
 Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0. Protocol 2.0.0 first ships with package 0.12.0. Protocol 2.1.0 first ships with package 0.13.0.
 
 ## [Unreleased]
+
+- **Protocol 2.2.0 (additive): opt-in tier-0 `complexity` layer and `gates.complexity` policy.** Adds `("complexity", 0)` to `TIERS` (`21 → 22`), `"complexity"` to `schema/rust-tops.schema.json` `layers[].id`, optional `gates.complexity` (`mode`, `hot_path_max`, `diff_max`, `fail_on_underclaim`, `additionalProperties: false`, enforcement map **38/84 = 45.2%**), and optional `judged.complexity` in `schema/gate-report.schema.json`. Valid `2.0.0` and `2.1.0` instances remain valid with no forced migration; `init` emits `2.2.0` with `complexity` disabled by default across all 11 init goldens, and `migrate` upgrades `1.x` to `2.2.0`. Package stays `0.14.0`.
 
 ## [0.14.0] - 2026-12-25
 

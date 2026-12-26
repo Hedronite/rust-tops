@@ -538,7 +538,7 @@ pub(crate) fn record_baseline(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CoverageGate, CrapGate, Gates, MutationGate, Protocol};
+    use crate::config::{CoverageGate, CrapGate, Protocol};
     use serde_json::json;
     use std::path::Path;
 
@@ -569,27 +569,16 @@ mod tests {
                 hot_paths: Vec::new(),
             },
             layers: Vec::new(),
-            gates: Gates {
-                coverage: CoverageGate {
+            gates: crate::config::empty_gates(
+                CoverageGate {
                     line_min_pct: line,
                     region_min_pct: None,
                     per_file_line_min_pct: None,
                     exclude_globs: None,
                     patch_line_min_pct: None,
                 },
-                crap: CrapGate { threshold: cap },
-                mutation: MutationGate {
-                    unexplained_survivors_max: 0,
-                    pr_budget_seconds: None,
-                },
-                base_ref: None,
-                property: None,
-                acceptance: None,
-                snapshot: None,
-                compile_fail: None,
-                fuzz: None,
-                formal: None,
-            },
+                CrapGate { threshold: cap },
+            ),
             density: json!({}),
             performance: None,
             agent: None,

@@ -401,7 +401,7 @@ fn a_gap_gets_the_filter_the_tests_support_or_a_dated_exemption() {
         "expires: \"2099-01-01\"",
         "class ffi-bridge does not require the property layer",
         // A record excuses only in an instance that declares this protocol.
-        "version: \"2.1.0\"",
+        "version: \"2.2.0\"",
     ] {
         assert!(ffi.contains(want), "{want}: {ffi}");
     }

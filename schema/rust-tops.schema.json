@@ -167,7 +167,8 @@
               "bench-callgrind",
               "security-advisory",
               "density-audit",
-              "laws"
+              "laws",
+              "complexity"
             ]
           },
           "enabled": {
@@ -477,6 +478,48 @@
             }
           },
           "additionalProperties": false
+        },
+        "complexity": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "advisory",
+                "enforce"
+              ],
+              "description": "Default: advisory."
+            },
+            "hot_path_max": {
+              "type": "string",
+              "enum": [
+                "O(1)",
+                "O(log n)",
+                "O(n)",
+                "O(n log n)",
+                "O(n^2)",
+                "O(n^3)"
+              ],
+              "description": "Default: O(n log n)."
+            },
+            "diff_max": {
+              "type": "string",
+              "enum": [
+                "O(1)",
+                "O(log n)",
+                "O(n)",
+                "O(n log n)",
+                "O(n^2)",
+                "O(n^3)"
+              ],
+              "description": "Default: O(n^2)."
+            },
+            "fail_on_underclaim": {
+              "type": "boolean",
+              "description": "Default: true."
+            }
+          }
         }
       }
     },
