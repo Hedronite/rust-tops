@@ -51,6 +51,8 @@ pub(crate) struct Options<'a> {
     pub(crate) mode: Mode,
     /// `--only` layers, in the order given; empty runs every enabled layer in range.
     pub(crate) only: &'a [String],
+    /// Opt into canonical tops-core exit codes (2 > 4 > 3 > 1 > 0).
+    pub(crate) core_exit_codes: bool,
 }
 
 /// Why a gate could not reach a verdict from its commands.
@@ -96,6 +98,10 @@ pub(crate) fn run(
     };
     // A report from an earlier gate must never read as this one's.
     report::clear(&plan.report);
+    if opts.core_exit_codes && ci_refuses(cfg, opts) {
+        let wall = began.elapsed().as_secs_f64();
+        return report::ci_policy_refusal(dir, cfg, opts, &plan, wall);
+    }
     println!(
         "rust-tops gate: {} ({}) max-tier={}",
         cfg.crate_.name, cfg.crate_.class, opts.max_tier
@@ -104,6 +110,13 @@ pub(crate) fn run(
         let wall = began.elapsed().as_secs_f64();
         report::fault(dir, Some(cfg), opts, Some(&plan), &fault, Some(wall))
     })
+}
+
+fn ci_refuses(cfg: &TopsConfig, opts: Options<'_>) -> bool {
+    let ci = std::env::var("CI").ok();
+    crate::tops_core::ci_truthy(ci.as_deref())
+        && (opts.mode == Mode::DryRun
+            || !crate::tops_core::scope_complete(cfg, opts.max_tier, opts.only))
 }
 
 /// Run the plan's commands, judge what ran and write the report.

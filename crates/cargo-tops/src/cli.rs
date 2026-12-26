@@ -241,6 +241,9 @@ Where more than one applies, 2 wins over 3, and 3 over 1.")]
         /// Print commands without running them
         #[arg(long)]
         dry_run: bool,
+        /// Opt into canonical tops-core 5-phase exit codes (2 > 4 > 3 > 1 > 0)
+        #[arg(long)]
+        core_exit_codes: bool,
         /// Ref the mutation diff starts from, over `gates.base_ref` and the
         /// remote's default branch (`origin/HEAD`). In CI pass
         /// `origin/<default branch>` from a checkout with `fetch-depth: 0`
