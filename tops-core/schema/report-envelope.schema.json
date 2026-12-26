@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hedronite:tops-core:schema:report-envelope:1.0.0",
+  "title": "TOPS Core Report Envelope",
+  "description": "Canonical tops_core summary object embedded inside language gate reports.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "core_version",
+    "protocol_id",
+    "protocol_version",
+    "tool_version",
+    "unit_kind",
+    "unit_id",
+    "class",
+    "today_utc",
+    "enforce",
+    "enforced",
+    "advisory_expires",
+    "exit_code_compat",
+    "run_outcome",
+    "scope_complete",
+    "excluded_required_count",
+    "exit_cause",
+    "exit_code",
+    "max_tier",
+    "only",
+    "layers",
+    "laws",
+    "problems_count",
+    "members_summary"
+  ],
+  "properties": {
+    "core_version": {
+      "const": "1.0.0"
+    },
+    "protocol_id": {
+      "type": "string",
+      "enum": [
+        "rust-tops",
+        "go-tops",
+        "web-tops",
+        "nix-tops"
+      ]
+    },
+    "protocol_version": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/semver"
+    },
+    "tool_version": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/semver"
+    },
+    "unit_kind": {
+      "type": "string",
+      "enum": [
+        "crate",
+        "module",
+        "package",
+        "flake",
+        "workspace"
+      ]
+    },
+    "unit_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "class": {
+      "type": "string",
+      "minLength": 1
+    },
+    "today_utc": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/isoDate"
+    },
+    "enforce": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/enforce"
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "advisory_expires": {
+      "anyOf": [
+        {
+          "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/isoDate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exit_code_compat": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCodeCompat"
+    },
+    "run_outcome": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/runOutcome"
+    },
+    "scope_complete": {
+      "type": "boolean"
+    },
+    "excluded_required_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "exit_cause": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+    },
+    "exit_code": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCode"
+    },
+    "max_tier": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "only": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "layers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "in_range",
+        "ran",
+        "passed",
+        "failed",
+        "skipped",
+        "exempt",
+        "not_run",
+        "not_reached",
+        "vacuous",
+        "tool_missing",
+        "tool_mismatch",
+        "not_evaluated"
+      ],
+      "properties": {
+        "in_range": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ran": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exempt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_reached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vacuous": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_mismatch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_evaluated": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "laws": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required",
+        "allowed",
+        "acked",
+        "ack_missing",
+        "refused",
+        "not_evaluated",
+        "required_not_evaluated",
+        "ratchet_held"
+      ],
+      "properties": {
+        "required": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allowed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ack_missing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refused": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_evaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_not_evaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ratchet_held": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "problems_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "members_summary": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "ran",
+            "skipped",
+            "failed",
+            "join_exit_code"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ran": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "join_exit_code": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCode"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

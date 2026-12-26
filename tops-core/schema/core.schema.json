@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hedronite:tops-core:schema:core:1.0.0",
+  "title": "TOPS Core Vocabulary",
+  "description": "Shared enums and primitive patterns for the TOPS protocol family.",
+  "$defs": {
+    "isoDate": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "layerOutcome": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "skip",
+        "not-run",
+        "not-reached",
+        "vacuous",
+        "tool-missing",
+        "tool-mismatch",
+        "not-evaluated"
+      ]
+    },
+    "lawVerdict": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "ack",
+        "ack-missing",
+        "refuse",
+        "not-evaluated",
+        "ratchet-held"
+      ]
+    },
+    "reasonCode": {
+      "type": "string",
+      "enum": [
+        "not_in_class",
+        "config_off",
+        "no_command",
+        "no_reader",
+        "input_missing",
+        "source_unparseable",
+        "upstream_failed",
+        "fail_fast",
+        "empty_subject",
+        "tool_missing",
+        "lock_mismatch",
+        "out_of_range",
+        "external_unreachable"
+      ]
+    },
+    "enforce": {
+      "type": "string",
+      "enum": [
+        "hard",
+        "ratchet",
+        "advisory"
+      ]
+    },
+    "runOutcome": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "not-run"
+      ]
+    },
+    "exitCause": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "gate_failure",
+        "config_error",
+        "env_error",
+        "ci_policy_refusal"
+      ]
+    },
+    "exitCode": {
+      "type": "integer",
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "exitCodeCompat": {
+      "type": "string",
+      "enum": [
+        "v1-core",
+        "legacy"
+      ]
+    }
+  }
+}

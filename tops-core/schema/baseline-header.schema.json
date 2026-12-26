@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hedronite:tops-core:schema:baseline-header:1.0.0",
+  "title": "TOPS Core Baseline Header Fragment",
+  "description": "Open core fragment defining shared debt-ledger metadata and regression audit records.",
+  "type": "object",
+  "required": [
+    "core_version",
+    "protocol_id",
+    "unit_id",
+    "recorded_utc"
+  ],
+  "properties": {
+    "core_version": {
+      "const": "1.0.0"
+    },
+    "protocol_id": {
+      "type": "string",
+      "enum": [
+        "rust-tops",
+        "go-tops",
+        "web-tops",
+        "nix-tops"
+      ]
+    },
+    "unit_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recorded_utc": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/isoDate"
+    },
+    "regressions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/regressionRecord"
+      }
+    }
+  },
+  "$defs": {
+    "regressionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reason",
+        "author",
+        "recorded_utc",
+        "previous",
+        "next",
+        "approved_ref"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recorded_utc": {
+          "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/isoDate"
+        },
+        "previous": {
+          "type": "number"
+        },
+        "next": {
+          "type": "number"
+        },
+        "approved_ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,309 @@
+{
+  "core_version": "1.0.0",
+  "scenarios": [
+    {
+      "id": "TC-01",
+      "title": "Missing required tool exits 3",
+      "category": "env",
+      "given": "Enabled layer in range requires a tool absent from PATH.",
+      "expected_exit_code": 3,
+      "expected_exit_cause": "env_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-02",
+      "title": "Lock version or digest mismatch exits 2",
+      "category": "config",
+      "given": "Lockfile pin disagrees with installed tool version or digest.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-03",
+      "title": "Unmapped required layer fails as not-run",
+      "category": "laws",
+      "given": "Required layer in range has no mapped command or reader.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-04",
+      "title": "Empty diff is vacuous before tool preflight",
+      "category": "env",
+      "given": "Diff-scoped layer has empty subject while its tool is missing from PATH.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "pass",
+      "expected_scope_complete": true,
+      "notes": "Subject scoping runs before tool preflight; associated law stays not-evaluated."
+    },
+    {
+      "id": "TC-05",
+      "title": "Exemption with expires == today_utc is expired",
+      "category": "exemption",
+      "given": "Only violation is covered by an exemption expiring on today_utc.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-06",
+      "title": "Exemption with expires > today_utc is live",
+      "category": "exemption",
+      "given": "Only violation is covered by an exemption expiring after today_utc.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "pass",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-07",
+      "title": "Impossible calendar date 2026-02-29 exits 2",
+      "category": "config",
+      "given": "Exemption expiry uses non-leap date 2026-02-29.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-08",
+      "title": "Leap-year date validation (2024-02-29 valid, 2025-02-29 invalid)",
+      "category": "exemption",
+      "given": "Compares valid leap day 2024-02-29 against invalid 2025-02-29.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true,
+      "notes": "2024-02-29 passes validation; 2025-02-29 fails with exit 2."
+    },
+    {
+      "id": "TC-09",
+      "title": "Local --dry-run outside CI exits 0",
+      "category": "ci-policy",
+      "given": "CI is unset and --dry-run is passed.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-10",
+      "title": "--dry-run under CI=true exits 4",
+      "category": "ci-policy",
+      "given": "CI=true and --dry-run is passed.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-11",
+      "title": "--only excluding required law under CI=true exits 4",
+      "category": "ci-policy",
+      "given": "CI=true and --only omits a layer/law required for the requested tier.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": false
+    },
+    {
+      "id": "TC-12",
+      "title": "--max-tier 0 excluding required Tier-1 law under CI=true exits 4",
+      "category": "ci-policy",
+      "given": "CI=true and --max-tier 0 drops a Tier-1 required law.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": false
+    },
+    {
+      "id": "TC-13",
+      "title": "Higher-tier release_required, --shard, and --changed keep scope_complete true",
+      "category": "ci-policy",
+      "given": "CI=true with --max-tier 1, --shard 1/4, or --changed on a passing unit.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "pass",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-14",
+      "title": "CI env truthiness variants",
+      "category": "ci-policy",
+      "given": "Tests unset, empty, '0', 'false' (falsy) vs 'true', '1', 'yes', 'github' (truthy) with --dry-run.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-15",
+      "title": "X3 required law not-evaluated fails with 1",
+      "category": "laws",
+      "given": "A law marked required for the class/tier returns not-evaluated.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-16",
+      "title": "Optional law not-evaluated does not fail",
+      "category": "laws",
+      "given": "A law not required for the class/tier returns not-evaluated.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "pass",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-17",
+      "title": "Valid ack passes (acked=1, allowed=0); ack-missing fails with 1",
+      "category": "laws",
+      "given": "Soft rule violated with valid ack vs without acknowledgement.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true,
+      "notes": "Subcase A (valid ack) exits 0 with acked=1, allowed=0; Subcase B (missing ack) exits 1."
+    },
+    {
+      "id": "TC-18",
+      "title": "Live advisory masks gate failure to 0 with enforced=false",
+      "category": "enforcement",
+      "given": "enforce=advisory, advisory.expires > today_utc, one gate violation.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-19",
+      "title": "Expired advisory on zero-violation repo exits 1",
+      "category": "enforcement",
+      "given": "enforce=advisory, advisory.expires <= today_utc, zero rule violations.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-20",
+      "title": "Advisory never masks config error (exit 2)",
+      "category": "enforcement",
+      "given": "Live advisory with invalid config or lock mismatch.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-21",
+      "title": "Advisory never masks env error (exit 3)",
+      "category": "enforcement",
+      "given": "Live advisory with missing required tool.",
+      "expected_exit_code": 3,
+      "expected_exit_cause": "env_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-22",
+      "title": "Advisory never masks CI policy refusal (exit 4)",
+      "category": "enforcement",
+      "given": "Live advisory with CI=true and --dry-run.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-23",
+      "title": "Precedence 2 > 4 (invalid config beats CI refusal)",
+      "category": "precedence",
+      "given": "Invalid config combined with CI=true and --dry-run.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-24",
+      "title": "Precedence 4 > 3 (CI refusal beats missing tool)",
+      "category": "precedence",
+      "given": "CI=true --dry-run combined with a missing required tool.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-25",
+      "title": "Ratchet mode handles missing, new, worsened, improved baseline and ratchet-held",
+      "category": "enforcement",
+      "given": "enforce=ratchet exercises baseline comparison and non-failing ratchet-held laws.",
+      "expected_exit_code": 0,
+      "expected_exit_cause": "pass",
+      "expected_run_outcome": "pass",
+      "expected_scope_complete": true,
+      "notes": "Missing/new/worsened entries fail with 1; flat/shrinking debt stays non-failing with ratchet_held counted separately from allowed."
+    },
+    {
+      "id": "TC-26",
+      "title": "Hard mode ignores debt ledger and fails with 1",
+      "category": "enforcement",
+      "given": "enforce=hard with pre-existing violation listed in baseline ledger.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-27",
+      "title": "Baseline write guard refuses failing runs and CI=true writes (exit 4)",
+      "category": "baseline",
+      "given": "Attempt baseline init/update on failing report or with CI=true.",
+      "expected_exit_code": 4,
+      "expected_exit_cause": "ci_policy_refusal",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-28",
+      "title": "Zero tests executed fails with 1",
+      "category": "laws",
+      "given": "Test runner exits 0 having executed 0 tests.",
+      "expected_exit_code": 1,
+      "expected_exit_cause": "gate_failure",
+      "expected_run_outcome": "fail",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-29",
+      "title": "Report written on fail; unwritable or symlinked report path exits 3",
+      "category": "report",
+      "given": "Gate fails with writable report path (writes report) vs unwritable/symlinked report path (exit 3).",
+      "expected_exit_code": 3,
+      "expected_exit_cause": "env_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    },
+    {
+      "id": "TC-30",
+      "title": "Workspace join_exit lattice (2 beats 4) and caught panic mapped to 1",
+      "category": "workspace",
+      "given": "Member A exits 2, member B exits 4 -> workspace join exits 2; caught top-level panic maps to 1.",
+      "expected_exit_code": 2,
+      "expected_exit_cause": "config_error",
+      "expected_run_outcome": "not-run",
+      "expected_scope_complete": true
+    }
+  ]
+}

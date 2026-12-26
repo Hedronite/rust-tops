@@ -46,6 +46,25 @@ Produce Rust that is:
 
 This suite covers every method raised in the Uncle Bob / CRAP / mutation conversation, plus the Rust-native layers that conversation did not name: property tests, coverage-guided fuzz, Miri, sanitizers, loom, Kani, compile-fail UI tests, snapshot tests, Callgrind instruction counts, advisory/deny, and density audit.
 
+
+### Sibling Layout Cross-Reference (`§1..§20` ↔ `PROTOCOL.md` `§0..§24`)
+
+`PROTOCOL.md` keeps its historical `§0..§24` numbering stable to preserve external citations. The table below maps the sibling TOPS specification layout (`GO_TOPS.md`, `WEB_TOPS.md`, `NIX_TOPS.md`) onto this document; the five canonical `tops-core` marker blocks are synced byte-for-byte from `tops-core/CORE.md` (pinned by `tops-core.lock`).
+
+| Sibling section | Topic | `PROTOCOL.md` section |
+| :--- | :--- | :--- |
+| `§1`–`§2` | Purpose & Axioms | `§0`, `§1` |
+| `§3` | Layered evidence & Verdicts (`verdicts` block) | `§3` |
+| `§4` | Unit classes & tightness | `§4` |
+| `§5` | Static lint & density | `§5` |
+| `§6` | Report & Enforcement (`enforcement` block) | `§2.3`, `§14`, `§16` |
+| `§7`–`§11` | Unit, coverage, mutation, property, deep layers | `§6`–`§12` |
+| `§12` | CLI & Exit codes (`report` & `exit-codes` blocks) | `§14`, `§21` |
+| `§13`–`§14` | Security, harness, & protocol deltas | `§13`, `§14` |
+| `§15`–`§17` | Layout, CI matrix, scoring | `§15`, `§17`, `§18` |
+| `§18` | Exemptions (`exemptions` block) | `§19` |
+| `§19`–`§20` | Normative rules, versioning, references | `§22`–`§24` |
+
 ---
 
 ## 1. Axioms
@@ -205,6 +224,17 @@ The floor is fail-closed on purpose, and that has a cost: a group lowering at an
 
 An instance that omits `enforce` is not held to the floor. `cargo tops check` runs the same floor and exits 2 on a problem, before any test runs; the gate reports it in its `static-lint` row.
 
+
+<!-- tops-core:begin enforcement -->
+### Enforcement Modes
+
+Every gate run operates under one of three declared enforcement modes:
+
+- `hard` — every enabled rule, floor, and required law is enforced unconditionally; the debt ledger is ignored.
+- `ratchet` — existing debt recorded in the baseline ledger may remain flat or shrink (`ratchet-held`), while new violations, debt increases, or missing baseline entries fail against hard floors.
+- `advisory` — while `advisory.expires` is strictly in the future relative to `today_utc`, gate failures (exit `1`) are reported with `run_outcome: "fail"` and `enforced: false`, and exit code `0` is returned. Advisory never masks config errors (`2`), environment errors (`3`), or CI policy refusals (`4`). Once `advisory.expires` is on or before `today_utc`, effective enforcement reverts to `hard` (`enforced: true`) and expired advisory fails the gate with exit `1` even when no other rule violated.
+<!-- tops-core:end enforcement -->
+
 ---
 
 ## 3. Layered evidence model
@@ -256,6 +286,36 @@ No law may claim to see author intent. `evidence_not_self_served` stays `not-eva
 **Instance.** The layer is `{ id: laws, tier: 0 }`; `cargo tops init` writes it `enabled: false`, and `cargo tops init --laws` writes it `enabled: true`. Neither writes a law file. Since 2.0.0 `layers[]` entries are closed objects of `id`, `enabled`, `tier`, `scope` and `config_ref`; the old `runner` key is gone and an instance carrying it is rejected by the schema. `cargo tops` is always the judge.
 
 An adopter's gate runs no Lean. This repository checks the spec and the table in CI ([`spec/README.md`](spec/README.md)).
+
+
+<!-- tops-core:begin verdicts -->
+### Verdicts and Outcomes
+
+Execution state (`layerOutcome`) and policy disposition (`lawVerdict`) are disjoint vocabularies. All enum values are lowercase hyphenated; all JSON keys and reason codes are `snake_case`.
+
+**Layer outcomes (`layerOutcome`):**
+
+- `pass` — the layer ran and satisfied its rules and floors.
+- `fail` — the layer ran and violated a rule, floor, test, or crashed.
+- `skip` — the layer is not required by the unit class (`not_in_class`) or is an optional layer turned off in config (`config_off`). It is never counted as run. Disabling a profile-required layer is a config error (exit `2`), never `skip`.
+- `not-run` — the layer is required and in range, but no command or reader is mapped (`no_command`, `no_reader`) or a prerequisite input is missing (`input_missing`). It fails the gate.
+- `not-reached` — the layer is required and in range, but execution stopped due to an upstream failure (`upstream_failed`) or fail-fast (`fail_fast`). It fails the gate.
+- `vacuous` — subject scoping ran before tool preflight and found an empty subject (`empty_subject`). It is non-failing and never counts as a pass for a law.
+- `tool-missing` — a required mapped tool is absent from `PATH` (`tool_missing`). Exit `3`.
+- `tool-mismatch` — a mapped tool version or digest disagrees with the lockfile (`lock_mismatch`). Exit `2`.
+- `not-evaluated` — an external environmental impossibility outside project control prevented execution (`external_unreachable`). Exit `3`.
+
+An exemption is recorded separately (`exemption_applied`, `exemption_live`, `exemption_expires`) rather than replacing the raw execution outcome.
+
+**Law verdicts (`lawVerdict`):**
+
+- `allow` — the rule is satisfied.
+- `ack` — a soft rule is violated with a valid, unexpired acknowledgement. Never counted as `allow`.
+- `ack-missing` — a soft rule is violated without a valid acknowledgement. Fails the gate.
+- `refuse` — a hard law is violated. Fails the gate.
+- `not-evaluated` — the law could not be judged. Fails the gate if and only if the law is required for the requested class and tier.
+- `ratchet-held` — a law finding held within an existing ratchet debt ledger entry. Non-failing and never counted as `allow`.
+<!-- tops-core:end verdicts -->
 
 ---
 
@@ -1059,6 +1119,36 @@ Keys that name a library or a runner (`proptest`, `criterion`, `callgrind-runner
 
 The reference workflow runs `cargo tops lock --verify` after the tools are installed and before the gate (section 17).
 
+
+<!-- tops-core:begin report -->
+### Report Envelope
+
+Every run whose target directory is known writes a machine-readable report containing the `tops_core` envelope.
+
+- `run_outcome` (`pass`, `fail`, or `not-run`) is independent of `scope_complete` (boolean) and `exit_cause` (`pass`, `gate_failure`, `config_error`, `env_error`, or `ci_policy_refusal`).
+- `scope_complete` is `false` only when explicit selection flags exclude one or more layers or laws required for the requested tier and unit class. Sharding, changed-file filtering, and higher-tier release-only laws outside the requested tier do not make `scope_complete` false.
+- Layer counters (`layers`) and law counters (`laws`) are mutually exclusive and cover every executed, skipped, exempt, held, refused, missing-ack, or unevaluated item.
+- `problems_count` counts distinct root failures rather than cascading downstream skips or unreached items.
+- Wall-clock timings live outside canonical conformance hashes.
+- Unwritable report destinations or symlinked report paths fail with exit `3`.
+<!-- tops-core:end report -->
+
+<!-- tops-core:begin exit-codes -->
+### Exit Codes and Execution Order
+
+Normative precedence is `2 > 4 > 3 > 1 > 0` across five strict phases:
+
+1. **Config and custody validation → Exit `2`:** CLI flags, schema validation, unknown keys, lockfile version or digest mismatch (`lock_mismatch`), and malformed calendar dates.
+2. **Scope completeness and CI policy → Exit `4`:** when `CI` is truthy (any value other than unset, empty string, `"0"`, or case-insensitive `"false"`), refuse dry runs, incomplete required scope, and baseline writes with exit `4`. Local dry runs outside CI exit `0`.
+3. **Environment and tool preflight → Exit `3`:** subject scoping runs first so empty subjects become `vacuous` rather than `tool-missing`; missing required tools, missing git/compiler, unwritable report paths, or unreachable external services exit `3`. Never masked by `advisory`.
+4. **Gate and law execution → Exit `1` (or `0` under live `advisory`):** layer/floor/ratchet failures, `not-run`, `not-reached`, `refuse`, `ack-missing`, required `not-evaluated`, expired exemptions, expired `advisory`, zero-test runs, and caught top-level CLI panics exit `1`.
+5. **Pass → Exit `0`.**
+
+Workspace and shard joins combine member exit codes using the precedence lattice `2 > 4 > 3 > 1 > 0`, never numeric `max(exit_code)`.
+<!-- tops-core:end exit-codes -->
+
+> **Rust-TOPS `0.15.0` delta (outside synced markers):** Until Protocol `2.3.0` adds the opt-in `--core-exit-codes` flag and `tops_core` report envelope (and Protocol `3.0.0` flips defaults), `cargo tops lock --verify` exits `3` on version mismatch and `cargo tops gate` uses exit codes `0/1/2/3` without `CI=true` exit `4`.
+
 ---
 
 ## 15. Repository layout
@@ -1327,6 +1417,18 @@ exemptions:
     owner: platform
     expires: "2027-03-01"
 ```
+
+
+<!-- tops-core:begin exemptions -->
+### Exemptions and Calendar Dates
+
+Every exemption carries an explicit `reason` and an ISO calendar expiry date (`expires`, `YYYY-MM-DD`).
+
+- Expiry comparison is strict: an exemption is live if and only if `expires > today_utc`. When `expires == today_utc`, the exemption is expired.
+- `today_utc` is captured once in UTC at process start and reused for every expiry check in the run.
+- Dates are validated both lexically (`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`) and against the proleptic Gregorian calendar, including leap-year rules (`2024-02-29` valid; `2025-02-29` and `2026-02-29` invalid). Malformed or impossible calendar dates are config errors (exit `2`).
+- A layer-level exemption never silently converts a required law verdict into `allow`.
+<!-- tops-core:end exemptions -->
 
 ---
 
