@@ -194,7 +194,15 @@ mod tests {
                 s(r, "expect")
             );
         }
-        assert_eq!(run_outcome_name(Outcome::ToolMismatch), "tool-mismatch");
+        for (o, expected) in [
+            (Outcome::Passed, "pass"),
+            (Outcome::Failed, "fail"),
+            (Outcome::Vacuous, "vacuous"),
+            (Outcome::ToolMissing, "tool-missing"),
+            (Outcome::ToolMismatch, "tool-mismatch"),
+        ] {
+            assert_eq!(run_outcome_name(o), expected);
+        }
     }
 
     #[test]
