@@ -342,6 +342,36 @@ jobs:
           # The gate's own tests include a run of the real cargo-mutants: it
           # must run here, never skip.
           RUST_TOPS_REQUIRE_MUTANTS: "1"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - name: Validate report.json tops_core envelope offline
+        run: |
+          uv run --with jsonschema --with referencing python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          from referencing import Registry, Resource
+
+          root = Path(".")
+          schema_dir = root / "tops-core" / "schema"
+          resources = []
+          schemas = {}
+          for p in sorted(schema_dir.glob("*.schema.json")):
+              doc = json.loads(p.read_text(encoding="utf-8"))
+              sid = doc["$id"]
+              schemas[sid] = doc
+              resources.append((sid, Resource.from_contents(doc)))
+
+          def deny_retrieve(uri: str):
+              raise RuntimeError(f"network fetch forbidden: {uri}")
+
+          reg = Registry(retrieve=deny_retrieve).with_resources(resources)
+          report = json.loads((root / "target/rust-tops/report.json").read_text(encoding="utf-8"))
+          Draft202012Validator(
+              schemas["urn:hedronite:tops-core:schema:report-envelope:1.0.0"],
+              registry=reg,
+          ).validate(report["tops_core"])
+          print("tops_core envelope valid offline against report-envelope.schema.json")
+          PY
       - name: parser-codec exemplar gate
         run: cargo tops gate --path examples/parser-codec --max-tier 1 --base "origin/${{ github.base_ref || github.event.repository.default_branch }}"
         env:

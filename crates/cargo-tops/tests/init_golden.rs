@@ -87,6 +87,9 @@
 //! Re-recorded for package 0.14.0 (protocol 2.1.0): release bump across all
 //! 11 class goldens and shared `AGENTS.md` links (`v0.14.0` / `0.14.0`).
 //!
+//! Re-recorded for Protocol 2.3.0 (package stays 0.15.0): additive `tops_core`
+//! report envelope and `--core-exit-codes` across all 11 class goldens.
+//!
 //! Re-recorded for package 0.15.0 (protocol 2.2.0): release bump across all
 //! 11 class goldens and shared `AGENTS.md` links (`v0.15.0` / `0.15.0`).
 

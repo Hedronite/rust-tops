@@ -515,14 +515,7 @@ fn crate_name(parts: &Parts<'_>) -> String {
     )
 }
 
-fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
-    let (layers, disabled) = layer_rows(parts);
-    let (laws, checked, total) = law_rows(parts);
-    let problems: Vec<String> = parts.judged.map_or_else(
-        || parts.error.iter().cloned().collect(),
-        |judged| judged.failed.clone(),
-    );
-    let mut doc = Map::new();
+fn insert_header(doc: &mut Map<String, Value>, parts: &Parts<'_>, kind: Kind, exit_code: u8) {
     doc.insert("protocol_version".into(), json!(PROTOCOL_VERSION));
     doc.insert("crate".into(), json!(crate_name(parts)));
     if let Some(cfg) = parts.cfg {
@@ -536,15 +529,24 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
     doc.insert("kind".into(), json!(kind.name()));
     doc.insert("exit_code".into(), json!(exit_code));
     doc.insert("ok".into(), json!(kind == Kind::Pass));
+}
+
+fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
+    let (layers, disabled) = layer_rows(parts);
+    let (laws, checked, total) = law_rows(parts);
+    let problems: Vec<String> = parts.judged.map_or_else(
+        || parts.error.iter().cloned().collect(),
+        |judged| judged.failed.clone(),
+    );
+    let mut doc = Map::new();
+    insert_header(&mut doc, parts, kind, exit_code);
     insert_mode_and_warnings(&mut doc, parts);
     if let Some(error) = &parts.error {
         doc.insert("error".into(), json!(error));
     }
     doc.insert("problems".into(), json!(problems));
-    doc.insert(
-        "count".into(),
-        json!(parts.judged.map(|j| j.count.as_str())),
-    );
+    let count = parts.judged.map(|j| j.count.as_str());
+    doc.insert("count".into(), json!(count));
     doc.insert("layers".into(), json!(layers));
     doc.insert("disabled".into(), json!(disabled));
     doc.insert("laws_checked".into(), json!(checked));
@@ -552,10 +554,201 @@ fn document(parts: &Parts<'_>, kind: Kind, exit_code: u8) -> Value {
         doc.insert("laws_total".into(), json!(total));
     }
     doc.insert("laws".into(), json!(laws));
+    insert_tops_core(
+        &mut doc,
+        parts,
+        kind,
+        exit_code,
+        &layers,
+        disabled.len(),
+        &laws,
+        &problems,
+    );
     insert_only(&mut doc, parts);
     insert_budget(&mut doc, parts.budget);
     insert_wall(&mut doc, parts.wall_seconds);
     Value::Object(doc)
+}
+
+#[derive(Default)]
+struct LayerCounts {
+    ran: usize,
+    passed: usize,
+    failed: usize,
+    exempt: usize,
+    not_run: usize,
+    not_reached: usize,
+    vacuous: usize,
+    tool_missing: usize,
+    tool_mismatch: usize,
+    not_evaluated: usize,
+}
+
+impl LayerCounts {
+    fn record(&mut self, verdict: &str) {
+        if self.record_ran(verdict) {
+            self.ran += 1;
+        } else {
+            self.record_unrun(verdict);
+        }
+    }
+
+    fn record_ran(&mut self, verdict: &str) -> bool {
+        match verdict {
+            "pass" => self.passed += 1,
+            "fail" => self.failed += 1,
+            "exempt" => self.exempt += 1,
+            "vacuous" => self.vacuous += 1,
+            _ => return false,
+        }
+        true
+    }
+
+    fn record_unrun(&mut self, verdict: &str) {
+        match verdict {
+            "not-run" => self.not_run += 1,
+            "not-reached" => self.not_reached += 1,
+            "tool-missing" => self.tool_missing += 1,
+            "tool-mismatch" => self.tool_mismatch += 1,
+            "not-evaluated" => self.not_evaluated += 1,
+            _ => {}
+        }
+    }
+}
+
+fn layer_counts(layers: &[Value], skipped: usize) -> Value {
+    let mut c = LayerCounts::default();
+    for row in layers {
+        c.record(row.get("verdict").and_then(Value::as_str).unwrap_or(""));
+    }
+    json!({
+        "in_range": layers.len(), "ran": c.ran, "passed": c.passed, "failed": c.failed,
+        "skipped": skipped, "exempt": c.exempt, "not_run": c.not_run,
+        "not_reached": c.not_reached, "vacuous": c.vacuous,
+        "tool_missing": c.tool_missing, "tool_mismatch": c.tool_mismatch,
+        "not_evaluated": c.not_evaluated,
+    })
+}
+
+fn law_counts(laws: &[Value]) -> Value {
+    let (mut req, mut allow, mut ack, mut refuse, mut ne, mut rne) = (0, 0, 0, 0, 0, 0);
+    for row in laws {
+        let is_req = row.get("required").and_then(Value::as_bool) == Some(true);
+        req += usize::from(is_req);
+        match row.get("verdict").and_then(Value::as_str) {
+            Some("Allow") => allow += 1,
+            Some("Ack") => ack += 1,
+            Some("Refuse") => refuse += 1,
+            _ => {
+                ne += 1;
+                rne += usize::from(is_req);
+            }
+        }
+    }
+    json!({
+        "required": req, "allowed": allow, "acked": ack, "ack_missing": 0,
+        "refused": refuse, "not_evaluated": ne,
+        "required_not_evaluated": rne, "ratchet_held": 0,
+    })
+}
+
+fn excluded_required_count(parts: &Parts<'_>) -> usize {
+    if parts.opts.only.is_empty() {
+        return 0;
+    }
+    parts.cfg.map_or(0, |cfg| {
+        cfg.layers
+            .iter()
+            .filter(|l| l.enabled && l.tier.is_some_and(|t| t <= parts.opts.max_tier))
+            .filter(|l| !parts.opts.only.iter().any(|id| id == &l.id))
+            .count()
+    })
+}
+
+fn unique_count(problems: &[String]) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for p in problems {
+        if !seen.contains(&p.as_str()) {
+            seen.push(p.as_str());
+        }
+    }
+    seen.len()
+}
+
+fn run_outcome_and_cause(kind: Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::Pass => ("pass", "pass"),
+        Kind::Failed => ("fail", "gate_failure"),
+        Kind::Config => ("not-run", "config_error"),
+        Kind::Env => ("not-run", "env_error"),
+        Kind::CiPolicy => ("not-run", "ci_policy_refusal"),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards precomputed report slices into tops_core_envelope"
+)]
+fn insert_tops_core(
+    doc: &mut Map<String, Value>,
+    parts: &Parts<'_>,
+    kind: Kind,
+    exit_code: u8,
+    layers: &[Value],
+    disabled: usize,
+    laws: &[Value],
+    problems: &[String],
+) {
+    let today_utc = exemptions::today();
+    let env = tops_core_envelope(
+        parts, kind, exit_code, &today_utc, layers, disabled, laws, problems,
+    );
+    doc.insert("tops_core".into(), env);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles the tops_core envelope from report parts and precomputed slices"
+)]
+fn tops_core_envelope(
+    parts: &Parts<'_>,
+    kind: Kind,
+    exit_code: u8,
+    today_utc: &str,
+    layers: &[Value],
+    disabled: usize,
+    laws: &[Value],
+    problems: &[String],
+) -> Value {
+    let class = parts.cfg.map_or("unknown", |c| c.crate_.class.as_str());
+    let enforce = parts.cfg.and_then(|c| c.enforce).unwrap_or(Enforce::Hard);
+    let adv_expires = parts
+        .cfg
+        .and_then(|c| c.advisory.as_ref())
+        .map(|a| a.expires.as_str());
+    let excluded = excluded_required_count(parts);
+    let requested = parts
+        .plan
+        .map_or_else(|| dedup_only(parts.opts.only), |p| p.only.clone());
+    let only_val = if requested.is_empty() {
+        Value::Null
+    } else {
+        json!(requested)
+    };
+    let (run_outcome, exit_cause) = run_outcome_and_cause(kind);
+    json!({
+        "core_version": "1.0.0", "protocol_id": "rust-tops",
+        "protocol_version": PROTOCOL_VERSION, "tool_version": env!("CARGO_PKG_VERSION"),
+        "unit_kind": if class == "workspace-root" { "workspace" } else { "crate" },
+        "unit_id": crate_name(parts), "class": class, "today_utc": today_utc,
+        "enforce": json!(enforce), "enforced": parts.enforced, "advisory_expires": adv_expires,
+        "exit_code_compat": if parts.opts.core_exit_codes { "v1-core" } else { "legacy" },
+        "run_outcome": run_outcome, "scope_complete": excluded == 0,
+        "excluded_required_count": excluded, "exit_cause": exit_cause,
+        "exit_code": exit_code, "max_tier": parts.opts.max_tier, "only": only_val,
+        "layers": layer_counts(layers, disabled), "laws": law_counts(laws),
+        "problems_count": unique_count(problems), "members_summary": Value::Null,
+    })
 }
 
 /// The `--only` layers of this run, absent on a full gate. A plan carries
@@ -1188,5 +1381,161 @@ density: {}"#;
             super::finish_kind(&cfg, core_run, &executed_with(&[]), &empty),
             super::Kind::Failed
         );
+    }
+    #[test]
+    fn layer_and_law_counts_cover_all_variants() {
+        let layers = vec![
+            json!({"verdict": "pass"}),
+            json!({"verdict": "fail"}),
+            json!({"verdict": "exempt"}),
+            json!({"verdict": "vacuous"}),
+            json!({"verdict": "not-run"}),
+            json!({"verdict": "not-reached"}),
+            json!({"verdict": "tool-missing"}),
+            json!({"verdict": "tool-mismatch"}),
+            json!({"verdict": "not-evaluated"}),
+            json!({"verdict": "other"}),
+        ];
+        assert_eq!(
+            super::layer_counts(&layers, 2),
+            json!({
+                "in_range": 10, "ran": 4, "passed": 1, "failed": 1,
+                "skipped": 2, "exempt": 1, "not_run": 1, "not_reached": 1,
+                "vacuous": 1, "tool_missing": 1, "tool_mismatch": 1, "not_evaluated": 1,
+            })
+        );
+        let laws = vec![
+            json!({"verdict": "Allow", "required": true}),
+            json!({"verdict": "Ack", "required": false}),
+            json!({"verdict": "Refuse", "required": true}),
+            json!({"verdict": null, "required": true}),
+            json!({"verdict": null, "required": false}),
+        ];
+        assert_eq!(
+            super::law_counts(&laws),
+            json!({
+                "required": 3, "allowed": 1, "acked": 1, "ack_missing": 0,
+                "refused": 1, "not_evaluated": 2, "required_not_evaluated": 1, "ratchet_held": 0,
+            })
+        );
+    }
+
+    #[test]
+    fn tops_core_envelope_outcomes_dedup_and_scope() {
+        assert_eq!(
+            super::run_outcome_and_cause(super::Kind::Pass),
+            ("pass", "pass")
+        );
+        assert_eq!(
+            super::run_outcome_and_cause(super::Kind::Failed),
+            ("fail", "gate_failure")
+        );
+        assert_eq!(
+            super::run_outcome_and_cause(super::Kind::Config),
+            ("not-run", "config_error")
+        );
+        assert_eq!(
+            super::run_outcome_and_cause(super::Kind::Env),
+            ("not-run", "env_error")
+        );
+        assert_eq!(
+            super::run_outcome_and_cause(super::Kind::CiPolicy),
+            ("not-run", "ci_policy_refusal")
+        );
+        assert_eq!(
+            super::unique_count(&["a".into(), "a".into(), "b".into()]),
+            2
+        );
+    }
+
+    #[test]
+    fn tops_core_envelope_workspace_and_partial_only() {
+        let yaml = r#"protocol: { id: rust-tops, version: "2.3.0" }
+enforce: advisory
+advisory: { expires: "2999-01-01", reason: "ok" }
+crate: { name: ws, class: workspace-root }
+layers:
+  - { id: static-lint, enabled: true, tier: 0 }
+  - { id: unit, enabled: true, tier: 1 }
+  - { id: fuzz, enabled: true, tier: 3 }
+  - { id: miri, enabled: false, tier: 0 }
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let only = vec!["static-lint".to_string()];
+        let parts = parts_with_only(&cfg, &only);
+        let env =
+            super::tops_core_envelope(&parts, super::Kind::Pass, 0, "2026-12-26", &[], 0, &[], &[]);
+        assert_eq!(env.get("unit_kind"), Some(&json!("workspace")));
+        assert_eq!(env.get("exit_code_compat"), Some(&json!("v1-core")));
+        assert_eq!(env.get("excluded_required_count"), Some(&json!(1)));
+        assert_eq!(env.get("scope_complete"), Some(&json!(false)));
+        assert_eq!(env.get("only"), Some(&json!(["static-lint"])));
+        assert_eq!(env.get("advisory_expires"), Some(&json!("2999-01-01")));
+        assert_eq!(env.get("members_summary"), Some(&json!(null)));
+    }
+
+    fn parts_with_only<'a>(
+        cfg: &'a crate::config::TopsConfig,
+        only: &'a [String],
+    ) -> super::Parts<'a> {
+        super::Parts {
+            dir: std::path::Path::new("."),
+            cfg: Some(cfg),
+            opts: super::super::Options {
+                max_tier: 1,
+                mode: super::super::Mode::Run,
+                only,
+                core_exit_codes: true,
+            },
+            kind: super::Kind::Pass,
+            enforced: true,
+            error: None,
+            plan: None,
+            done: None,
+            judged: None,
+            budget: None,
+            wall_seconds: Some(0.1),
+            report_dir: std::path::PathBuf::from("."),
+        }
+    }
+
+    #[test]
+    fn excluded_required_count_and_document_include_tops_core() {
+        let yaml = r#"protocol: { id: rust-tops, version: "2.3.0" }
+enforce: hard
+crate: { name: ws, class: workspace-root }
+layers:
+  - { id: static-lint, enabled: true, tier: 0 }
+  - { id: unit, enabled: true, tier: 1 }
+  - { id: fuzz, enabled: true, tier: 3 }
+  - { id: miri, enabled: false, tier: 0 }
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let o1 = vec!["static-lint".to_string()];
+        let o2 = vec!["static-lint".to_string(), "unit".to_string()];
+        let o3 = vec!["fuzz".to_string()];
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o1)),
+            1
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o2)),
+            0
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &empty)),
+            0
+        );
+        assert_eq!(
+            super::excluded_required_count(&parts_with_only(&cfg, &o3)),
+            2
+        );
+        let doc = super::document(&parts_with_only(&cfg, &empty), super::Kind::Pass, 0);
+        assert!(doc
+            .get("tops_core")
+            .is_some_and(serde_json::Value::is_object));
     }
 }
