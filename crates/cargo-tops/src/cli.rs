@@ -428,6 +428,9 @@ pub(crate) struct ComplexityArgs {
     /// Directory containing rust-tops.yaml
     #[arg(long, default_value = ".")]
     pub(crate) path: PathBuf,
+    /// Optional git base ref to filter findings to touched functions
+    #[arg(long)]
+    pub(crate) base: Option<String>,
     /// Emit machine-readable JSON
     #[arg(long)]
     pub(crate) json: bool,

@@ -75,6 +75,12 @@ impl Order {
             (a, b) => a.max(b),
         }
     }
+
+    /// Whether a detected structural bound strictly exceeds `claimed`.
+    /// Returns `false` when either side is `Order::Unknown`.
+    pub(crate) fn exceeds_claim(self, claimed: Self) -> bool {
+        !matches!((self, claimed), (Self::Unknown, _) | (_, Self::Unknown)) && self > claimed
+    }
 }
 
 /// Verified complexity claim attached immediately above a production function.
