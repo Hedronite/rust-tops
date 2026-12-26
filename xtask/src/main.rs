@@ -36,6 +36,7 @@ use std::process::ExitCode;
 
 mod docs;
 mod pins;
+mod tops_core;
 
 const LIST: &str = "copies.toml";
 const TEMPLATES: &str = "crates/cargo-tops/templates/";
@@ -242,6 +243,7 @@ fn sync(root: &Path, mode: SyncMode) -> Result<bool> {
         };
         problems.push(format!("{} {problem} {}", pair.dest, pair.source));
     }
+    problems.extend(tops_core::verify(root)?);
     let total = pairs.len();
     if check && problems.is_empty() {
         println!("sync --check: {total} copies match their sources");

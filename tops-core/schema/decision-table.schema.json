@@ -1,0 +1,604 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hedronite:tops-core:schema:decision-table:1.0.0",
+  "title": "TOPS Core Decision Table",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "core_version",
+    "exit_precedence",
+    "ci_falsy_values",
+    "layer_outcomes",
+    "law_verdicts",
+    "reason_codes",
+    "enforcement_modes"
+  ],
+  "properties": {
+    "core_version": {
+      "const": "1.0.0"
+    },
+    "exit_precedence": {
+      "type": "array",
+      "const": [
+        2,
+        4,
+        3,
+        1,
+        0
+      ]
+    },
+    "ci_falsy_values": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "layer_outcomes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pass",
+        "fail",
+        "skip",
+        "not-run",
+        "not-reached",
+        "vacuous",
+        "tool-missing",
+        "tool-mismatch",
+        "not-evaluated"
+      ],
+      "properties": {
+        "pass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "fail": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "skip": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "not-run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "not-reached": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "vacuous": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "tool-missing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "tool-mismatch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        },
+        "not-evaluated": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_run",
+            "evidence_of_pass",
+            "ends_run",
+            "exit_cause",
+            "fails_when_required",
+            "partial_trigger",
+            "legal_reason_codes"
+          ],
+          "properties": {
+            "counts_as_run": {
+              "type": "boolean"
+            },
+            "evidence_of_pass": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            },
+            "exit_cause": {
+              "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/exitCause"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "partial_trigger": {
+              "type": "boolean"
+            },
+            "legal_reason_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+              }
+            }
+          }
+        }
+      }
+    },
+    "law_verdicts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allow",
+        "ack",
+        "ack-missing",
+        "refuse",
+        "not-evaluated",
+        "ratchet-held"
+      ],
+      "properties": {
+        "allow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ack": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ack-missing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "refuse": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "not-evaluated": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ratchet-held": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts_as_allow",
+            "fails_when_required",
+            "ends_run"
+          ],
+          "properties": {
+            "counts_as_allow": {
+              "type": "boolean"
+            },
+            "fails_when_required": {
+              "type": "boolean"
+            },
+            "ends_run": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "reason_codes": {
+      "type": "array",
+      "items": {
+        "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/reasonCode"
+      }
+    },
+    "enforcement_modes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hard",
+        "ratchet",
+        "advisory"
+      ],
+      "properties": {
+        "hard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "uses_baseline",
+            "masks_gate_failure"
+          ],
+          "properties": {
+            "uses_baseline": {
+              "type": "boolean"
+            },
+            "masks_gate_failure": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ratchet": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "uses_baseline",
+            "masks_gate_failure"
+          ],
+          "properties": {
+            "uses_baseline": {
+              "type": "boolean"
+            },
+            "masks_gate_failure": {
+              "type": "boolean"
+            }
+          }
+        },
+        "advisory": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "uses_baseline",
+            "masks_gate_failure"
+          ],
+          "properties": {
+            "uses_baseline": {
+              "type": "boolean"
+            },
+            "masks_gate_failure": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}

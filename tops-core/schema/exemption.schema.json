@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hedronite:tops-core:schema:exemption:1.0.0",
+  "title": "TOPS Core Exemption Fragment",
+  "description": "Open core fragment composed by language schemas with unevaluatedProperties: false.",
+  "type": "object",
+  "required": [
+    "reason",
+    "expires"
+  ],
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expires": {
+      "$ref": "urn:hedronite:tops-core:schema:core:1.0.0#/$defs/isoDate"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ticket": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
