@@ -24,24 +24,51 @@ fn demo_crate(label: &str, lib_rs: &str) -> Scratch {
     tmp
 }
 
+fn one(src: &str) -> super::FunctionEntry {
+    scan_source("src/lib.rs", src)
+        .expect("scan")
+        .into_iter()
+        .next()
+        .expect("one fn")
+}
+
+fn kinds(e: &super::FunctionEntry) -> Vec<&str> {
+    e.findings.iter().map(|f| f.kind.as_str()).collect()
+}
+
 #[test]
-fn order_lattice_parses_renders_and_ranks_all_tokens() {
-    for (tok, ord) in [
-        ("O(1)", Order::Constant),
-        ("O(log n)", Order::Logarithmic),
-        ("O(n)", Order::Linear),
-        ("O(n log n)", Order::Linearithmic),
-        ("O(n^2)", Order::Quadratic),
-        ("O(n^3)", Order::Cubic),
-        ("O(2^n)", Order::Exponential),
-        ("unknown", Order::Unknown),
+fn order_lattice_parses_renders_ranks_and_combines() {
+    for (tok, ord, rank) in [
+        ("O(1)", Order::Constant, Some(0)),
+        ("O(log n)", Order::Logarithmic, Some(1)),
+        ("O(n)", Order::Linear, Some(2)),
+        ("O(n log n)", Order::Linearithmic, Some(3)),
+        ("O(n^2)", Order::Quadratic, Some(4)),
+        ("O(n^3)", Order::Cubic, Some(5)),
+        ("O(2^n)", Order::Exponential, Some(6)),
+        ("unknown", Order::Unknown, None),
     ] {
         assert_eq!(Order::parse(tok), Some(ord));
         assert_eq!(Order::parse(&format!("  {tok}  ")), Some(ord));
         assert_eq!(ord.as_str(), tok);
+        assert_eq!(ord.known_rank(), rank);
     }
     assert_eq!(Order::parse("O(n!)"), None);
     assert_eq!(Order::parse(""), None);
+    assert_eq!(Order::default(), Order::Constant);
+    assert_eq!(Order::for_loop_depth(0), Order::Constant);
+    assert_eq!(Order::for_loop_depth(1), Order::Linear);
+    assert_eq!(Order::for_loop_depth(2), Order::Quadratic);
+    assert_eq!(Order::for_loop_depth(3), Order::Cubic);
+    assert_eq!(Order::Constant.mul_n(), Order::Linear);
+    assert_eq!(Order::Linear.mul_n(), Order::Quadratic);
+    assert_eq!(Order::Quadratic.mul_n(), Order::Cubic);
+    assert_eq!(Order::Exponential.mul_n(), Order::Exponential);
+    assert_eq!(Order::Unknown.mul_n(), Order::Unknown);
+    assert_eq!(Order::Unknown.max_known(Order::Linear), Order::Linear);
+    assert_eq!(Order::Linear.max_known(Order::Unknown), Order::Linear);
+    assert_eq!(Order::Linear.max_known(Order::Quadratic), Order::Quadratic);
+    assert_eq!(Order::Quadratic.max_known(Order::Linear), Order::Quadratic);
 }
 
 #[test]
@@ -105,6 +132,15 @@ fn rejects_malformed_duplicate_and_unparseable_sources() {
             .claimed_time,
         None
     );
+    let non_attr_stop = "// tops:complexity time=O(1)\nconst X: u8 = 0;\nfn a() {}";
+    assert_eq!(
+        scan_source("src/lib.rs", non_attr_stop)
+            .expect("ok")
+            .first()
+            .expect("a")
+            .claimed_time,
+        None
+    );
 }
 
 #[test]
@@ -121,15 +157,6 @@ fn malformed_tokens_and_first_error_preservation() {
     )
     .expect_err("first");
     assert!(first_err_kept.contains("src/lib.rs:1:"), "{first_err_kept}");
-    let non_attr_stop = "// tops:complexity time=O(1)\nconst X: u8 = 0;\nfn a() {}";
-    assert_eq!(
-        scan_source("src/lib.rs", non_attr_stop)
-            .expect("ok")
-            .first()
-            .expect("a")
-            .claimed_time,
-        None
-    );
 }
 
 #[test]
@@ -159,44 +186,147 @@ fn kp2() {}
 }
 
 #[test]
-fn cli_and_renderers_cover_crate_json_and_text() {
-    let tmp = demo_crate(
-        "cv1-g1-1",
-        "// tops:complexity time=O(n)\npub fn z() {}\npub fn a() {}\n",
+fn constant_bounds_and_loop_nesting_classify_time() {
+    let c = one("fn c() { for _ in 0..4 {} for _ in (0..=8) {} for _ in &[1, 2] {} }");
+    assert_eq!(c.time, "O(1)");
+    assert_eq!(c.space, "O(1)");
+    assert!(c.findings.is_empty());
+
+    let lin = one("fn l(xs: &[u8]) { for _ in xs {} }");
+    assert_eq!(lin.time, "O(n)");
+    assert!(lin.findings.is_empty());
+
+    let quad = one("fn q(xs: &[u8]) { for _ in xs { for _ in xs {} } }");
+    assert_eq!(quad.time, "O(n^2)");
+    assert_eq!(kinds(&quad), vec!["nested-loop"]);
+    assert_eq!(quad.findings.first().expect("f").confidence, "structural");
+
+    let cube = one("fn k(xs: &[u8]) { for _ in xs { while false { loop { break; } } } }");
+    assert_eq!(cube.time, "O(n^3)");
+    assert!(kinds(&cube).contains(&"nested-loop"));
+}
+
+#[test]
+fn sort_shift_alloc_and_untyped_contains_rules() {
+    let solo = one("fn s(xs: &mut [u8]) { xs.sort_unstable(); }");
+    assert_eq!(solo.time, "O(n log n)");
+    assert!(solo.findings.is_empty());
+
+    let sort_l = one("fn sl(xs: &mut [Vec<u8>]) { for r in xs { r.sort_by_key(|x| *x); } }");
+    assert_eq!(sort_l.time, "O(n^2)");
+    assert_eq!(kinds(&sort_l), vec!["sort-in-loop"]);
+
+    let sort_deep = one("fn sd(xs: &mut [Vec<Vec<u8>>]) { for a in xs { for b in a { b.sort(); let _ = format!(\"{}\", b.len()); } } }");
+    assert_eq!(sort_deep.time, "O(n^3)");
+    assert_eq!(sort_deep.space, "O(n^2)");
+    assert!(kinds(&sort_deep).contains(&"sort-in-loop"));
+    assert!(kinds(&sort_deep).contains(&"alloc-in-loop"));
+
+    let rem = one("fn r(v: &mut Vec<u8>) { while !v.is_empty() { v.remove(0); } }");
+    assert_eq!(rem.time, "O(n^2)");
+    assert_eq!(kinds(&rem), vec!["shift-in-loop"]);
+
+    let ins = one("fn i(v: &mut Vec<u8>, xs: &[u8]) { for x in xs { v.insert(0, *x); } }");
+    assert_eq!(ins.time, "O(n^2)");
+    assert_eq!(kinds(&ins), vec!["shift-in-loop"]);
+
+    let alloc = one("fn al(xs: &[String]) { for x in xs { let _ = x.clone(); let _ = x.to_owned(); let _ = x.to_string(); let _ = x.chars().collect::<Vec<_>>(); } }");
+    assert_eq!(alloc.space, "O(n)");
+    assert_eq!(
+        alloc
+            .findings
+            .iter()
+            .filter(|f| f.kind == "alloc-in-loop")
+            .count(),
+        4
     );
+
+    let cont = one("fn h(xs: &[u8], set: &[u8]) { for x in xs { let _ = set.contains(x); } }");
+    assert_eq!(cont.time, "O(n)");
+    assert_eq!(kinds(&cont), vec!["contains-in-loop"]);
+    assert_eq!(
+        cont.findings.first().expect("c").confidence,
+        "untyped-heuristic"
+    );
+}
+
+#[test]
+fn unknown_reasons_cover_async_dyn_macro_indirect_and_cross_mod() {
+    let f = one(r#"
+        macro_rules! rep { ($b:block) => { $b }; }
+        async fn work(x: &dyn std::fmt::Debug, g: fn()) {
+            let _ = std::mem::size_of_val(x);
+            foo::bar();
+            (g)();
+            let _ = async { x.fmt(&mut String::new()).await };
+            rep!({ loop { break; } });
+        }
+        "#);
+    for tag in [
+        "async-state-machine",
+        "dyn-trait-dispatch",
+        "cross-module-call",
+        "indirect-call",
+        "macro-loop",
+    ] {
+        assert!(
+            f.unknown_reasons.contains(&tag.to_string()),
+            "missing {tag} in {:?}",
+            f.unknown_reasons
+        );
+    }
+    let expr_mac = one("fn m(xs: &[u8]) { for x in xs { let _ = format!(\"{x}\"); } }");
+    assert_eq!(expr_mac.space, "O(n)");
+    assert_eq!(kinds(&expr_mac), vec!["alloc-in-loop"]);
+}
+
+#[test]
+fn renderers_cover_json_and_text() {
+    let entries = scan_source(
+        "src/lib.rs",
+        "// tops:complexity time=O(n)\npub fn z(xs: &[u8]) { for _ in xs { for _ in xs {} } }\npub fn a() {}\n",
+    )
+    .expect("scan");
+    let json = render_json(&entries).expect("json");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
+    assert_eq!(parsed.get("annotations"), Some(&serde_json::json!(1)));
+    let text = render_text(&entries);
+    assert!(text.contains("nested-loop"));
+    assert!(text.contains("complexity: 2 function(s), 1 annotation(s)"));
+}
+
+#[test]
+fn cli_scans_crate_and_rejects_malformed() {
+    let tmp = demo_crate("cv1-g1-2", "// tops:complexity time=O(n)\npub fn z(xs: &[u8]) { for _ in xs { for _ in xs {} } }\npub fn a() {}\n");
     let cfg: TopsConfig =
         serde_saphyr::from_str(include_str!("../../templates/rust-tops.example.yaml"))
             .expect("cfg");
     let entries = scan_crate(&tmp, &cfg).expect("crate");
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries.first().expect("z").name, "z");
-    assert_eq!(entries.get(1).expect("a").name, "a");
-
-    let json = render_json(&entries).expect("json");
-    let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
-    assert_eq!(parsed.get("annotations"), Some(&serde_json::json!(1)));
+    assert_eq!(entries.first().expect("z").time, "O(n^2)");
     assert_eq!(
-        render_text(&entries),
-        "complexity: 2 function(s), 1 annotation(s)\n"
+        command(&ComplexityArgs {
+            path: tmp.0.clone(),
+            json: true
+        })
+        .expect("json"),
+        ExitCode::SUCCESS
     );
-
-    let json_args = ComplexityArgs {
-        path: tmp.0.clone(),
-        json: true,
-    };
-    let text_args = ComplexityArgs {
-        path: tmp.0.clone(),
-        json: false,
-    };
-    assert_eq!(command(&json_args).expect("json cmd"), ExitCode::SUCCESS);
-    assert_eq!(command(&text_args).expect("text cmd"), ExitCode::SUCCESS);
+    assert_eq!(
+        command(&ComplexityArgs {
+            path: tmp.0.clone(),
+            json: false
+        })
+        .expect("text"),
+        ExitCode::SUCCESS
+    );
     let bad = demo_crate(
-        "cv1-g1-1-bad",
+        "cv1-g1-2-bad",
         "// tops:complexity bogus=O(1)\npub fn x() {}\n",
     );
-    let bad_args = ComplexityArgs {
+    assert!(command(&ComplexityArgs {
         path: bad.0.clone(),
-        json: false,
-    };
-    assert!(command(&bad_args).is_err());
+        json: false
+    })
+    .is_err());
 }

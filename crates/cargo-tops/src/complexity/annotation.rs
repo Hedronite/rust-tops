@@ -6,8 +6,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 /// Asymptotic complexity lattice ordered from constant to exponential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Order {
+    #[default]
     Constant,
     Logarithmic,
     Linear,
@@ -18,15 +19,15 @@ pub(crate) enum Order {
     Unknown,
 }
 
-const ORDER_TABLE: &[(Order, &str)] = &[
-    (Order::Constant, "O(1)"),
-    (Order::Logarithmic, "O(log n)"),
-    (Order::Linear, "O(n)"),
-    (Order::Linearithmic, "O(n log n)"),
-    (Order::Quadratic, "O(n^2)"),
-    (Order::Cubic, "O(n^3)"),
-    (Order::Exponential, "O(2^n)"),
-    (Order::Unknown, "unknown"),
+const ORDER_TABLE: &[(Order, &str, Option<u8>)] = &[
+    (Order::Constant, "O(1)", Some(0)),
+    (Order::Logarithmic, "O(log n)", Some(1)),
+    (Order::Linear, "O(n)", Some(2)),
+    (Order::Linearithmic, "O(n log n)", Some(3)),
+    (Order::Quadratic, "O(n^2)", Some(4)),
+    (Order::Cubic, "O(n^3)", Some(5)),
+    (Order::Exponential, "O(2^n)", Some(6)),
+    (Order::Unknown, "unknown", None),
 ];
 
 impl Order {
@@ -34,8 +35,8 @@ impl Order {
     pub(crate) fn as_str(self) -> &'static str {
         ORDER_TABLE
             .iter()
-            .find(|(order, _)| *order == self)
-            .map_or("unknown", |(_, label)| *label)
+            .find(|(order, _, _)| *order == self)
+            .map_or("unknown", |(_, label, _)| *label)
     }
 
     /// Parse a canonical complexity order token.
@@ -43,8 +44,45 @@ impl Order {
         let needle = raw.trim();
         ORDER_TABLE
             .iter()
-            .find(|(_, label)| *label == needle)
-            .map(|(order, _)| *order)
+            .find(|(_, label, _)| *label == needle)
+            .map(|(order, _, _)| *order)
+    }
+
+    /// Numeric lattice rank for known bounds; `None` for [`Order::Unknown`].
+    pub(crate) fn known_rank(self) -> Option<u8> {
+        ORDER_TABLE
+            .iter()
+            .find(|(order, _, _)| *order == self)
+            .and_then(|(_, _, rank)| *rank)
+    }
+
+    /// Baseline structural order for loop nesting depth `depth`.
+    pub(crate) const fn for_loop_depth(depth: usize) -> Self {
+        match depth {
+            0 => Self::Constant,
+            1 => Self::Linear,
+            2 => Self::Quadratic,
+            _ => Self::Cubic,
+        }
+    }
+
+    /// Raise a known time bound by one loop factor, capped at `O(n^3)`.
+    pub(crate) fn mul_n(self) -> Self {
+        match self {
+            Self::Constant | Self::Logarithmic => Self::Linear,
+            Self::Linear | Self::Linearithmic => Self::Quadratic,
+            Self::Quadratic | Self::Cubic => Self::Cubic,
+            other => other,
+        }
+    }
+
+    /// Return the larger of two known bounds, keeping the known one on `Unknown`.
+    pub(crate) fn max_known(self, other: Self) -> Self {
+        match (self.known_rank(), other.known_rank()) {
+            (Some(a), Some(b)) if b > a => other,
+            (None, Some(_)) => other,
+            _ => self,
+        }
     }
 }
 
