@@ -315,6 +315,17 @@ mod tests {
         assert!(p.iter().any(|m| m.contains("non-empty")));
         assert!(p.iter().any(|m| m.contains("disagrees")));
 
+        for bad_lock in [
+            "version = \"1\"\ntag = \"\"\ncommit = \"a\"\nmanifest_sha256 = \"bad\"\n",
+            "version = \"1\"\ntag = \"v1\"\ncommit = \"\"\nmanifest_sha256 = \"bad\"\n",
+        ] {
+            fs::write(dir.join(LOCK_FILE), bad_lock).expect("bad lock");
+            assert!(verify(&dir)
+                .expect("bad")
+                .iter()
+                .any(|m| m.contains("non-empty")));
+        }
+
         fs::write(dir.join(VENDOR_DIR).join(MANIFEST_FILE), "badline\n").expect("malformed");
         let p = verify(&dir).expect("malformed");
         assert!(p.iter().any(|m| m.contains("malformed")));
