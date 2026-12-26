@@ -367,7 +367,7 @@ fn smoke_gate(nu: &Path) {
         let out = Command::new(nu)
             .arg(&script)
             .args(["--path", "."])
-            .current_dir(&root)
+            .current_dir(&root.0)
             .env("PATH", &path)
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_STUB_MODE", mode)
@@ -875,4 +875,56 @@ fn smoke_review(nu: &Path) {
     );
 
     drop(fs::remove_dir_all(&root));
+}
+
+const COMPLEXITY_GATE_STUB: &str = r#"#!/bin/sh
+if [ "$1" = "metadata" ]; then
+  printf '{"target_directory":"%s/target"}\n' "$PWD"
+  exit 0
+fi
+/bin/mkdir -p "$PWD/target/rust-tops"
+/bin/cat <<'JSON' > "$PWD/target/rust-tops/report.json"
+{"exit_code":1,"problems":["complexity: src/lib.rs:2 f hot_path bound O(n^2) exceeds hot_path_max O(n)"],"laws":[],"layers":[{"id":"complexity","tier":0,"verdict":"fail","seconds":0.01,"argv":[],"judged":{"complexity":{"findings":[{"file":"src/lib.rs","line":2,"kind":"nested-loop","hint":"index into a HashMap/HashSet"}]}}}]}
+JSON
+exit 1
+"#;
+
+#[test]
+fn gate_skill_surfaces_complexity_remedy_and_finding_hints() {
+    let Some(nu) = nu_bin() else { return };
+    let root = support::scratch::Scratch::temp("cargo-tops-gate-cx-remedy").expect("scratch");
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let cargo = bin.join("cargo");
+    fs::write(&cargo, COMPLEXITY_GATE_STUB).expect("cargo stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let script = manifest().join("templates/skills/rust-tops-gate/rust-tops-gate.nu");
+    let mut path_env = std::ffi::OsString::from(&bin);
+    path_env.push(":");
+    path_env.push(nu.parent().expect("nu dir"));
+    let out = Command::new(&nu)
+        .arg(&script)
+        .args(["--path", "."])
+        .current_dir(&root.0)
+        .env("PATH", path_env)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("run gate skill");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let remedy = doc
+        .pointer("/data/layers/0/remedy")
+        .and_then(serde_json::Value::as_str)
+        .expect("remedy");
+    assert!(remedy.contains("cargo tops complexity"), "{remedy}");
+    assert!(remedy.contains("nested-loop"), "{remedy}");
+    assert!(remedy.contains("HashMap/HashSet"), "{remedy}");
 }
