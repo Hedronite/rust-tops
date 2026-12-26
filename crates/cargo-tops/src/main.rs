@@ -40,6 +40,7 @@ mod steps;
 mod strict_lints;
 mod suppressions;
 mod tiers;
+mod tops_core;
 
 #[cfg(test)]
 mod parse_oracle;
@@ -143,6 +144,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
             max_tier,
             only,
             dry_run,
+            core_exit_codes,
             base,
         } => Ok(run_gate(
             &path,
@@ -150,6 +152,7 @@ fn run_project(command: ProjectCommand) -> Result<ExitCode> {
                 max_tier,
                 mode: dry_run.into(),
                 only: &only,
+                core_exit_codes,
             },
             base.as_deref(),
         )),

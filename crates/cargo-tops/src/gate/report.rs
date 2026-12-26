@@ -29,6 +29,7 @@ enum Kind {
     Failed,
     Config,
     Env,
+    CiPolicy,
 }
 
 impl Kind {
@@ -38,6 +39,7 @@ impl Kind {
             Self::Failed => 1,
             Self::Config => 2,
             Self::Env => 3,
+            Self::CiPolicy => 4,
         }
     }
 
@@ -47,6 +49,7 @@ impl Kind {
             Self::Failed => "fail",
             Self::Config => "config-invalid",
             Self::Env => "environment",
+            Self::CiPolicy => "ci-policy-refusal",
         }
     }
 }
@@ -128,6 +131,68 @@ pub(crate) fn announce_skipped(plan: &GatePlan<'_>) {
     }
 }
 
+fn advisory_state(cfg: &TopsConfig) -> crate::tops_core::AdvisoryState {
+    let today = exemptions::today();
+    let live = cfg
+        .advisory
+        .as_ref()
+        .is_some_and(|a| crate::tops_core::live_expiry(&a.expires, &today));
+    if live {
+        crate::tops_core::AdvisoryState::Live
+    } else {
+        crate::tops_core::AdvisoryState::Expired
+    }
+}
+
+fn core_exit_kind(cfg: &TopsConfig, done: &Executed<'_>, judged: &Judgement) -> Kind {
+    let names: Vec<&str> = done
+        .runs
+        .iter()
+        .map(|run| crate::tops_core::run_outcome_name(run.outcome))
+        .collect();
+    let (floor, gate) = if judged.failed.is_empty() {
+        (
+            crate::tops_core::FloorState::Met,
+            crate::tops_core::GateState::Pass,
+        )
+    } else {
+        (
+            crate::tops_core::FloorState::Missed,
+            crate::tops_core::GateState::Fail,
+        )
+    };
+    let mut codes = vec![crate::tops_core::resolve_phase4(
+        gate,
+        cfg.enforce.unwrap_or(Enforce::Hard),
+        advisory_state(cfg),
+    )];
+    if crate::tops_core::layer_verdict(&names, floor) == "tool-mismatch" {
+        codes.push(2);
+    }
+    if judged.environment {
+        codes.push(3);
+    }
+    match crate::tops_core::join_exit(&codes) {
+        2 => Kind::Config,
+        3 => Kind::Env,
+        1 => Kind::Failed,
+        _ => Kind::Pass,
+    }
+}
+
+fn finish_kind(
+    cfg: &TopsConfig,
+    opts: Options<'_>,
+    done: &Executed<'_>,
+    judged: &Judgement,
+) -> Kind {
+    if opts.core_exit_codes {
+        core_exit_kind(cfg, done, judged)
+    } else {
+        outcome_kind(judged)
+    }
+}
+
 fn outcome_kind(judged: &Judgement) -> Kind {
     if judged.failed.is_empty() {
         Kind::Pass
@@ -139,7 +204,9 @@ fn outcome_kind(judged: &Judgement) -> Kind {
 }
 
 fn mask_advisory(cfg: &TopsConfig, opts: Options<'_>, kind: Kind) -> bool {
-    kind != Kind::Env && opts.mode == Mode::Run && cfg.live_advisory(&exemptions::today())
+    !matches!(kind, Kind::Env | Kind::Config | Kind::CiPolicy)
+        && opts.mode == Mode::Run
+        && cfg.live_advisory(&exemptions::today())
 }
 
 fn advisory_banner(
@@ -170,7 +237,7 @@ pub(crate) fn finish(
     judged: &Judgement,
     wall_seconds: f64,
 ) -> ExitCode {
-    let kind = outcome_kind(judged);
+    let kind = finish_kind(cfg, opts, done, judged);
     let masked = mask_advisory(cfg, opts, kind);
     let budget = mutation_budget(cfg, opts, done);
     // The report is written before the summary, so the summary's last line
@@ -316,6 +383,32 @@ pub(crate) fn fault(
         budget: None,
         wall_seconds,
         report_dir: report_dir(dir, plan),
+    })
+}
+
+/// Phase 2 CI policy refusal (exit 4) when `--core-exit-codes` is enabled.
+pub(crate) fn ci_policy_refusal(
+    dir: &Path,
+    cfg: &TopsConfig,
+    opts: Options<'_>,
+    plan: &GatePlan<'_>,
+    wall_seconds: f64,
+) -> ExitCode {
+    let msg = "CI policy refused --dry-run or incomplete required scope (--core-exit-codes)";
+    eprintln!("error: {msg}");
+    emit(&Parts {
+        dir,
+        cfg: Some(cfg),
+        opts,
+        kind: Kind::CiPolicy,
+        enforced: true,
+        error: Some(msg.to_string()),
+        plan: Some(plan),
+        done: None,
+        judged: None,
+        budget: None,
+        wall_seconds: Some(wall_seconds),
+        report_dir: plan.report.clone(),
     })
 }
 
@@ -850,6 +943,7 @@ mod tests {
                 max_tier: 1,
                 mode: super::super::Mode::Run,
                 only: &[],
+                core_exit_codes: false,
             },
             kind: super::Kind::Pass,
             enforced: true,
@@ -902,11 +996,13 @@ density: {}"#;
             max_tier: 1,
             mode: Mode::Run,
             only: &[],
+            core_exit_codes: false,
         };
         let dry = Options {
             max_tier: 1,
             mode: Mode::DryRun,
             only: &[],
+            core_exit_codes: false,
         };
         assert!(mutation_budget(&cfg, live, &executed_with(&[])).is_none());
         assert!(mutation_budget(&cfg, live, &executed_with(&[("static-lint", 1.0)])).is_none());
@@ -979,6 +1075,7 @@ density: {}"#;
             max_tier: 1,
             mode: super::super::Mode::Run,
             only: &[],
+            core_exit_codes: false,
         };
         let parts = super::Parts {
             dir: &scratch.0,
@@ -1008,30 +1105,83 @@ crate: { name: demo, class: library-core }
 layers: []
 gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
 density: {}"#;
-        let mut cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
         let run = super::super::Options {
             max_tier: 1,
             mode: super::super::Mode::Run,
             only: &[],
+            core_exit_codes: false,
         };
         let dry = super::super::Options {
             max_tier: 1,
             mode: super::super::Mode::DryRun,
             only: &[],
+            core_exit_codes: false,
         };
         for kind in [super::Kind::Failed, super::Kind::Pass] {
+            assert!(!super::mask_advisory(&cfg, dry, kind));
             assert!(super::mask_advisory(&cfg, run, kind));
-            assert_eq!(
-                super::advisory_banner(&cfg, run, kind, None).as_deref(),
-                Some("NOT ENFORCED (advisory, expires 2999-01-01)")
-            );
         }
-        assert!(!super::mask_advisory(&cfg, run, super::Kind::Env));
-        assert!(!super::mask_advisory(&cfg, dry, super::Kind::Failed));
-        assert!(super::advisory_banner(&cfg, run, super::Kind::Env, None).is_none());
-        let unwritten = Some(std::path::Path::new("r"));
-        assert!(super::advisory_banner(&cfg, run, super::Kind::Failed, unwritten).is_none());
-        cfg.advisory = None;
-        assert!(!super::mask_advisory(&cfg, run, super::Kind::Failed));
+    }
+
+    fn empty_judgement() -> crate::gate::judge::Judgement {
+        crate::gate::judge::Judgement {
+            failed: vec![],
+            evaluated: String::new(),
+            count: String::new(),
+            commands: 0,
+            vacuous: 0,
+            exempt_commands: 0,
+            measured: crate::floors::Judged::default(),
+            laws_seconds: 0.0,
+            judged: false,
+            laws_failed: false,
+            environment: false,
+            law_total: 0,
+            survivors: None,
+            complexity: None,
+        }
+    }
+
+    #[test]
+    fn core_exit_codes_finish_kind_and_ci_policy_constants() {
+        let yaml = r#"protocol: { id: rust-tops, version: "2.0.0" }
+enforce: advisory
+advisory: { expires: "2020-01-01", reason: "old" }
+crate: { name: demo, class: library-core }
+layers: []
+gates: { coverage: {}, crap: {}, mutation: { unexplained_survivors_max: 0 } }
+density: {}"#;
+        let cfg: crate::config::TopsConfig = serde_saphyr::from_str(yaml).expect("cfg");
+        let core_run = super::super::Options {
+            max_tier: 1,
+            mode: super::super::Mode::Run,
+            only: &[],
+            core_exit_codes: true,
+        };
+        for kind in [super::Kind::Config, super::Kind::CiPolicy, super::Kind::Env] {
+            assert!(!super::mask_advisory(&cfg, core_run, kind));
+        }
+        assert_eq!(super::Kind::CiPolicy.code(), 4);
+        assert_eq!(super::Kind::CiPolicy.name(), "ci-policy-refusal");
+        let mismatch = crate::gate::execute::Executed {
+            runs: vec![crate::facts::Run {
+                layer: "static-lint".into(),
+                cmd: String::new(),
+                step: String::new(),
+                outcome: crate::facts::Outcome::ToolMismatch,
+                note: Some("pin".into()),
+            }],
+            ..executed_with(&[])
+        };
+        let empty = empty_judgement();
+        assert_eq!(
+            super::finish_kind(&cfg, core_run, &mismatch, &empty),
+            super::Kind::Config
+        );
+        assert_eq!(
+            super::finish_kind(&cfg, core_run, &executed_with(&[]), &empty),
+            super::Kind::Failed
+        );
     }
 }

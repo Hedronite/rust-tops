@@ -202,11 +202,16 @@ impl LawResult {
 /// `Refuse`, else `pass`. `spec/TopsCore.lean` states this as `laws_layer`,
 /// and the tests replay every case it wrote.
 pub(crate) fn laws_layer_verdict(results: &[LawResult]) -> &'static str {
-    if results.contains(&LawResult::Refuse) {
-        "fail"
-    } else {
-        "pass"
-    }
+    let entries: Vec<(&str, bool)> = results
+        .iter()
+        .map(|r| match r {
+            LawResult::Refuse => ("refuse", true),
+            LawResult::Ack => ("ack", false),
+            LawResult::Allow => ("allow", false),
+            LawResult::NotEvaluated => ("not-evaluated", false),
+        })
+        .collect();
+    crate::tops_core::laws_layer_x3(&entries)
 }
 
 /// The verdict table: every law, in `laws/NAMES` order.
