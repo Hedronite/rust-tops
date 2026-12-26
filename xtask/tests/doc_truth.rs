@@ -6,7 +6,7 @@ use std::process::Command;
 
 const TABLE: &str = "<!-- enforcement:start -->\n| Section | Keys | Judged | Declarative |\n| --- | ---: | ---: | ---: |\n| `a` | 2 | 1 | 1 |\n| **All** | **2** | **1** | **1** |\n\n1 of 2 schema keys are judged (50.0%).\n<!-- enforcement:end -->\n";
 const MAP: &str = r#"{"keys": {"/a/b": {"class": "judged", "reader": "x.rs", "via": "gate"}, "/a/c": {"class": "declarative"}}}"#;
-const README: &str = "| Contract | x | y |\n| Class floors | None | Two profile files; more |\n| Package | 0.4.0 | Cargo |\n| Tool lock | rustc 1.99.1, cargo-deny 0.18, nushell 0.108.0 | lock |\n\nNushell 0.108.0 is a required dependency. Install it with `cargo install nu --locked --version 0.108.0`, or read https://github.com/nushell/nushell/releases/tag/0.108.0.\n\n<!-- enforcement:start -->\n| Section | Keys | Judged | Declarative |\n| --- | ---: | ---: | ---: |\n| `a` | 2 | 1 | 1 |\n| **All** | **2** | **1** | **1** |\n\n1 of 2 schema keys are judged (50.0%).\n<!-- enforcement:end -->\n\n<!-- trick-corpus:start -->\nTrick corpus: **28 of 30 caught (93.3%)** — 2 known gaps: `Result::unwrap_or_default()`, production `Box::leak`.\n<!-- trick-corpus:end -->\n";
+const README: &str = "| Contract | x | y |\n| Class floors | None | Two profile files; more |\n| Package | 0.4.0 | Cargo |\n| Tool lock | rustc 1.99.1, cargo-deny 0.18, nushell 0.108.0 | lock |\n\nNushell 0.108.0 is a required dependency. Install it with `cargo install nu --locked --version 0.108.0`, or read https://github.com/nushell/nushell/releases/tag/0.108.0.\n\n<!-- enforcement:start -->\n| Section | Keys | Judged | Declarative |\n| --- | ---: | ---: | ---: |\n| `a` | 2 | 1 | 1 |\n| **All** | **2** | **1** | **1** |\n\n1 of 2 schema keys are judged (50.0%).\n<!-- enforcement:end -->\n\n<!-- trick-corpus:start -->\nTrick corpus: **30 of 32 caught (93.8%)** — 2 known gaps: `Result::unwrap_or_default()`, production `Box::leak`.\n<!-- trick-corpus:end -->\n";
 const MAIN_RS: &str =
     "println!(\"note: the skills run on Nushell (nu) 0.108.0, a required dependency\");\n";
 
@@ -38,7 +38,7 @@ fn fixture(name: &str, readme: &str) -> PathBuf {
     fs::create_dir_all(root.join("crates/cargo-tops/src")).expect("make the src dir");
     let tricks = root.join(TRICK_MANIFEST);
     fs::create_dir_all(tricks.parent().expect("tricks parent")).expect("make the tricks dir");
-    fs::write(&tricks, tricks_manifest(30, 28)).expect("write trick manifest");
+    fs::write(&tricks, tricks_manifest(32, 30)).expect("write trick manifest");
     fs::write(root.join("crates/cargo-tops/src/main.rs"), MAIN_RS).expect("write main.rs");
     fs::write(
         root.join("Cargo.toml"),
@@ -218,8 +218,8 @@ fn the_committed_tree_passes() {
 fn a_planted_wrong_trick_rate_fails() {
     let text = plant_readme(
         "trick-rate",
-        "28 of 30 caught (93.3%)",
-        "27 of 30 caught (90.0%)",
+        "30 of 32 caught (93.8%)",
+        "29 of 32 caught (90.6%)",
     );
     assert!(
         text.contains("README trick corpus block disagrees with manifest.toml"),
@@ -230,11 +230,11 @@ fn a_planted_wrong_trick_rate_fails() {
 #[test]
 fn a_planted_wrong_trick_count_fails() {
     let root = fixture("trick-count", README);
-    fs::write(root.join(TRICK_MANIFEST), tricks_manifest(29, 28)).expect("write bad manifest");
+    fs::write(root.join(TRICK_MANIFEST), tricks_manifest(31, 30)).expect("write bad manifest");
     let (code, text) = docs(&root);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.contains("trick manifest has 29 cases, wants 30"),
+        text.contains("trick manifest has 31 cases, wants 32"),
         "{text}"
     );
 }
@@ -251,11 +251,11 @@ fn a_readme_without_the_trick_markers_fails() {
 #[test]
 fn a_trick_manifest_below_the_catch_floor_fails() {
     let root = fixture("trick-floor", README);
-    fs::write(root.join(TRICK_MANIFEST), tricks_manifest(30, 27)).expect("write weak manifest");
+    fs::write(root.join(TRICK_MANIFEST), tricks_manifest(32, 29)).expect("write weak manifest");
     let (code, text) = docs(&root);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.contains("trick manifest catches 27 of 30 cases, wants at least 28"),
+        text.contains("trick manifest catches 29 of 32 cases, wants at least 30"),
         "{text}"
     );
 }
