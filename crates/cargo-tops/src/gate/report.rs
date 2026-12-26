@@ -172,7 +172,11 @@ fn core_exit_kind(cfg: &TopsConfig, done: &Executed<'_>, judged: &Judgement) -> 
     if judged.environment {
         codes.push(3);
     }
-    match crate::tops_core::join_exit(&codes) {
+    kind_from_code(crate::tops_core::join_exit(&codes))
+}
+
+fn kind_from_code(code: u8) -> Kind {
+    match code {
         2 => Kind::Config,
         3 => Kind::Env,
         1 => Kind::Failed,
