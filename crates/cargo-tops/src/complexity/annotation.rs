@@ -19,15 +19,15 @@ pub(crate) enum Order {
     Unknown,
 }
 
-const ORDER_TABLE: &[(Order, &str, Option<u8>)] = &[
-    (Order::Constant, "O(1)", Some(0)),
-    (Order::Logarithmic, "O(log n)", Some(1)),
-    (Order::Linear, "O(n)", Some(2)),
-    (Order::Linearithmic, "O(n log n)", Some(3)),
-    (Order::Quadratic, "O(n^2)", Some(4)),
-    (Order::Cubic, "O(n^3)", Some(5)),
-    (Order::Exponential, "O(2^n)", Some(6)),
-    (Order::Unknown, "unknown", None),
+const ORDER_TABLE: &[(Order, &str)] = &[
+    (Order::Constant, "O(1)"),
+    (Order::Logarithmic, "O(log n)"),
+    (Order::Linear, "O(n)"),
+    (Order::Linearithmic, "O(n log n)"),
+    (Order::Quadratic, "O(n^2)"),
+    (Order::Cubic, "O(n^3)"),
+    (Order::Exponential, "O(2^n)"),
+    (Order::Unknown, "unknown"),
 ];
 
 impl Order {
@@ -35,8 +35,8 @@ impl Order {
     pub(crate) fn as_str(self) -> &'static str {
         ORDER_TABLE
             .iter()
-            .find(|(order, _, _)| *order == self)
-            .map_or("unknown", |(_, label, _)| *label)
+            .find(|(order, _)| *order == self)
+            .map_or("unknown", |(_, label)| *label)
     }
 
     /// Parse a canonical complexity order token.
@@ -44,16 +44,8 @@ impl Order {
         let needle = raw.trim();
         ORDER_TABLE
             .iter()
-            .find(|(_, label, _)| *label == needle)
-            .map(|(order, _, _)| *order)
-    }
-
-    /// Numeric lattice rank for known bounds; `None` for [`Order::Unknown`].
-    pub(crate) fn known_rank(self) -> Option<u8> {
-        ORDER_TABLE
-            .iter()
-            .find(|(order, _, _)| *order == self)
-            .and_then(|(_, _, rank)| *rank)
+            .find(|(_, label)| *label == needle)
+            .map(|(order, _)| *order)
     }
 
     /// Baseline structural order for loop nesting depth `depth`.
@@ -78,10 +70,9 @@ impl Order {
 
     /// Return the larger of two known bounds, keeping the known one on `Unknown`.
     pub(crate) fn max_known(self, other: Self) -> Self {
-        match (self.known_rank(), other.known_rank()) {
-            (Some(a), Some(b)) if b > a => other,
-            (None, Some(_)) => other,
-            _ => self,
+        match (self, other) {
+            (Self::Unknown, known) | (known, Self::Unknown) => known,
+            (a, b) => a.max(b),
         }
     }
 }

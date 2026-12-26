@@ -38,20 +38,19 @@ fn kinds(e: &super::FunctionEntry) -> Vec<&str> {
 
 #[test]
 fn order_lattice_parses_renders_ranks_and_combines() {
-    for (tok, ord, rank) in [
-        ("O(1)", Order::Constant, Some(0)),
-        ("O(log n)", Order::Logarithmic, Some(1)),
-        ("O(n)", Order::Linear, Some(2)),
-        ("O(n log n)", Order::Linearithmic, Some(3)),
-        ("O(n^2)", Order::Quadratic, Some(4)),
-        ("O(n^3)", Order::Cubic, Some(5)),
-        ("O(2^n)", Order::Exponential, Some(6)),
-        ("unknown", Order::Unknown, None),
+    for (tok, ord) in [
+        ("O(1)", Order::Constant),
+        ("O(log n)", Order::Logarithmic),
+        ("O(n)", Order::Linear),
+        ("O(n log n)", Order::Linearithmic),
+        ("O(n^2)", Order::Quadratic),
+        ("O(n^3)", Order::Cubic),
+        ("O(2^n)", Order::Exponential),
+        ("unknown", Order::Unknown),
     ] {
         assert_eq!(Order::parse(tok), Some(ord));
         assert_eq!(Order::parse(&format!("  {tok}  ")), Some(ord));
         assert_eq!(ord.as_str(), tok);
-        assert_eq!(ord.known_rank(), rank);
     }
     assert_eq!(Order::parse("O(n!)"), None);
     assert_eq!(Order::parse(""), None);
@@ -329,4 +328,32 @@ fn cli_scans_crate_and_rejects_malformed() {
         json: false
     })
     .is_err());
+}
+
+#[test]
+fn non_zero_shift_dynamic_bounds_and_isolated_unknowns() {
+    let rem1 = one("fn r1(v: &mut Vec<u8>) { while !v.is_empty() { v.remove(1); } }");
+    assert_eq!(rem1.time, "O(n)");
+    assert!(rem1.findings.is_empty());
+
+    let fmt_out = one("fn fo() { let _ = format!(\"x\"); }");
+    assert_eq!(fmt_out.space, "O(1)");
+    assert!(fmt_out.findings.is_empty());
+
+    let plain_mac = one("fn pm(xs: &[u8]) { for x in xs { println!(\"{x}\"); } }");
+    assert!(plain_mac.findings.is_empty());
+    assert!(plain_mac.unknown_reasons.is_empty());
+
+    let dyn_hi = one("fn dh(n: usize) { for _ in 0..n {} }");
+    assert_eq!(dyn_hi.time, "O(n)");
+    let dyn_lo = one("fn dl(n: usize) { for _ in n..4 {} }");
+    assert_eq!(dyn_lo.time, "O(n)");
+
+    let local = one("fn lc() { helper(); }");
+    assert!(local.unknown_reasons.is_empty());
+
+    let async_blk = one("fn ab() { let _ = async { 1 }; }");
+    assert_eq!(async_blk.unknown_reasons, vec!["async-state-machine"]);
+    let await_only = one("fn aw(x: usize) { let _ = x.await; }");
+    assert_eq!(await_only.unknown_reasons, vec!["async-state-machine"]);
 }

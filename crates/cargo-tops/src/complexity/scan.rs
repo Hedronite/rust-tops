@@ -288,9 +288,6 @@ fn unwrap_expr(mut expr: &Expr) -> &Expr {
     if let Expr::Paren(p) = expr {
         return unwrap_expr(&p.expr);
     }
-    if let Expr::Group(g) = expr {
-        return unwrap_expr(&g.expr);
-    }
     expr
 }
 
