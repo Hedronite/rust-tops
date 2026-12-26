@@ -1,0 +1,153 @@
+# Tier B conformance map for tops-core v1.0.0 cli-scenarios.json (TC-01..TC-30).
+# Protocol 2.3.0 (Path E-1): v1-core exit-4 behaviors are opt-in via
+# `--core-exit-codes`; breaking legacy flips are deferred to 3.0.0.
+
+[[scenario]]
+id = "TC-01"
+status = "tested"
+test = "tc_01_missing_required_tool_exits_3"
+
+[[scenario]]
+id = "TC-02"
+status = "tested"
+test = "tc_02_lock_version_mismatch_exits_2_under_core"
+
+[[scenario]]
+id = "TC-03"
+status = "tested"
+test = "tc_03_unmapped_required_layer_fails_as_not_run"
+
+[[scenario]]
+id = "TC-04"
+status = "not_applicable"
+reason = "crates/cargo-tops/src/gate/execute.rs:1201 deliberately probes cargo-mutants and cargo-nextest before checking for an empty diff so an empty diff cannot hide a missing tool; changing probe order is deferred to 3.0.0 under Path E-1."
+
+[[scenario]]
+id = "TC-05"
+status = "tested"
+test = "tc_05_exemption_expiring_today_is_expired"
+
+[[scenario]]
+id = "TC-06"
+status = "tested"
+test = "tc_06_exemption_after_today_is_live"
+
+[[scenario]]
+id = "TC-07"
+status = "not_applicable"
+reason = "rust-tops 2.3.0 deliberately reports impossible calendar dates such as 2026-02-29 as expired exemption failures with exit 1 (crates/cargo-tops/src/gate/judge.rs:132, asserted by crates/cargo-tops/tests/gate_exemptions.rs:318); flipping invalid dates to exit 2 is deferred to 3.0.0 under Path E-1."
+
+[[scenario]]
+id = "TC-08"
+status = "not_applicable"
+reason = "expiry::valid_expiry validates leap-day rules (2024-02-29 valid, 2025-02-29 invalid), but gate reports invalid calendar dates as exit 1 (crates/cargo-tops/src/gate/judge.rs:132) rather than exit 2; exit-2 flip is deferred to 3.0.0 under Path E-1."
+
+[[scenario]]
+id = "TC-09"
+status = "not_applicable"
+reason = "Under Path E-1 (Protocol 2.3.0), legacy `cargo tops gate --dry-run` with CI unset still exits 1; flipping local --dry-run to exit 0 is deferred to 3.0.0."
+
+[[scenario]]
+id = "TC-10"
+status = "tested"
+test = "tc_10_dry_run_under_ci_true_exits_4"
+
+[[scenario]]
+id = "TC-11"
+status = "tested"
+test = "tc_11_only_excluding_required_layer_under_ci_exits_4"
+
+[[scenario]]
+id = "TC-12"
+status = "not_applicable"
+reason = "tops_core::scope_complete (crates/cargo-tops/src/tops_core.rs:129) evaluates --only completeness relative to the requested --max-tier, so --max-tier 0 keeps scope_complete true in 2.3.0; stricter tier-floor CI refusal is deferred to 3.0.0."
+
+[[scenario]]
+id = "TC-13"
+status = "tested"
+test = "tc_13_ci_passing_tier_keeps_scope_complete_true"
+
+[[scenario]]
+id = "TC-14"
+status = "tested"
+test = "tc_14_ci_env_truthiness_variants"
+
+[[scenario]]
+id = "TC-15"
+status = "tested"
+test = "tc_15_required_law_not_evaluated_fails_with_1"
+
+[[scenario]]
+id = "TC-16"
+status = "tested"
+test = "tc_16_optional_law_not_evaluated_passes"
+
+[[scenario]]
+id = "TC-17"
+status = "not_applicable"
+reason = "cargo-tops 2.3.0 does not yet emit `ack` or `ack-missing` law verdicts from CLI execution; the pure laws_layer_x3 algebra is unit-tested against core-algebra.json in crates/cargo-tops/src/tops_core.rs."
+
+[[scenario]]
+id = "TC-18"
+status = "tested"
+test = "tc_18_live_advisory_masks_failure_with_enforced_false"
+
+[[scenario]]
+id = "TC-19"
+status = "tested"
+test = "tc_19_expired_advisory_on_clean_repo_exits_1"
+
+[[scenario]]
+id = "TC-20"
+status = "tested"
+test = "tc_20_advisory_never_masks_config_error"
+
+[[scenario]]
+id = "TC-21"
+status = "tested"
+test = "tc_21_advisory_never_masks_env_error"
+
+[[scenario]]
+id = "TC-22"
+status = "tested"
+test = "tc_22_advisory_never_masks_ci_policy_refusal"
+
+[[scenario]]
+id = "TC-23"
+status = "tested"
+test = "tc_23_precedence_config_beats_ci_refusal"
+
+[[scenario]]
+id = "TC-24"
+status = "tested"
+test = "tc_24_precedence_ci_refusal_beats_missing_tool"
+
+[[scenario]]
+id = "TC-25"
+status = "tested"
+test = "tc_25_ratchet_mode_ledger_states"
+
+[[scenario]]
+id = "TC-26"
+status = "tested"
+test = "tc_26_hard_mode_ignores_debt_ledger"
+
+[[scenario]]
+id = "TC-27"
+status = "not_applicable"
+reason = "Under Path E-1 (Protocol 2.3.0), `cargo tops baseline --init/--update` refuses failing or dry-run reports with exit 1 (crates/cargo-tops/src/baseline.rs:717) and does not yet enforce the CI=true exit-4 write guard (deferred to 3.0.0)."
+
+[[scenario]]
+id = "TC-28"
+status = "tested"
+test = "tc_28_zero_matching_tests_fails_with_1"
+
+[[scenario]]
+id = "TC-29"
+status = "tested"
+test = "tc_29_report_written_on_fail_and_unwritable_exits_3"
+
+[[scenario]]
+id = "TC-30"
+status = "not_applicable"
+reason = "cargo-tops is single-unit (members_summary: null) with no multi-member workspace-shard runner or catch_unwind panic-to-1 wrapper; the pure join_exit lattice (2 beats 4) is unit-tested against core-algebra.json in crates/cargo-tops/src/tops_core.rs."
