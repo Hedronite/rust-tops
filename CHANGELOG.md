@@ -6,14 +6,27 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) **per artifact**:
 
 | Plane | What | Where |
 | --- | --- | --- |
-| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.2.0`) and `schema/` |
-| Package | `cargo-tops` and git tag | `v0.15.0`, Cargo `0.15.0` |
+| Protocol | rust-tops contract | `PROTOCOL.md` header (`2.3.0`) and `schema/` |
+| Package | `cargo-tops` and git tag | `v0.16.0`, Cargo `0.16.0` |
 
-Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0. Protocol 2.0.0 first ships with package 0.12.0. Protocol 2.1.0 first ships with package 0.13.0. Protocol 2.2.0 first ships with package 0.15.0.
+Do not mix planes. Protocol 1.0.0 shipped under tags `v0.1.0` through `v0.1.4`. Protocol 1.1.0 first ships with package 0.2.0. Protocol 1.2.0 first ships with package 0.4.0. Protocol 1.3.0 and 1.4.0 first ship with package 0.5.0. Protocol 1.5.0 first ships with package 0.6.0. Protocol 1.6.0 first ships with package 0.7.0. Protocol 1.7.0 first ships with package 0.8.0. Protocol 1.8.0 first ships with package 0.9.0. Protocol 1.9.0 first ships with package 0.10.0. Protocol 2.0.0 first ships with package 0.12.0. Protocol 2.1.0 first ships with package 0.13.0. Protocol 2.2.0 first ships with package 0.15.0. Protocol 2.3.0 first ships with package 0.16.0.
 
 ## [Unreleased]
 
-- **Protocol 2.3.0 (additive): `tops_core` report envelope and opt-in `--core-exit-codes`.** Bumps `PROTOCOL_VERSION` and `migrate` target to `2.3.0` (`2.0.0`, `2.1.0`, and `2.2.0` instances remain valid with no forced migration). Embeds the canonical `tops_core` summary object in `report.json` matching vendored `tops-core/schema/report-envelope.schema.json` (single `today_utc` capture, `exit_code_compat: "legacy" | "v1-core"`, `laws.ratchet_held: 0`, `only: array | null`, deduplicated `problems_count`, `members_summary: null`), adds `"ci-policy-refusal"`, exit code `4`, and optional `"tops_core"` to `schema/gate-report.schema.json`, and validates emitted `report.json` `tops_core` offline in CI. Re-records all 11 init goldens; package stays `0.15.0`.
+## [0.16.0] - 2026-12-26
+
+**Package 0.16.0, Protocol `2.3.0` (additive): closes Phase 6 Family Core (`45/45` roadmap slices) by vendoring `Hedronite/tops-core v1.0.0` offline, embedding Option P-B synced `PROTOCOL.md` sections, replaying Tier A Lean algebra in production `tops_core.rs`, shipping opt-in `--core-exit-codes` (`2 > 4 > 3 > 1 > 0`, Path E-1 legacy defaults preserved) and the canonical offline-validated `tops_core` report envelope, and verifying Tier B `conformance/cli-map.toml` + `TC-01`..`TC-30` behavioral tests.** `Cargo.lock` changes strictly `cargo-tops 0.15.0 → 0.16.0`; `rust-tops.lock`, `flake.lock`, `tops-core.lock`, `tops-core/`, and frozen files are untouched.
+
+### Added
+
+- **Offline `Hedronite/tops-core v1.0.0` vendor & Option P-B sync.** Vendors `tops-core/` pinned by `tops-core.lock` (`manifest_sha256` verified by `xtask/src/tops_core.rs`), embeds 5 synced `PROTOCOL.md` marker blocks alongside the sibling §1..§20 index table while keeping §0..§24 anchors stable, and enforces drift checks in `xtask sync --check`.
+- **Production `tops_core.rs` Tier A replay & opt-in `--core-exit-codes`.** Implements `worse`, `layer_verdict`, `live_expiry`, `laws_layer_x3`, `ci_truthy`, `join_exit`, `resolve_phase4`, and `scope_complete` replaying all 7 tables of `tops-core/conformance/core-algebra.json`. Adds opt-in `--core-exit-codes` (`Kind::CiPolicy` exit `4` for `CI=true` `--dry-run` or incomplete `--only` scope, `2 > 4 > 3 > 1 > 0` precedence) while keeping legacy exit defaults intact under Path E-1 (breaking flips deferred to `3.0.0`).
+- **Protocol 2.3.0 (additive): `tops_core` report envelope.** Bumps `PROTOCOL_VERSION` and `migrate` target to `2.3.0` (`2.0.0`, `2.1.0`, and `2.2.0` instances remain valid with no forced migration). Embeds the canonical `tops_core` summary object in `report.json` matching vendored `tops-core/schema/report-envelope.schema.json` (single `today_utc` capture, `exit_code_compat: "legacy" | "v1-core"`, `laws.ratchet_held: 0`, `only: array | null`, deduplicated `problems_count`, `members_summary: null`), adds `"ci-policy-refusal"`, exit code `4`, and optional `"tops_core"` to `schema/gate-report.schema.json`, and validates emitted `report.json` `tops_core` offline (`retrieve=deny_retrieve`) in CI.
+- **Tier B behavioral conformance (`conformance/cli-map.toml` & `TC-01`..`TC-30`).** Maps all 30 scenarios from `tops-core/conformance/cli-scenarios.json` with zero gaps and zero duplicates (`22` tested in `crates/cargo-tops/tests/tops_core_conformance.rs`, `8` code-cited `not_applicable` under Path E-1 / single-unit CLI scope), guarded by `cli_map_covers_all_thirty_scenarios_with_zero_gaps`.
+
+### Fixed
+
+- **Live-advisory failure preservation under `--core-exit-codes` (`TC-18`).** `core_exit_kind` now retains `1` in `join_exit` whenever `!judged.failed.is_empty()` so failing live-advisory runs keep `exit_code: 0` and `enforced: false` while faithfully reporting `kind: "fail"`, `ok: false`, `exit_cause: "gate_failure"`, and `run_outcome: "fail"`.
 
 ## [0.15.0] - 2026-12-26
 

@@ -1147,7 +1147,7 @@ Normative precedence is `2 > 4 > 3 > 1 > 0` across five strict phases:
 Workspace and shard joins combine member exit codes using the precedence lattice `2 > 4 > 3 > 1 > 0`, never numeric `max(exit_code)`.
 <!-- tops-core:end exit-codes -->
 
-> **Rust-TOPS `0.15.0` delta (outside synced markers):** Until Protocol `2.3.0` adds the opt-in `--core-exit-codes` flag and `tops_core` report envelope (and Protocol `3.0.0` flips defaults), `cargo tops lock --verify` exits `3` on version mismatch and `cargo tops gate` uses exit codes `0/1/2/3` without `CI=true` exit `4`.
+> **Rust-TOPS `0.16.0` note (outside synced markers):** Protocol `2.3.0` ships the opt-in `--core-exit-codes` flag and canonical `tops_core` report envelope (Path E-1). Without `--core-exit-codes`, legacy defaults remain (`cargo tops lock --verify` exits `3` on version mismatch and `cargo tops gate` uses `0/1/2/3` without `CI=true` exit `4`); breaking default flips are deferred to Protocol `3.0.0`.
 
 ---
 

@@ -92,6 +92,9 @@
 //!
 //! Re-recorded for package 0.15.0 (protocol 2.2.0): release bump across all
 //! 11 class goldens and shared `AGENTS.md` links (`v0.15.0` / `0.15.0`).
+//!
+//! Re-recorded for package 0.16.0 (protocol 2.3.0): release bump across all
+//! 11 class goldens and shared `AGENTS.md` links (`v0.16.0` / `0.16.0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

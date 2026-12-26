@@ -4,14 +4,14 @@
 
 ## Quick start
 
-`cargo-tops` 0.15.0 ships protocol 2.3.0, including `doctor`, `adopt` with managed skills, the laws catalog (`laws list` / `laws explain`), command-matching law readers with `X3` required-law honesty, ten source-backed law readers with `source_unparseable` reason codes, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
+`cargo-tops` 0.16.0 ships protocol 2.3.0, including `doctor`, `adopt` with managed skills, the laws catalog (`laws list` / `laws explain`), command-matching law readers with `X3` required-law honesty, ten source-backed law readers with `source_unparseable` reason codes, the 1.6.0 exemption and the 1.7.0 mutation budget. Compiling `cargo-tops` needs Rust 1.99.1.
 
 ### Install the orchestrator
 
 The crate needs a license, a commit and, for `parser-codec`, a test with a `::` name segment starting with `property` (such as `property::roundtrip`), or the first `gate` also fails `static-lint`, `mutation` and `property`.
 
 ```bash
-cargo install cargo-tops --version 0.15.0 --locked
+cargo install cargo-tops --version 0.16.0 --locked
 cargo tops init --class parser-codec              # the rest runs in your crate
 cargo tops check
 cargo tops gate             # fails: enforce is ratchet and there is no ledger yet
@@ -61,11 +61,11 @@ Both commands read only the embedded metadata (`laws/H-NN.toml`), profile `requi
 
 `cargo tops migrate [--path DIR] [--plan | --dry-run | --check]` rewrites `1.x` `rust-tops.yaml` instances to canonical Protocol 2.3.0 YAML. At a Cargo workspace root (`cargo metadata --no-deps` succeeds and `workspace_root` is `DIR`) it migrates the root `rust-tops.yaml` and every workspace member's `rust-tops.yaml` (sorted, deduped); at any other directory it migrates only `DIR/rust-tops.yaml`. `--plan`, `--dry-run`, and `--check` are mutually exclusive and write nothing.
 
-The deterministic transforms bump `protocol.version` from `1.x` to `2.2.0`; rewrite `protocol.spec_uri` only when it matches `.../blob/v*/PROTOCOL.md` to the current kit tag, preserving custom or relative URIs and `protocol.adopted`; default an omitted `enforce` to `ratchet` while keeping an existing `hard`/`ratchet`/`advisory`; map legacy `gates.crap` thresholds in order `threshold_agent`, `threshold_production`, `threshold_human` (warning when it takes `threshold_human` or sees conflicting legacy values) to `gates.crap.threshold` and drop the legacy keys plus `fail_on` and `tool`; move `gates.crap.baseline` to top-level `baseline` when absent (keeping top-level with a warning on duplicate); and drop `goals`, `layers[].runner`, and generated `gates.lint.{library_only, avoid_breaking_exported_api}`. Custom floors, `patch_line_min_pct`, `hot_paths`, exemptions, `advisory`, `baseline`, layer settings, and `performance.release_profile` are preserved.
+The deterministic transforms bump `protocol.version` from `1.x` to `2.3.0`; rewrite `protocol.spec_uri` only when it matches `.../blob/v*/PROTOCOL.md` to the current kit tag, preserving custom or relative URIs and `protocol.adopted`; default an omitted `enforce` to `ratchet` while keeping an existing `hard`/`ratchet`/`advisory`; map legacy `gates.crap` thresholds in order `threshold_agent`, `threshold_production`, `threshold_human` (warning when it takes `threshold_human` or sees conflicting legacy values) to `gates.crap.threshold` and drop the legacy keys plus `fail_on` and `tool`; move `gates.crap.baseline` to top-level `baseline` when absent (keeping top-level with a warning on duplicate); and drop `goals`, `layers[].runner`, and generated `gates.lint.{library_only, avoid_breaking_exported_api}`. Custom floors, `patch_line_min_pct`, `hot_paths`, exemptions, `advisory`, `baseline`, layer settings, and `performance.release_profile` are preserved.
 
 Every transformed document is validated against the current schema before any write; valid `2.0.0` instances are left unchanged as clean no-ops, including under `--check`. An unknown key aborts the entire run naming `file: /pointer` and writes zero files. Symlinks and directory targets are refused. Changed files are written atomically with their permission bits preserved; already-current 2.x files stay byte-for-byte untouched. UTF-8 BOM and CRLF input is parsed and emitted as canonical LF YAML; a second migration is a byte-for-byte no-op.
 
-`--plan` prints planned transforms and warnings per file, `--dry-run` prints a unified diff per changed file (or `unchanged`), and `--check` exits `0` only when every discovered instance is already valid `2.0.0`, `2.1.0`, or `2.2.0`.
+`--plan` prints planned transforms and warnings per file, `--dry-run` prints a unified diff per changed file (or `unchanged`), and `--check` exits `0` only when every discovered instance is already valid `2.0.0`, `2.1.0`, `2.2.0`, or `2.3.0`.
 
 | Exit | Meaning |
 | --- | --- |
@@ -170,7 +170,7 @@ A record for one file, or one without a `symbol`, does not lift a row.
 
 ### Or copy the files
 
-Run these in your crate, with `kit` naming a checkout of the [`v0.15.0`](https://github.com/Hedronite/rust-tops/tree/v0.15.0) tag:
+Run these in your crate, with `kit` naming a checkout of the [`v0.16.0`](https://github.com/Hedronite/rust-tops/tree/v0.16.0) tag:
 
 ```bash
 kit=../rust-tops
