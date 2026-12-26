@@ -80,7 +80,7 @@ jobs:
   tops-gate:
     runs-on: ubuntu-latest
     env:
-      CARGO_TOPS_VERSION: "0.14.0"
+      CARGO_TOPS_VERSION: "0.15.0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

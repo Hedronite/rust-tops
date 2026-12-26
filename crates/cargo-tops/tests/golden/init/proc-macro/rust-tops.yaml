@@ -218,5 +218,5 @@ performance:
 protocol:
   adopted: "2026-09-24"
   id: "rust-tops"
-  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.14.0/PROTOCOL.md"
+  spec_uri: "https://github.com/Hedronite/rust-tops/blob/v0.15.0/PROTOCOL.md"
   version: "2.2.0"
