@@ -558,6 +558,7 @@
         "id": "UNSAFE-5",
         "rule": "A safe function must not allow undefined behavior through any sequence of safe calls."
       }
-    ]
+    ],
+    "complexity": []
   }
 }

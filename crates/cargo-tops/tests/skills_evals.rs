@@ -1026,3 +1026,151 @@ fn removing_a_planted_defect_makes_its_review_grader_fail() {
         );
     }
 }
+
+#[cfg(unix)]
+fn stage_complexity_eval() -> (support::scratch::Scratch, PathBuf, PathBuf) {
+    let dir = temp_root();
+    let repo = dir.join("repo");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    std::fs::create_dir_all(&bin).expect("mkdir bin");
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"cx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("Cargo.toml");
+    std::fs::write(
+        repo.join("rust-tops.yaml"),
+        include_str!("../templates/rust-tops.example.yaml"),
+    )
+    .expect("rust-tops.yaml");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.invalid"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["tag", "base"]);
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        "//! Seeded complexity eval crate.\n\n\
+         /// Quadratic loop.\n\
+         // tops:complexity time=O(1)\n\
+         pub fn quad(xs: &[u8]) -> usize {\n\
+             let mut n = 0usize;\n\
+             for _ in xs { for _ in xs { n = n.saturating_add(1); } }\n\
+             n\n\
+         }\n",
+    )
+    .expect("lib.rs");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cargo-tops"), bin.join("cargo-tops"))
+        .expect("symlink cargo-tops");
+    (dir, repo, bin)
+}
+
+#[cfg(unix)]
+fn run_skill_json(
+    nu: &Path,
+    prog: &Path,
+    args: &[&str],
+    repo: &Path,
+    path_env: &std::ffi::OsStr,
+    target: &Path,
+) -> serde_json::Value {
+    let out = Command::new(nu)
+        .arg(prog)
+        .args(args)
+        .current_dir(repo)
+        .env("PATH", path_env)
+        .env("CARGO_TARGET_DIR", target)
+        .output()
+        .expect("run skill");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("skill json")
+}
+
+#[cfg(unix)]
+#[test]
+fn complexity_eval_parity_and_hints() {
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, repo, bin) = stage_complexity_eval();
+    let target = dir.join("target");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let with_bin =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+            .expect("PATH");
+    let s_doc = run_skill_json(
+        &nu,
+        &script(),
+        &["check", "--base", "base", "--path", "."],
+        &repo,
+        &with_bin,
+        &target,
+    );
+    let r_doc = run_skill_json(
+        &nu,
+        &review_script(),
+        &["style", "--base", "base", "--path", "."],
+        &repo,
+        &with_bin,
+        &target,
+    );
+    assert_eq!(s_doc.get("ok"), Some(&serde_json::json!(true)), "{s_doc}");
+    let sc = s_doc.pointer("/data/complexity").expect("style complexity");
+    assert_eq!(r_doc.pointer("/data/complexity"), Some(sc), "parity");
+    let arr = sc.as_array().expect("complexity array");
+    let kinds: Vec<&str> = arr
+        .iter()
+        .filter_map(|f| f.get("kind").and_then(serde_json::Value::as_str))
+        .collect();
+    assert!(kinds.contains(&"nested-loop"), "{sc}");
+    assert!(kinds.contains(&"complexity-underclaim"), "{sc}");
+    assert!(
+        arr.iter().all(|f| f
+            .get("hint")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|h| !h.is_empty())),
+        "{sc}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn complexity_eval_absent_binary_fallback() {
+    let Some(nu) = nu_or_skip() else { return };
+    let (dir, repo, _) = stage_complexity_eval();
+    let target = dir.join("target");
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let clean_bin = dir.join("clean-bin");
+    std::fs::create_dir_all(&clean_bin).expect("mkdir clean-bin");
+    for tool in ["cargo", "rustc", "rustup", "git"] {
+        if let Some(found) = std::env::split_paths(&inherited)
+            .map(|p| p.join(tool))
+            .find(|p| p.exists())
+        {
+            std::os::unix::fs::symlink(found, clean_bin.join(tool)).expect("symlink tool");
+        }
+    }
+    let without_bin = std::env::join_paths(
+        std::iter::once(clean_bin)
+            .chain(std::env::split_paths(&inherited).filter(|p| !p.join("cargo-tops").exists())),
+    )
+    .expect("PATH without cargo-tops");
+    let off = run_skill_json(
+        &nu,
+        &script(),
+        &["check", "--path", "."],
+        &repo,
+        &without_bin,
+        &target,
+    );
+    assert_eq!(off.get("ok"), Some(&serde_json::json!(true)), "{off}");
+    assert_eq!(
+        off.pointer("/data/complexity"),
+        Some(&serde_json::json!([])),
+        "{off}"
+    );
+}
