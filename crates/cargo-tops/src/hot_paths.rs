@@ -55,10 +55,10 @@ struct FilePrefix(Option<String>);
 struct FileDisplay(String);
 struct Resolved(String);
 
-struct SourceFile {
-    abs: PathBuf,
-    display: String,
-    module: Vec<String>,
+pub(crate) struct SourceFile {
+    pub(crate) abs: PathBuf,
+    pub(crate) display: String,
+    pub(crate) module: Vec<String>,
 }
 
 #[derive(Default)]
@@ -200,7 +200,7 @@ fn symbol_parts(parts: &[&str], file: Option<&str>) -> Result<Symbols, String> {
     ))
 }
 
-fn walk_production(dir: &Path, cfg: &TopsConfig) -> Result<Vec<SourceFile>, String> {
+pub(crate) fn walk_production(dir: &Path, cfg: &TopsConfig) -> Result<Vec<SourceFile>, String> {
     let root = scope::crate_root(dir, &cfg.crate_.name);
     let globs = cfg.gates.coverage.exclude_globs.clone().unwrap_or_default();
     let scope = Scope::new(dir, &root, &globs);
@@ -440,7 +440,7 @@ fn excluded_kind(attrs: &[Attribute]) -> Option<&'static str> {
     None
 }
 
-fn is_cfg(attrs: &[Attribute], name: &str) -> bool {
+pub(crate) fn is_cfg(attrs: &[Attribute], name: &str) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("cfg")
             && attr
@@ -449,7 +449,7 @@ fn is_cfg(attrs: &[Attribute], name: &str) -> bool {
     })
 }
 
-fn is_kani_proof(attr: &Attribute) -> bool {
+pub(crate) fn is_kani_proof(attr: &Attribute) -> bool {
     let path = attr
         .path()
         .segments

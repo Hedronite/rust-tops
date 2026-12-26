@@ -211,6 +211,8 @@ impl DoctorArgs {
 /// `version` reads the lock of the working directory.
 #[derive(Subcommand)]
 pub(crate) enum ProjectCommand {
+    /// Analyze static asymptotic complexity annotations on production Rust functions, offline
+    Complexity(ComplexityArgs),
     /// Validate rust-tops.yaml against the protocol schema (typed check)
     Check {
         #[arg(long, default_value = ".")]
@@ -418,6 +420,17 @@ mod tests {
         };
         assert_eq!(args.base(), None);
     }
+}
+
+/// Arguments for `cargo tops complexity`.
+#[derive(clap::Args)]
+pub(crate) struct ComplexityArgs {
+    /// Directory containing rust-tops.yaml
+    #[arg(long, default_value = ".")]
+    pub(crate) path: PathBuf,
+    /// Emit machine-readable JSON
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Subcommand)]
