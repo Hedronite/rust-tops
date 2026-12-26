@@ -17,20 +17,28 @@ fn scratch(name: &str) -> PathBuf {
 fn init_crate(dir: &Path) {
     fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname = \"tc-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"tc-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
     )
     .expect("Cargo.toml");
     fs::write(dir.join("src/lib.rs"), "pub fn one() -> u32 { 1 }\n").expect("lib.rs");
-    let status = Command::new(BIN)
+    let out = Command::new(BIN)
+        .env_remove("CARGO_TARGET_DIR")
         .args(["init", "--class", "library-core", "--path"])
         .arg(dir)
-        .status()
+        .output()
         .expect("init");
-    assert!(status.success(), "init failed");
+    assert!(
+        out.status.success(),
+        "init failed ({}): {}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn run_gate(dir: &Path, ci: &str, args: &[&str]) -> Output {
     Command::new(BIN)
+        .env_remove("CARGO_TARGET_DIR")
         .env("CI", ci)
         .arg("gate")
         .args(args)
